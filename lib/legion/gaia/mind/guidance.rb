@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/defense/epistemic_vigilance'
-require 'legion/extensions/agentic/integration/answer_context'
+require 'legion/extensions/agentic/integration/helpers/answer_context'
 require 'legion/extensions/mesh/helpers/preference_profile'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
@@ -94,7 +94,7 @@ module Legion
         def answer_context(turn, recall, artifacts)
           return [] unless turn && recall.any?
 
-          result = Legion::Extensions::Agentic::Integration.answer_context(
+          result = Legion::Extensions::Agentic::Integration::Helpers::AnswerContext.build(
             turn: turn, recall: recall, artifacts: artifacts
           )
           result[:items].select do |item|

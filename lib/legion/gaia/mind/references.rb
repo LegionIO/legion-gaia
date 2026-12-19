@@ -2,7 +2,7 @@
 
 require 'legion/apollo/local/reference'
 require 'legion/extensions/knowledge/helpers/local_reference'
-require 'legion/extensions/apollo/gaia_integration/reference_evidence'
+require 'legion/extensions/apollo/helpers/reference_evidence'
 require 'legion/logging/helper'
 
 module Legion
@@ -48,8 +48,9 @@ module Legion
           return { available: false, matches: [] } unless fact
 
           grants = @references.values.filter_map { |row| row[:grant] if row[:scope] == partner.scope }
-          matches = Legion::Extensions::Apollo::GaiaIntegration.reference_evidence(
-            scope: partner.scope, references: grants, cues: [fact[:topic], *fact[:cues]].uniq
+          matches = Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence(
+            scope: partner.scope, references: grants, cues: [fact[:topic], *fact[:cues]].uniq,
+            &Legion::Extensions::Knowledge::Helpers::LocalReference.method(:matches)
           )
           { available: true, gaia_private: true, matches: matches }
         end

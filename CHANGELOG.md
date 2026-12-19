@@ -9,6 +9,8 @@
 - Include a disposable offline restart example, recorded multilingual fixtures and a decision explorer.
 
 ### Changed
+- Identify internal model calls by service, class and versioned client. Disable nested debate while preserving ordinary routing and metering.
+- Use the extension helpers for reference ranking, answer context and idle budgets. Pass only approved document revisions for the current owner and project to the local passage matcher.
 - Run the standalone restart example and GAIA tests without a host dependency. The service continues to schedule Executive jobs through Tick and Ingress.
 - Use Learning’s forecast runner for follow-up predictions and keep runner metadata out of partner reports.
 - Require `lex-apollo >= 0.4.55` for the local reference evidence helper that GAIA loads at startup.

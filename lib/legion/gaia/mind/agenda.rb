@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/executive/goal_management'
-require 'legion/extensions/agentic/learning/preference_learning'
+require 'legion/extensions/agentic/learning/preference_learning/helpers/strategy_choice'
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/agentic/self/session'
 require 'legion/extensions/mind_growth/runners/analyzer'
@@ -41,7 +41,7 @@ module Legion
           end
           if %w[accepted rejected].include?(signal[:kind])
             remember_choice(signal)
-            ranked = Legion::Extensions::Agentic::Learning::PreferenceLearning.choose_strategy(
+            ranked = Legion::Extensions::Agentic::Learning::PreferenceLearning::Helpers::StrategyChoice.choose(
               task: signal[:domain], options: Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.keys,
               evidence: @context[:choices]
             )
@@ -93,7 +93,7 @@ module Legion
           agenda = review(task: task)
           choices -= agenda[:vetoes].filter_map { |veto| veto[:focus] if veto[:domain] == task }
           goal = agenda[:selected]
-          learned = Legion::Extensions::Agentic::Learning::PreferenceLearning.choose_strategy(
+          learned = Legion::Extensions::Agentic::Learning::PreferenceLearning::Helpers::StrategyChoice.choose(
             task: task, options: choices, evidence: @context[:choices]
           )
           focus, reason, ids = priority(immediate, goal, learned, choices)

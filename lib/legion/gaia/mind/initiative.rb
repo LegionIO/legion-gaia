@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/executive/goal_management/initiative'
-require 'legion/extensions/agentic/homeostasis/metabolism/idle_budget'
+require 'legion/extensions/agentic/homeostasis/metabolism/helpers/idle_budget'
 require 'legion/extensions/agentic/self/initiative'
 require 'legion/logging/helper'
 
@@ -47,7 +47,7 @@ module Legion
             owner: { agent_id: @store.agent_id, identity: @state.fetch(:owner), generation: @state.fetch(:generation) },
             context: @context, scope: @scope, knowledge: method(:knowledge),
             selector: Legion::Extensions::Agentic::Self.method(:choose_initiative),
-            budget: Legion::Extensions::Agentic::Homeostasis::Metabolism.method(:idle_budget),
+            budget: Legion::Extensions::Agentic::Homeostasis::Metabolism::Helpers::IdleBudget.method(:idle_budget),
             imprint: -> { Legion::Gaia::Mind::Experience.imprint_for(state: @state) }
           )
         end

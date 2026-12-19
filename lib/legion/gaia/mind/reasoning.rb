@@ -4,6 +4,7 @@ require 'timeout'
 require 'legion/extensions/agentic/language/partner_insights'
 require 'legion/extensions/extinction/containment'
 require 'legion/gaia/tracker_persistence'
+require 'legion/gaia/version'
 require 'legion/json'
 require 'legion/llm'
 require 'legion/logging/helper'
@@ -27,11 +28,13 @@ module Legion
 
             # A service request uses normal routing and audit without starting
             # another human conversation or asking GAIA to advise itself.
+            client = "legion-gaia/#{Legion::Gaia::VERSION}"
             result = Legion::LLM.structured(
               messages: [{ role: :user, content: Legion::JSON.dump(request.fetch(:input)) }],
               system: request.fetch(:system), schema: request.fetch(:schema),
-              tools: [], tool_choice: { mode: :none },
-              caller: { requested_by: { identity: 'gaia:mind', type: :service, credential: :internal } }
+              tools: [], tool_choice: { mode: :none }, debate: false,
+              caller: { class: name, client: client, user_agent: client,
+                        requested_by: { identity: 'gaia:mind', type: :service, credential: :internal } }
             )
             unless result.is_a?(Hash) && result[:valid] == true && result[:data].is_a?(Hash)
               return { success: false, reason: :invalid_output }

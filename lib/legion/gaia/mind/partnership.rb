@@ -1,10 +1,10 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/memory/partner_knowledge'
-require 'legion/extensions/agentic/attention/references'
+require 'legion/extensions/agentic/attention/helpers/references'
 require 'legion/extensions/agentic/executive/goal_management'
 require 'legion/extensions/agentic/self/session'
-require 'legion/extensions/agentic/homeostasis/metabolism/idle_budget'
+require 'legion/extensions/agentic/homeostasis/metabolism/helpers/idle_budget'
 require 'legion/extensions/agentic/defense/epistemic_vigilance'
 require 'legion/gaia/mind/initiative'
 require 'legion/gaia/mind/engagement'
@@ -37,7 +37,7 @@ module Legion
                              @context.key?(:budget) || @context.key?(:work_due)
 
           Legion::Extensions::Agentic::Memory::PartnerKnowledge.valid?(state: @context[:knowledge], scope: @scope) &&
-            Legion::Extensions::Agentic::Homeostasis::Metabolism.valid_idle_budget?(
+            Legion::Extensions::Agentic::Homeostasis::Metabolism::Helpers::IdleBudget.valid_idle_budget?(
               state: @context[:budget], scope: @scope
             ) &&
             Legion::Extensions::Agentic::Executive::GoalManagement.valid_pursuit?(
@@ -61,8 +61,8 @@ module Legion
           data = knowledge
           recent = antecedents(data, conversation)
           rows = (data[:facts] + data[:hypotheses]).reject { |row| held?(row[:id]) }.to_h { |row| [row[:id], row] }
-          cues = Legion::Extensions::Agentic::Attention.reference_cues(content: content)
-          ids = Legion::Extensions::Agentic::Attention.rank_references(
+          cues = Legion::Extensions::Agentic::Attention::Helpers::References.reference_cues(content: content)
+          ids = Legion::Extensions::Agentic::Attention::Helpers::References.rank_references(
             candidates: rows.values, cues: cues, recent_ids: recent, limit: 10
           )
           nearby = ids.filter_map do |id|

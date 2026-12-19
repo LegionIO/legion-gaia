@@ -228,8 +228,10 @@ learning. The learned variance lives in the 0.5 -> 0.535 advisory weight artifac
 
 The host supplies a verified human principal and a stable logical turn. GAIA calls
 `Legion::LLM.structured` as the `gaia:mind` service to interpret the person's words,
-review consequential changes and work on goals. Standard LLM routing, auditing and
-metering apply. The selected provider and configured audit destinations may receive
+review consequential changes and work on goals. A versioned client and caller class
+identify the request. The service profile skips advisory review, and `debate: false`
+prevents nested debate. The deterministic Gut check can still run on draft statistics.
+Standard LLM routing, auditing and metering apply. The selected provider and configured audit destinations may receive
 the turn and relevant context. When Legion LLM is stopped or disabled, the offline
 parser stays available and model work waits.
 
@@ -408,6 +410,14 @@ gaia:
 `connected` is managed by GAIA at boot and shutdown. Set `router.mode` to `true` on private agent
 processes that should publish through a central router; boot the public router with
 `Legion::Gaia.boot(mode: :router)`.
+
+The companion extensions own the limits for each step. Use
+`extensions.agentic.attention.references` to bound prior topics,
+`extensions.agentic.integration.answer_context` to limit whole items in an answer,
+and `extensions.agentic.homeostasis.idle_budget` to tune reservations and retries.
+An outstanding lease keeps the policy that issued it across a restart.
+For [approved local documents](examples/earned_individuality/README.md#check-a-local-reference),
+`extensions.knowledge.local_reference` controls passage matching.
 
 ## Cognitive Phases
 

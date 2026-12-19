@@ -17,10 +17,13 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
   before do
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, system:, schema:, tools:, tool_choice:, caller:|
+    allow(Legion::LLM).to receive(:structured) do |messages:, system:, schema:, tools:, tool_choice:, caller:, debate:|
       expect(db.in_transaction?).to be(false)
       expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
-      expect(caller[:requested_by]).to include(type: :service, identity: 'gaia:mind')
+      client = "legion-gaia/#{Legion::Gaia::VERSION}"
+      expect(caller).to include(class: Legion::Gaia::Mind::Reasoning.name, client: client, user_agent: client)
+      expect(caller[:requested_by]).to include(type: :service, identity: 'gaia:mind', credential: :internal)
+      expect(debate).to be(false)
       expect(tools).to be_empty
       expect(tool_choice).to eq(mode: :none)
       expect(system).to be_a(String)
@@ -444,6 +447,26 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(Legion::Gaia.mind.finish_work(now: now + 124, claim: next_claim, response: response)).to be_nil
   end
 
+  it 'resumes a legacy idle budget without refunding the reserved step' do
+    teach
+    now = Time.now.to_i
+    claim = Legion::Gaia.mind.reserve_work(now: now)
+    row = db[:gaia_minds].where(owner_key: claim.fetch(:owner))
+    snapshot = Legion::JSON.load(row.get(:snapshot))
+    budget = snapshot.fetch(:contexts).first.fetch(:budget)
+    expect(budget).to include(version: 2, leased: true)
+    budget.delete(:policy)
+    budget[:version] = 1
+    row.update(snapshot: Legion::JSON.dump(snapshot))
+
+    restart
+    expect(Legion::Gaia.mind.reserve_work(now: now + 1)).to be_nil
+    response = { success: true, data: examples[:plan] }
+    expect(Legion::Gaia.mind.finish_work(now: now + 2, claim: claim, response: response)).to include(status: :planned)
+    settled = Legion::JSON.load(row.get(:snapshot)).fetch(:contexts).first.fetch(:budget)
+    expect(settled).to include(version: 2, leased: false, debits: budget.fetch(:debits))
+  end
+
   it 'backs off on provider failures without treating infrastructure as evidence about the goal' do
     teach
     callbacks[:plan] = -> { raise Timeout::Error }
@@ -588,6 +611,29 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     Legion::Gaia.approve_reference(content: doc, sha256: checksum, identity: person, approved: true)
     restart
     expect(read.call[:matches]).to be_empty
+  end
+
+  it 'passes only grants for the current owner and project to the local passage matcher' do
+    goal = teach
+    submit(text: 'Can we ship?', user: 'peer')
+    text = 'Cañas del oboe. Caja azul.'
+    digest = Digest::SHA256.hexdigest(text)
+    documents = [[person, nil], [person, 'other'], ['peer', nil]].map do |identity, project|
+      grant = Legion::Gaia.approve_reference(
+        identity: identity, project: project, content: text, sha256: digest, approved: true
+      )
+      grant.fetch(:document_id)
+    end
+    expect(documents.uniq.size).to eq(3)
+    expect(Legion::LLM).not_to receive(:structured)
+    expect(Legion::Extensions::Knowledge::Helpers::LocalReference).to receive(:matches).once.with(
+      scope: kind_of(String), reference: have_attributes(id: documents.first), cues: include('cañas del oboe')
+    ).and_call_original
+
+    evidence = Legion::Gaia.reference_evidence(identity: person, goal_id: goal[:id])
+    expect(evidence[:matches]).to contain_exactly(hash_including(document_id: documents.first, gaia_private: true))
+    Legion::Gaia.revoke_reference!(identity: person, document_id: documents.first)
+    expect(Legion::Gaia.reference_evidence(identity: person, goal_id: goal[:id])[:matches]).to be_empty
   end
 
   context 'when the owner opted in to occasional clarification' do

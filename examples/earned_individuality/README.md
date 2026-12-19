@@ -122,6 +122,12 @@ An authorized local caller can attach a specific revision in memory and ask for 
 passages. Use a digest from the approved revision. Supply the same optional `project:`
 on all three operations. No excerpt goes to a provider or survives a restart.
 
+GAIA selects grants for the current agent, person and project before ranking passages.
+It passes `Legion::Extensions::Knowledge::Helpers::LocalReference.method(:matches)`
+to `Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence`.
+Both helpers run in memory. A revoked grant stops contributing immediately, even if
+another project has approved the same document.
+
 ```ruby
 grant = Legion::Gaia.approve_reference(identity: person, project: project, content: approved_text,
                                        sha256: approved_sha256, approved: true)
