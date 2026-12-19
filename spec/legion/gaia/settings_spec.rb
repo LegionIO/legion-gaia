@@ -2,6 +2,38 @@
 
 RSpec.describe Legion::Gaia::Settings do
   describe '.effective' do
+    it 'merges learning and behavior settings independently on each read' do
+      policy = { learning: { evidence: { min_attempts: 3 } }, behavior: { min_confirmations: 5 } }
+      Legion::Settings.with_overlay(gaia: policy) do
+        settings = Legion::Gaia.settings
+        expect(settings[:learning][:evidence]).to include(min_attempts: 3, min_competence: 0.5)
+        expect(settings[:behavior]).to include(min_confirmations: 5, max_evidence: 32)
+        expect(settings[:learning][:follow_up]).to eq(max_threads: 32, max_episodes: 96)
+      end
+      expect(Legion::Gaia.settings[:learning][:evidence][:min_attempts]).to eq(2)
+      expect(policy[:learning][:evidence]).to eq(min_attempts: 3)
+    end
+
+    it 'rejects invalid policies before a decision can treat missing limits as permissive' do
+      invalid = [
+        { tick: false }, { tick: { signal_capacity: 0 } }, { tick: { signal_capacity: 1001 } },
+        { tick: { history_capacity: 1.5 } }, { tick: { history_limit: nil } },
+        { tick: { workspace_candidates_per_source: '2' } }, { tick: { pending_outcome_limit: -1 } },
+        { knowledge: { memory_domain_limit: 0 } }, { knowledge: { min_term_length: -1 } },
+        { knowledge: { concept_page_size: 101 } }, { learning: { route_salience: 1.1 } },
+        { learning: false }, { learning: { enabled: 'false' } }, { learning: { evidence: nil } },
+        { learning: { context: { max_projects: 33 } } }, { learning: { context: { max_grants: 0 } } },
+        { learning: { follow_up: { max_threads: 33 } } }, { learning: { follow_up: { max_episodes: 97 } } },
+        { learning: { evidence: { min_competence: Float::NAN } } }, { learning: { evidence: { max_choices: -1 } } },
+        { behavior: { max_evidence: 3, min_confirmations: 4 } }, { behavior: { min_confirmations: 1 } },
+        { behavior: { dampened_confidence: 0.3 } }, { behavior: { emotion_weight: Float::INFINITY } },
+        { behavior: { success_threshold: 0.5 } }, { behavior: { failure_threshold: 0.6 } }
+      ]
+      invalid.each do |policy|
+        expect { described_class.effective(configured: policy, connected: true) }.to raise_error(ArgumentError)
+      end
+    end
+
     it 'uses both shutdown defaults when the configured value is not a hash' do
       settings = described_class.effective(configured: { shutdown: false }, connected: true)
       expect(settings[:shutdown]).to eq(described_class.default[:shutdown])

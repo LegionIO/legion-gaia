@@ -262,8 +262,11 @@ cannot assert a project or choose an owner by supplying a body field.
 2. [Experience](../../lib/legion/gaia/mind/experience.rb) applies the effective setting for the
    current task and scope. A deliberate instruction takes effect immediately. A temporary
    exception lasts one turn. [FollowUp](../../lib/legion/gaia/mind/follow_up.rb) pairs only
-   adjacent observations in the same thread, within one hour. A forecast needs three
-   independent matching conversations among the last four, including the most recent two.
+   adjacent observations in the same thread, within one hour by default. Inference sets
+   the deadline. GAIA applies the earlier of the original deadline and the current one.
+   By default, a forecast needs three independent matching conversations among the last
+   four, including the most recent two. See [Changing learning policy](../../README.md#changing-learning-policy)
+   for working windows, evidence thresholds and live pauses.
 3. [Agenda](../../lib/legion/gaia/mind/agenda.rb) asks the executive to propose, rank and revise
    goals. Repeated friction can produce a prevention goal. Two independent choices can
    qualify preparation if the learner has a clear winner. Repeated technical misses can

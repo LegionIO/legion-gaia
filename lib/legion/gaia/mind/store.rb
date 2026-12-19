@@ -6,10 +6,12 @@ require 'sequel'
 require 'legion/json'
 require 'legion/data/local'
 require 'legion/logging/helper'
+require 'legion/extensions/agentic/inference/settings'
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/agentic/memory/work_repository'
 require 'legion/gaia/mind/preparation'
 require 'legion/gaia/mind/partnership'
+require 'legion/gaia/settings'
 
 module Legion
   module Gaia
@@ -73,13 +75,18 @@ module Legion
         end
 
         def valid_forecast?(row)
-          return true unless row.key?(:forecast_id)
+          return !row.key?(:horizon_seconds) unless row.key?(:forecast_id)
           return false unless digest_key?(row[:forecast_id]) && count?(row[:at])
           return false unless row.values_at(:baseline, :candidate).all? { |focus| focus.nil? || valid_focus?(focus) }
           return false unless records?(row[:evidence_ids]) { |id| digest_key?(id) } && row[:evidence_ids].size <= 4
+
+          horizon = row.fetch(:horizon_seconds) do
+            Legion::Extensions::Agentic::Inference.default_settings[:forecast_evaluation][:horizon_seconds]
+          end
+          return false unless horizon.is_a?(Integer) && horizon.positive?
           return true unless row[:follow_up]
 
-          count?(row[:observed_at]) && (row[:observed_at] - row[:at]).between?(0, 3600)
+          count?(row[:observed_at]) && (row[:observed_at] - row[:at]).between?(0, horizon)
         end
 
         def valid_topic?(row)
@@ -243,6 +250,8 @@ module Legion
         def update(identity:, event: nil, replay_key: nil, **)
           key = owner_key(identity: identity)
           write_transaction(savepoint: true) do
+            next { recorded: false, reason: :learning_paused } unless Legion::Gaia.settings[:learning][:enabled]
+
             row = rows(key).first
             next { recorded: false, reason: :identity_blocked } if row && row[:blocked]
 

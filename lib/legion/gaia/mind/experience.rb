@@ -17,7 +17,6 @@ module Legion
         include Legion::Logging::Helper
 
         GLOBAL = 'global'
-        MAX_PROJECTS = 32
 
         def initialize(store:, state:, project: nil, key: nil, **)
           @store = store
@@ -116,7 +115,7 @@ module Legion
             end,
             goals: plan[:goals], selected_goal: plan[:selected],
             decision: decision&.except(:goal),
-            vetoes: plan[:vetoes], preparations: @context[:prepared],
+            vetoes: plan[:vetoes], preparations: active_preparations(plan),
             capability: @agenda.capabilities, imprint: imprint, anticipations: follow_up.report,
             fingerprint: identity.slice(:observation_count, :maturity, :model),
             personality: session.personality_profile }
@@ -144,6 +143,13 @@ module Legion
 
         private
 
+        def active_preparations(plan)
+          active = plan[:goals].select { |goal| goal[:status] == 'active' }
+          @context[:prepared].select do |item|
+            active.any? { |goal| goal[:id] == item[:goal_id] && goal[:revision] == item[:revision] }
+          end
+        end
+
         def follow_up
           @follow_up ||= Legion::Gaia::Mind::FollowUp.new(context: @context, agenda: @agenda)
         end
@@ -153,10 +159,6 @@ module Legion
         end
 
         def new_context(key)
-          if key != GLOBAL && @state[:contexts].count { |scope| scope[:key] != GLOBAL } >= MAX_PROJECTS
-            raise RangeError, 'private project capacity exceeded'
-          end
-
           context = { key: key, preferences: [], choices: [], outcomes: [], consumed: [], prepared: [], pending: false }
           @state[:contexts] << context
           context

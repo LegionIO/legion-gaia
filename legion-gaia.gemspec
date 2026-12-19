@@ -46,7 +46,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'legion-apollo', '>= 0.5.15'
   spec.add_dependency 'legion-data', '>= 1.11.10'
   spec.add_dependency 'lex-apollo', '>= 0.4.55'
-  spec.add_dependency 'lex-coldstart', '>= 0.1.6'
+  spec.add_dependency 'lex-coldstart', '>= 0.1.7'
   spec.add_dependency 'lex-detect'
   spec.add_dependency 'lex-extinction', '>= 0.2.14'
   spec.add_dependency 'lex-knowledge', '>= 0.6.17'

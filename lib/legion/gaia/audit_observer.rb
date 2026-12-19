@@ -4,6 +4,7 @@ require 'singleton'
 require 'legion/logging/helper'
 require 'legion/gaia/bond_registry'
 require 'legion/gaia/mind/store'
+require 'legion/gaia/settings'
 require 'legion/gaia/tracker_persistence'
 
 module Legion
@@ -34,6 +35,10 @@ module Legion
         end
 
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
+          if identity && !Legion::Gaia.settings[:learning][:enabled]
+            return { observed: false, reason: :learning_paused }
+          end
+
           if identity && Legion::Gaia::BondRegistry.blocked?(identity: identity)
             return { observed: false, reason: :identity_blocked }
           end

@@ -21,17 +21,19 @@ module Legion
                       replay replayed generated system_generated].freeze
 
         def mind(**)
-          @mind
+          @mind if @mind && settings[:learning][:enabled]
         end
 
         def observe_turn(identity:, conversation_id:, exchange_id:, content:, channel_id: :api, project: nil,
                          in_reply_to: nil, previous_response: nil, **metadata)
-          return { observed: false, reason: :unavailable } unless started? && mind && !router_mode?
+          return { observed: false, reason: :unavailable } unless started? && @mind && !router_mode?
+          return { observed: false, reason: :learning_paused } unless settings[:learning][:enabled]
           return { observed: false, reason: :invalid_input } unless content.is_a?(String) && !content.strip.empty?
           return { observed: false, reason: :not_human } if excluded_turn?(metadata)
 
           context = metadata.slice(:advisory_id, :response_exchange_id, :domain, :corrected_constraint, :event_key)
-          context.merge!(source_type: :human_direct, salience: 0.9, conversation_id: conversation_id,
+          context.merge!(source_type: :human_direct, salience: settings[:learning][:turn_salience],
+                         conversation_id: conversation_id,
                          exchange_id: exchange_id, project: project, in_reply_to: in_reply_to)
           frame = Legion::Gaia::InputFrame.new(content: content, channel_id: channel_id,
                                                principal_id: identity, metadata: context)
@@ -40,11 +42,11 @@ module Legion
         end
 
         def mind_report(identity:, project: nil, **)
-          with_mind(identity, { available: false }) { mind.report(identity: identity, project: project) }
+          with_mind(identity, { available: false }) { |active| active.report(identity: identity, project: project) }
         end
 
         def partner_scope(identity:, **)
-          with_mind(identity, {}) { { token: mind.partner_scope(identity: identity) } }[:token]
+          with_mind(identity, {}) { |active| { token: active.partner_scope(identity: identity) } }[:token]
         end
 
         def dialogue_scope(identity:, **)
@@ -60,61 +62,68 @@ module Legion
         end
 
         def decide(identity:, task:, **)
-          with_mind(identity, { status: :abstained }) { mind.decide(identity: identity, task: task, **) }
+          with_mind(identity, { status: :abstained }) { |active| active.decide(identity: identity, task: task, **) }
         end
 
         def record_goal_feedback(identity:, **evidence)
-          with_mind(identity, { recorded: false }, :learn) { mind.record_goal_feedback(identity: identity, **evidence) }
+          with_mind(identity, { recorded: false }, :learn) do |active|
+            active.record_goal_feedback(identity: identity, **evidence)
+          end
         end
 
         alias goal_feedback record_goal_feedback
 
         def record_concept_feedback(identity:, **evidence)
-          with_mind(identity, { recorded: false }, :learn) do
-            mind.record_concept_feedback(identity: identity, **evidence)
+          with_mind(identity, { recorded: false }, :learn) do |active|
+            active.record_concept_feedback(identity: identity, **evidence)
           end
         end
 
         alias concept_feedback record_concept_feedback
 
         def approve_reference(identity:, **document)
-          with_mind(identity, { approved: false }, :learn) { mind.approve_reference(identity: identity, **document) }
+          with_mind(identity, { approved: false }, :learn) do |active|
+            active.approve_reference(identity: identity, **document)
+          end
         end
 
         def revoke_reference!(identity:, **document)
-          with_mind(identity, { revoked: false }) { mind.revoke_reference!(identity: identity, **document) }
+          with_mind(identity, { revoked: false }, allow_paused: true) do |active|
+            active.revoke_reference!(identity: identity, **document)
+          end
         end
 
         alias revoke_reference revoke_reference!
 
         def reference_evidence(identity:, **query)
-          with_mind(identity, { available: false, matches: [] }) do
-            mind.reference_evidence(identity: identity, **query)
+          with_mind(identity, { available: false, matches: [] }) do |active|
+            active.reference_evidence(identity: identity, **query)
           end
         end
 
         def record_method_outcome(identity:, **evidence)
-          with_mind(identity, { recorded: false }, :learn) do
-            mind.record_method_outcome(identity: identity, **evidence)
+          with_mind(identity, { recorded: false }, :learn) do |active|
+            active.record_method_outcome(identity: identity, **evidence)
           end
         end
 
         def identity_check(identity:, **inputs)
-          with_mind(identity, { status: :skipped }) { mind.identity_check(identity: identity, **inputs) }
+          with_mind(identity, { status: :skipped }) { |active| active.identity_check(identity: identity, **inputs) }
         end
 
         private
 
-        def with_mind(identity, fallback, capability = :read)
+        def with_mind(identity, fallback, capability = :read, allow_paused: false)
           Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            return fallback.merge(reason: :unavailable) unless started? && mind && @persistence_ready
+            return fallback.merge(reason: :unavailable) unless started? && @mind && @persistence_ready
+            return fallback.merge(reason: :learning_paused) unless allow_paused || settings[:learning][:enabled]
             return fallback.merge(reason: :invalid_identity) unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
             return fallback.merge(reason: :contained) unless private_capability?(capability: capability)
             return fallback.merge(reason: :identity_blocked) if identity_lifecycle_blocked?(identity: identity)
 
-            yield
+            yield @mind
           end
-        rescue Sequel::Error, IOError, RangeError, Legion::JSON::ParseError => e
+        rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
           handle_exception(e, level: :warn, operation: 'gaia.mind.access')
           fallback.merge(reason: :storage_unavailable)
         end
@@ -147,39 +156,41 @@ module Legion
           @containment_ready = Legion::Extensions::Extinction::Containment.prepare!
           return unless @containment_ready
 
-          if settings[:learning][:enabled] == true
-            @mind = Legion::Gaia::Mind.new(store: @mind_store, registry: Legion::Gaia::Registry.instance)
-          end
+          # A live pause hides the working mind without losing its grants,
+          # owner or history. Erasure must still be able to reach the store.
+          @mind = Legion::Gaia::Mind.new(store: @mind_store, registry: Legion::Gaia::Registry.instance)
         rescue Sequel::Error, IOError => e
           handle_exception(e, level: :warn, operation: 'gaia.mind.start')
         end
 
         def learn_input(frame, identity, conversation, exchange, interpretation)
-          return unless mind && @persistence_ready && identity && frame.human_direct? && frame.text?
+          active = mind
+          return unless active && @persistence_ready && identity && frame.human_direct? && frame.text?
           return unless frame.resolved_principal_id || %w[slack teams].include?(frame.channel_id.to_s)
           return if excluded_turn?(frame.metadata)
 
           options = frame.metadata.slice(:domain, :project, :event_key, :in_reply_to, :advisory_id,
                                          :response_exchange_id)
-          mind.observe(identity: identity, conversation_id: conversation, exchange_id: exchange,
-                       content_type: frame.content_type, content: frame.content,
-                       interpretation: interpretation, **options)
-        rescue Sequel::Error, IOError, RangeError, Legion::JSON::ParseError => e
+          active.observe(identity: identity, conversation_id: conversation, exchange_id: exchange,
+                         content_type: frame.content_type, content: frame.content,
+                         interpretation: interpretation, **options)
+        rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
           handle_exception(e, level: :warn, operation: 'gaia.mind.observe')
           { recorded: false, reason: :storage_unavailable }
         end
 
         def learn_tick(result, context, signals)
-          return unless mind && @persistence_ready && private_capability?(capability: :learn)
+          active = mind
+          return unless active && @persistence_ready && private_capability?(capability: :learn)
 
           return if signals.empty? || !context[:identity] || !result[:results]
 
-          learned = mind.complete_tick(
+          learned = active.complete_tick(
             identity: context[:identity], conversation_id: context.fetch(:conversation_id),
             exchange_id: context.fetch(:exchange_id), signals: signals, results: result[:results]
           )
           result[:individuality] = learned if learned
-        rescue Sequel::Error, IOError, RangeError, Legion::JSON::ParseError => e
+        rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
           handle_exception(e, level: :warn, operation: 'gaia.mind.tick')
         end
       end

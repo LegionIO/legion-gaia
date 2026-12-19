@@ -75,11 +75,12 @@ module Legion
       def remember_outcomes(results:, identity:, conversation_id:, exchange_id:, **)
         return unless identity && exchange_id
 
+        limit = Legion::Gaia.settings[:tick][:pending_outcome_limit]
         pending = (@pending_outcomes[identity] ||= {})
         correlation = { agent_id: Legion::Gaia.agent_id, exchange_id: exchange_id, conversation_id: conversation_id }
         remember_prediction(pending: pending, prediction: results[:prediction_engine], correlation: correlation)
         remember_intentions(pending: pending, actions: results[:action_selection], correlation: correlation)
-        (pending.size - 200).times { pending.shift }
+        pending.shift while pending.size > limit
       end
 
       def remember_prediction(pending:, prediction:, correlation:, **)

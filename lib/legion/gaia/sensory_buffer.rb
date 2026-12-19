@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
 module Legion
@@ -7,7 +8,8 @@ module Legion
     class SensoryBuffer
       include Legion::Logging::Helper
 
-      MAX_BUFFER_SIZE = 1000
+      # Retained for hosts that use this constant to describe the hard ceiling.
+      MAX_BUFFER_SIZE = Legion::Gaia::Settings::SIGNAL_CAPACITY_CEILING
 
       def initialize
         @mutex = Mutex.new
@@ -15,9 +17,11 @@ module Legion
       end
 
       def push(signal:, **)
+        limit = Legion::Gaia.settings[:tick][:signal_capacity]
+        normalized = normalize_signal(signal)
         @mutex.synchronize do
-          @buffer.shift if @buffer.size >= MAX_BUFFER_SIZE
-          @buffer << normalize_signal(signal)
+          @buffer << normalized
+          @buffer.shift(@buffer.size - limit) if @buffer.size > limit
           @buffer.size
         end
       end
@@ -32,15 +36,20 @@ module Legion
 
       # A tick has exactly one owner, conversation and exchange. Only adjacent
       # signals with that same correlation may share its decisions and receipts.
-      def drain_scope(**)
+      def drain_scope(allow_private: true, **)
         @mutex.synchronize do
           return [] if @buffer.empty?
 
-          scope = exchange_scope(@buffer.first)
-          return @buffer.shift(1) if scope.last.to_s.strip.empty?
+          # During a live pause keep already accepted owner turns in order
+          # without preventing anonymous signals from reaching the core tick.
+          index = allow_private ? 0 : @buffer.index { |signal| !signal[:identity] && !signal[:principal_id] }
+          return [] unless index
 
-          count = @buffer.index { |signal| exchange_scope(signal) != scope } || @buffer.size
-          @buffer.shift(count)
+          scope = exchange_scope(@buffer[index])
+          return @buffer.slice!(index, 1) if scope.last.to_s.strip.empty?
+
+          count = @buffer.drop(index).index { |signal| exchange_scope(signal) != scope } || (@buffer.size - index)
+          @buffer.slice!(index, count)
         end
       end
 

@@ -26,6 +26,7 @@ module Legion
       INGEST_FAILURE_CODES = {
         unauthorized: 403, unauthorized_identity: 403, not_allowed: 403, worker_mismatch: 403,
         duplicate: 409, identity_blocked: 409, contained: 409, learning_paused: 409, policy_changed: 409,
+        project_capacity: 409,
         stale_interpretation: 409, invalid_frame: 422, excluded: 422, invalid_scope: 422, invalid_event_key: 422,
         no_transport: 503, publish_failed: 503, untrusted_sender: 503, delivery_failed: 503, worker_not_found: 503,
         not_started: 503, stale_session: 503,
@@ -181,7 +182,7 @@ module Legion
         metadata = input.slice(*CORRELATION_FIELDS)
         return unless metadata.values.all? { |id| valid_correlation?(value: id) }
 
-        metadata.merge!(source_type: :human_direct, salience: 0.8)
+        metadata.merge!(source_type: :human_direct, salience: Legion::Gaia.settings[:learning][:route_salience])
         metadata[:domain] = input[:domain] if valid_reference?(value: input[:domain])
         correction = correction_constraint(value: input[:corrected_constraint])
         metadata[:corrected_constraint] = correction if correction
@@ -238,7 +239,8 @@ module Legion
           report = Legion::Gaia::Disclosure.mind_summary(identity: identity)
           halt 409, json_response(report, status_code: 409) unless report[:available]
 
-          limit = (Integer(params[:limit], exception: false) || 20).clamp(1, 100)
+          page_size = Legion::Gaia.settings[:knowledge][:concept_page_size]
+          limit = (Integer(params[:limit], exception: false) || page_size).clamp(1, 100)
           concepts = Array(report[:concepts]) + Array(report[:hypotheses])
           page = concepts.first(limit)
           json_response({ concepts: page, count: page.size, total: concepts.size })
@@ -330,7 +332,7 @@ module Legion
 
           unless method_defined?(:gaia_buffer_max_size)
             define_method(:gaia_buffer_max_size) do
-              Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE
+              Legion::Gaia.settings[:tick][:signal_capacity]
             end
           end
         end
@@ -387,7 +389,8 @@ module Legion
             halt 409, json_error('identity_blocked', 'private history is unavailable')
           end
 
-          limit = (params[:limit] || 50).to_i.clamp(1, Legion::Gaia::TickHistory::MAX_ENTRIES)
+          tick = Legion::Gaia.settings[:tick]
+          limit = (params[:limit] || tick[:history_limit]).to_i.clamp(1, tick[:history_capacity])
           events = Legion::Gaia.tick_history&.recent(limit: limit, identity: identity,
                                                      conversation_id: params[:conversation_id]) || []
           json_response({ events: events })

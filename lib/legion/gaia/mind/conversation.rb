@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/executive/goal_management/initiative_claims'
+require 'legion/extensions/agentic/language/helpers/partner_settings'
 require 'legion/gaia/mind/partnership'
 require 'legion/gaia/mind/reasoning'
 require 'legion/logging/helper'
@@ -17,14 +18,18 @@ module Legion
           params = frame.metadata
           return unless valid_turn?(identity, conversation, exchange, params[:project])
           return unless valid_event_key?(params[:event_key])
-          return unless frame.content.is_a?(String) && frame.content.valid_encoding? && frame.content.bytesize <= 8192
+
+          limit = Legion::Extensions::Agentic::Language::Helpers::PartnerSettings.current[:max_input_bytes]
+          return unless frame.content.is_a?(String) && frame.content.valid_encoding? && frame.content.bytesize <= limit
           return if @store.observed?(identity: identity, event: ['input', conversation, exchange],
                                      replay_key: params[:event_key])
 
           state = @store.read(identity: identity, empty: true)
           return unless state
 
-          partner = experience(state, params[:project]).partnership
+          partner = experience(state, params[:project])&.partnership
+          return unless partner
+
           thread = partner.thread(conversation_id: conversation)
           prior = partner.prior(conversation: thread, content: frame.content)
           reader = Legion::Extensions::Agentic::Language::PartnerInsights.new(
@@ -45,8 +50,10 @@ module Legion
           return { recorded: false, reason: :invalid_feedback } unless valid
 
           result = @store.update(identity: identity, event: ['concept', evidence_id]) do |state, token|
-            experience(state, project).partnership.revise(id: concept_id, outcome: outcome.to_s, token: token,
-                                                          replacement: replacement)
+            profile = experience(state, project)
+            next { recorded: false, reason: :project_capacity } unless profile
+
+            profile.partnership.revise(id: concept_id, outcome: outcome.to_s, token: token, replacement: replacement)
           end
           discard_turns(identity) if result[:recorded]
           result

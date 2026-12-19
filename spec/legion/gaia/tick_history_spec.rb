@@ -46,13 +46,27 @@ RSpec.describe Legion::Gaia::TickHistory do
   end
 
   it 'keeps the newest bounded history in insertion order' do
-    capacity = Legion::Gaia::TickHistory::MAX_ENTRIES
+    capacity = Legion::Gaia.settings[:tick][:history_capacity]
     (capacity + 5).times do |index|
       history.record(tick_result: { results: { phase: { useful: true, elapsed_ms: index } } })
     end
     expect(history.size).to eq(capacity)
     expect(history.recent(limit: 3).map { |entry| entry[:duration_ms] })
       .to eq([capacity + 2, capacity + 3, capacity + 4])
+  end
+
+  it 'applies live history and page limits in order, before filtering for an owner' do
+    %w[alice bob bob].each do |identity|
+      history.record(tick_result: { results: { event: { status: :ok } } }, identity: identity)
+    end
+    Legion::Settings.with_overlay(gaia: { tick: { history_capacity: 2, history_limit: 1 } }) do
+      expect(history.recent(identity: 'alice')).to be_empty
+      expect(history.recent.size).to eq(1)
+      expect(history.recent(limit: 3).size).to eq(2)
+      history.record(tick_result: { results: { event: { status: :ok } } }, identity: 'carol')
+      expect(history.size).to eq(2)
+    end
+    expect(history.recent.map { |entry| entry[:identity] }).to eq(%w[bob carol])
   end
 
   it 'keeps every event from concurrent writers' do

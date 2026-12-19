@@ -9,6 +9,10 @@
 - Include a disposable offline restart example, recorded multilingual fixtures and a decision explorer.
 
 ### Changed
+- Apply the configured history, signal and pending outcome capacities, per-source workspace limits, route salience, concept page size and memory matching limits. Use Coldstart 0.1.7 to honor the observation window.
+- Withhold an unsupported forecast inquiry and its preparation when the evidence window changes. Preserve the original grades and cite only the trials Self scored.
+- Apply live GAIA settings for follow-up history, method evidence, context limits and behavior thresholds. Honor the Inference deadline and the Attention and Language limits on prior context without invalidating older snapshots.
+- Pause private learning, pending observations and feedback when learning is disabled. Keep document revocation and bond termination available during the pause.
 - Identify internal model calls by service, class and versioned client. Disable nested debate while preserving ordinary routing and metering.
 - Use the extension helpers for reference ranking, answer context and idle budgets. Pass only approved document revisions for the current owner and project to the local passage matcher.
 - Run the standalone restart example and GAIA tests without a host dependency. The service continues to schedule Executive jobs through Tick and Ingress.

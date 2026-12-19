@@ -1,9 +1,12 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/inference/forecast_evaluation'
+require 'legion/extensions/agentic/inference/helpers/forecast_settings'
+require 'legion/extensions/agentic/learning/helpers/evidence_settings'
 require 'legion/extensions/agentic/learning/runners/forecast'
 require 'legion/extensions/mind_growth/runners/analyzer'
 require 'legion/gaia/runner_host'
+require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
 module Legion
@@ -15,8 +18,8 @@ module Legion
       class FollowUp
         include Legion::Logging::Helper
 
+        # Storage ceilings are independent of the live working windows.
         MAX_THREADS = 32
-        WINDOW = 3600
         MAX_EPISODES = 96
 
         def initialize(context:, agenda:, **)
@@ -27,16 +30,18 @@ module Legion
         end
 
         def observe(turn:, conversation:, token:, **)
-          prior = @threads.find { |entry| entry[:conversation] == conversation }
-          @threads.delete(prior) if prior
+          limits = Legion::Extensions::Agentic::Inference::Helpers::ForecastSettings.limits
+          window = Legion::Gaia.settings[:learning][:follow_up]
           now = Time.now.to_i
-          @threads.reject! { |entry| entry[:at] < now - WINDOW }
+          @threads.reject! { |entry| now - entry[:at] > issued_horizon(entry) }
+          prior = @threads.last(window[:max_threads]).find { |entry| entry[:conversation] == conversation }
+          @threads.reject! { |entry| entry[:conversation] == conversation }
           return if turn[:reaction] || turn[:preferences].any?
 
-          if prior && (now - prior[:at]).between?(0, WINDOW) && qualifies?(prior, turn)
+          if prior && (now - prior[:at]).between?(0, limits[:horizon_seconds]) && qualifies?(prior, turn)
             append(prior, turn[:signals].first[:focus], token, now)
           elsif turn[:signals].empty? && turn[:domain] != 'general' && !turn[:routing_only]
-            start(conversation, turn[:domain], now, token)
+            start(conversation, turn[:domain], now, token, limits[:horizon_seconds])
           end
         end
 
@@ -44,6 +49,10 @@ module Legion
           @episodes.map { |item| item[:task] }.uniq.map do |task|
             forecast(task).except(:evidence_ids, :candidate, :baseline).merge(task: task)
           end
+        end
+
+        def supports?(task:, focus:, **)
+          forecast(task)[:focus] == focus
         end
 
         def forget!(task:, focus:, **)
@@ -65,14 +74,20 @@ module Legion
 
         private
 
-        def start(conversation, task, now, token)
+        def issued_horizon(entry)
+          entry.fetch(:horizon_seconds) do
+            Legion::Extensions::Agentic::Inference.default_settings[:forecast_evaluation][:horizon_seconds]
+          end
+        end
+
+        def start(conversation, task, now, token, horizon)
           return if @episodes.any? { |row| row[:conversation] == conversation && row[:task] == task }
 
           # Freeze both hypotheses before the next human question. Other threads
           # may finish in between or the process may restart before the answer.
           result = forecast(task)
           @threads.shift(@threads.size - MAX_THREADS + 1) if @threads.size >= MAX_THREADS
-          @threads << { conversation: conversation, task: task, at: now, forecast_id: token,
+          @threads << { conversation: conversation, task: task, at: now, forecast_id: token, horizon_seconds: horizon,
                         predicted: result[:focus], candidate: result[:candidate],
                         evidence_ids: result[:evidence_ids], baseline: result[:baseline] }
         end
@@ -102,6 +117,8 @@ module Legion
                    end
           @episodes << frozen.merge(follow_up: actual, id: token, source: 'human')
           result = forecast(task)
+          return if result[:reason] == :insufficient_history
+
           retire_stale(task, result[:focus], token)
           return unless result[:focus]
 
@@ -124,9 +141,19 @@ module Legion
           end
         end
 
+        def forecast_history(task)
+          limits = Legion::Extensions::Agentic::Inference::Helpers::ForecastSettings.limits
+          learning = Legion::Extensions::Agentic::Learning::Helpers::EvidenceSettings.forecast
+          count = [Legion::Gaia.settings[:learning][:follow_up][:max_episodes],
+                   limits[:max_episodes], learning[:max_episodes]].min
+          # Keep the issuance policy in storage only. Inference accepts a
+          # bounded batch of observations with its own fixed field list.
+          @episodes.select { |row| row[:task] == task }.last(count).map { |row| row.except(:horizon_seconds) }
+        end
+
         def forecast(task)
-          history = @episodes.select { |row| row[:task] == task }
-          evaluation = Legion::Extensions::Agentic::Inference.evaluate_forecasts(task: task, episodes: history)
+          evaluation = Legion::Extensions::Agentic::Inference.evaluate_forecasts(task: task,
+                                                                                 episodes: forecast_history(task))
           grades = evaluation.fetch(:grades)
           # The predictor and comparator share the evaluator's independent
           # sample set. A rejected episode cannot contribute an extra vote.

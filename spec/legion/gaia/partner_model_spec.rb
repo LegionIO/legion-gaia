@@ -136,6 +136,16 @@ RSpec.describe Legion::Gaia::PartnerModel do
       end).to eq(%w[tone brief])
     end
 
+    it 'delegates suppression to the live Social calibration policy' do
+      candidates = [synapse(id: 'tone', confidence: 0.9)]
+      expect(described_class.build(identity: identity, synapses: candidates).size).to eq(1)
+      policy = { agentic: { social: { calibration: { suppression_threshold: 0.45 } } } }
+      Legion::Settings.with_overlay(extensions: policy) do
+        expect(described_class.build(identity: identity, synapses: candidates)).to be_empty
+      end
+      expect(described_class.build(identity: identity, synapses: candidates).size).to eq(1)
+    end
+
     it 'never lets calibration suppress an explicit preference, correction, or factual memory' do
       weights.merge!('tone_adjustment' => 0.0, 'format_adjustment' => 0.0, 'context_injection' => 0.0)
       preferences = [{ id: 'explicit', owner_id: identity, source: :explicit, domain: 'tone',

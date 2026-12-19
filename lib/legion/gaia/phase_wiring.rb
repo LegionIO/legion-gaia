@@ -882,7 +882,7 @@ module Legion
         signals.flat_map { |signal| [signal[:domain], *Array(signal[:tags])] }
                .compact.map(&:to_s).reject do |tag|
           tag.empty? || tag.match?(/\A(?:partner|owner):/i) || MEMORY_METADATA_TAGS.include?(tag)
-        end.uniq.first(5)
+        end.uniq
       end
 
       def current_turn_trace?(trace:, query:, **)
@@ -904,25 +904,28 @@ module Legion
                   else
                     payload.to_s
                   end
-        content.downcase.scan(/[[:alnum:]]{4,}/).intersect?(query[:terms])
+        content.downcase.scan(/[[:alnum:]]+/).intersect?(query[:terms])
       end
 
       def memory_query(context:, audit:, **)
         signals = decision_signals(context: context)
+        policy = Legion::Gaia.settings[:knowledge]
         domains = memory_domains(signals: signals) | memory_domains(signals: [{ tags: context[:memory_domain_tags] }])
         terms = signals.flat_map do |signal|
-          (signal[:value] || signal[:content]).to_s.downcase.scan(/[[:alnum:]]{4,}/)
+          (signal[:value] || signal[:content]).to_s.downcase.scan(/[[:alnum:]]+/)
         end.uniq
+        terms.select! { |term| term.length >= policy[:min_term_length] }
         setting = audit ? :memory_audit_limit : :memory_retrieval_limit
         # An idle audit can use a prior turn as its search cue. Only live turns
         # have freshly written observations to exclude from historical recall.
         current = audit ? [] : signals
         exchange_ids = [context[:exchange_id], *current.filter_map { |signal| signal[:exchange_id] }]
         frame_ids = current.filter_map { |signal| signal[:frame_id] }.map(&:to_s).reject(&:empty?)
-        { domains: domains.first(5), terms: terms, exchange_ids: exchange_ids.map(&:to_s).reject(&:empty?),
+        { domains: domains.first(policy[:memory_domain_limit]), terms: terms,
+          exchange_ids: exchange_ids.map(&:to_s).reject(&:empty?),
           conversation_id: context[:conversation_id], context_key: signals.first&.dig(:context_key) || 'global',
           frame_ids: frame_ids,
-          limit: Legion::Gaia.settings[:knowledge][setting].to_i.clamp(1, 100) }
+          limit: policy[setting].to_i.clamp(1, 100) }
       end
 
       def retrieve_relevant_memory(runner:, context:, audit:, **)
@@ -1139,14 +1142,15 @@ module Legion
       end
 
       def workspace_candidates(context:, scope:, **)
-        candidates = decision_signals(context: context).first(10).filter_map do |signal|
+        limit = Legion::Gaia.settings[:tick][:workspace_candidates_per_source]
+        candidates = decision_signals(context: context).first(limit).filter_map do |signal|
           next if (signal[:value] || signal[:content]).to_s.strip.empty?
 
           { content: { signal: signal, scope: scope }, source: :attention, domain: signal[:domain] || :general,
             salience: (signal[:attention_score] || signal[:salience] || 0.0).to_f.clamp(0.0, 1.0) }
         end
         traces = memory_traces(result: context.dig(:prior_results, :memory_retrieval))
-        candidates.concat(traces.first(10).filter_map do |trace|
+        candidates.concat(traces.first(limit).filter_map do |trace|
           next if trace[:content_payload].to_s.strip.empty?
 
           { content: { trace: trace, scope: scope }, source: :memory,

@@ -29,9 +29,10 @@ module Legion
           return unless begin_heartbeat
 
           begin
-            return unless mind && !router_mode? && @started_at.iso8601(9) == started_at
+            active = mind
+            return unless active && !router_mode? && @started_at.iso8601(9) == started_at
 
-            yield mind: mind, lock: Legion::Gaia::TrackerPersistence.write_lock,
+            yield mind: active, lock: Legion::Gaia::TrackerPersistence.write_lock,
                   ready: -> { @tick_count == tick && idle_work_allowed? }, revision: method(:work_policy_revision),
                   owner: method(:work_owner?), ask: Legion::Gaia::Mind::Reasoning.method(:ask)
           ensure
@@ -62,6 +63,7 @@ module Legion
               end
             end
             lock.synchronize do
+              return { ingested: false, reason: :learning_paused } unless settings[:learning][:enabled]
               return { ingested: false, reason: :stale_session } unless active.equal?(mind) && started?
               if result&.dig(:status) == :stale || (view && !current_policy?(view))
                 return { ingested: false, reason: :policy_changed }
@@ -94,7 +96,7 @@ module Legion
           active.prepare_turn(frame: frame, identity: identity, conversation: conversation,
                               exchange: frame.metadata[:exchange_id] || frame.id,
                               previous_response: previous_response)&.merge(policy: policy[:revision])
-        rescue Sequel::Error, IOError, RangeError, Legion::JSON::ParseError => e
+        rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
           handle_exception(e, level: :warn, operation: 'gaia.mind.read_turn')
           nil
         end

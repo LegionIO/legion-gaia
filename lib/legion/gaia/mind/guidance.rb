@@ -39,15 +39,8 @@ module Legion
           items = [] if turn&.dig(:withdrawal)
           prompt = optional_question(partner, turn) if items.empty?
           items << prompt if prompt
-          directions = preferences.filter_map do |domain, preference|
-            preference_direction(domain, preference)
-          end
-          if turn
-            decision = profile.decide(task: turn[:domain], turn: turn)
-            directions.unshift(priority_direction(profile, decision)) if decision[:focus]
-          end
           { scope: profile.context[:key], preferences: as_slots(preferences, identity), items: items,
-            directives: directions.compact.first(7).map { |direction| direction.merge(scope: profile.context[:key]) } }
+            directives: directions_for(profile, turn, preferences) }
         end
 
         def preferences(identity:, **)
@@ -79,6 +72,16 @@ module Legion
         end
 
         private
+
+        def directions_for(profile, turn, preferences)
+          directions = preferences.filter_map { |domain, preference| preference_direction(domain, preference) }
+          if turn
+            decision = profile.decide(task: turn[:domain], turn: turn)
+            directions.unshift(priority_direction(profile, decision)) if decision[:focus]
+          end
+          limit = Legion::Gaia.settings[:learning][:context][:max_directives]
+          directions.compact.first(limit).map { |direction| direction.merge(scope: profile.context[:key]) }
+        end
 
         def optional_question(partner, turn)
           return unless turn

@@ -54,8 +54,9 @@ module Legion
         private
 
         def remember(key:, route:)
+          limit = Legion::Gaia.settings[:tick][:signal_capacity]
           @pending[key] = route
-          @pending.shift if @pending.size > Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE
+          @pending.shift while @pending.size > limit
         end
 
         def authorized_identity(frame:)

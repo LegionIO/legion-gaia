@@ -115,7 +115,7 @@ module Legion
           return [] unless last
 
           event = data[:episodes].find { |row| row[:id] == last[:id] && row[:conversation] == conversation }
-          Array(event&.dig(:fact_ids)).first(2)
+          Array(event&.dig(:fact_ids))
         end
 
         def topic_digest(row)
@@ -155,10 +155,10 @@ module Legion
           end
         end
 
-        def process_removals(turn)
+        def process_removals(turn, minimum)
           forget, keep = Array(turn[:concepts]).partition { |item| item[:action] == 'forget' }
           forget.each do |item|
-            next unless item[:ref] && item[:source] == 'explicit' && item[:confidence] >= 0.8
+            next unless item[:ref] && item[:source] == 'explicit' && item[:confidence] >= minimum
 
             pending = @context[:pending_removals] ||= []
             pending << item[:ref] unless pending.include?(item[:ref]) || pending.size >= 64

@@ -193,6 +193,19 @@ RSpec.describe Legion::Gaia::Registry do
       expect(wrong_human[:intention]).to include(reason: :unmatched_outcome)
     end
 
+    it 'limits pending outcomes per owner and keeps the newest verified correlation' do
+      Legion::Settings.with_overlay(gaia: { tick: { pending_outcome_limit: 1 } }) do
+        actions = { new_intentions: [{ intention_id: 'i2', goal: 'check receipts' }] }
+        registry.record_tick_result(identity: 'alice', conversation_id: 'c1', exchange_id: 'e2',
+                                    result: { results: { action_selection: actions } })
+        details = { identity: 'alice', conversation_id: 'c1', outcome: :completed, verified: true, actual: evidence }
+        expect(registry.record_outcome(**details, intention_id: 'i1', exchange_id: 'e1')[:intention])
+          .to include(reason: :unmatched_outcome)
+        expect(registry.record_outcome(**details, intention_id: 'i2', exchange_id: 'e2')[:intention])
+          .to include(status: :completed, goal: 'check receipts')
+      end
+    end
+
     it 'completes the matching live intention exactly once' do
       first = registry.record_outcome(identity: 'alice', exchange_id: 'e1', outcome: :completed, intention_id: 'i1',
                                       conversation_id: 'c1', verified: true, actual: evidence)

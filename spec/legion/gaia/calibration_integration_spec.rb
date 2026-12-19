@@ -16,6 +16,18 @@ RSpec.describe 'GAIA calibration integration' do
 
   after { gaia.shutdown }
 
+  it 'keeps neutral feedback ungraded when operators move the inclusive reaction thresholds' do
+    expect(gaia.send(:calibration_outcome, 0.6)).to eq(:success)
+    expect(gaia.send(:calibration_outcome, 0.4)).to eq(:failure)
+    expect(gaia.send(:calibration_outcome, 0.5)).to be_nil
+    Legion::Settings.with_overlay(gaia: { behavior: { success_threshold: 0.7, failure_threshold: 0.3 } }) do
+      expect(gaia.send(:calibration_outcome, 0.675)).to be_nil
+      expect(gaia.send(:calibration_outcome, 0.325)).to be_nil
+      expect(gaia.send(:calibration_outcome, 0.7)).to eq(:success)
+      expect(gaia.send(:calibration_outcome, 0.3)).to eq(:failure)
+    end
+  end
+
   def submit(content:, **metadata)
     gaia.ingest(input_frame: Legion::Gaia::InputFrame.new(
       content: content, principal_id: owner, channel_id: :cli,

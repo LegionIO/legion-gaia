@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/executive/goal_management/work_cycle'
+require 'legion/extensions/agentic/language/helpers/partner_settings'
 require 'legion/gaia/response_attribution'
 require 'legion/gaia/sensory_buffer'
 require 'legion/gaia/mind/store'
@@ -11,6 +12,7 @@ require 'legion/gaia/mind/guidance'
 require 'legion/gaia/mind/observations'
 require 'legion/gaia/mind/conversation'
 require 'legion/gaia/mind/references'
+require 'legion/gaia/settings'
 require 'legion/extensions/agentic/social/calibration/feedback'
 require 'legion/logging/helper'
 
@@ -61,6 +63,8 @@ module Legion
         delivered = prior_artifacts(identity, conversation_id, project, metadata[:in_reply_to])
         result = @store.update(identity: identity, event: event, replay_key: replay_key) do |state, token|
           profile = experience(state, project)
+          next { recorded: false, reason: :project_capacity } unless profile
+
           partner = profile.partnership
           conversation = partner.thread(conversation_id: conversation_id)
           next { recorded: false, reason: :stale_interpretation } if stale_view?(interpretation, partner, conversation)
@@ -92,6 +96,8 @@ module Legion
         return { available: false, reason: :unfamiliar } if state[:observations].zero? && seeds.empty?
 
         profile = experience(state, project)
+        return { available: false, reason: :project_capacity } unless profile
+
         profile.report(seeds: seeds).merge(profile.partnership.report)
       end
 
@@ -109,6 +115,8 @@ module Legion
         return abstain(:unfamiliar) unless state
 
         profile = experience(state, project)
+        return abstain(:project_capacity) unless profile
+
         unless Legion::Extensions::Agentic::Language::PartnerSignals::DOMAINS.include?(task.to_s)
           return profile.partnership.decision(task: task.to_s, options: options, methods: methods)
         end
@@ -130,9 +138,12 @@ module Legion
         @store.update(identity: identity, event: ['verification', evidence_id]) do |state, token|
           next { recorded: false, reason: :unfamiliar } if state[:observations].zero?
 
+          profile = experience(state, project)
+          next { recorded: false, reason: :project_capacity } unless profile
+
           event = { id: token, task: task.to_s, focus: focus.to_s, method: method.to_s, success: success,
                     source: 'verified', at: Time.now.to_f }
-          experience(state, project).agenda.record_outcome(event: event)
+          profile.agenda.record_outcome(event: event)
         end
       end
 
@@ -147,6 +158,8 @@ module Legion
 
         @store.update(identity: identity, event: ['goal', evidence_id]) do |state, token|
           profile = experience(state, project)
+          next { recorded: false, reason: :project_capacity } unless profile
+
           result = profile.partnership.record_feedback(goal_id: goal_id, outcome: outcome.to_s, token: token)
           next result if result[:recorded] || !FEEDBACK.include?(outcome.to_s)
 
@@ -194,7 +207,15 @@ module Legion
       end
 
       def experience(state, project)
-        Legion::Gaia::Mind::Experience.new(store: @store, state: state, project: project)
+        # A lower quota applies to new projects only. Existing scopes keep
+        # their exact keys and remain available for corrections and erasure.
+        if project
+          key = @store.digest(parts: ['project', project])
+          keys = state[:contexts].map { |context| context[:key] } - [Legion::Gaia::Mind::Experience::GLOBAL]
+          return if !keys.include?(key) && keys.size >= Legion::Gaia.settings[:learning][:context][:max_projects]
+        end
+
+        Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: key)
       end
 
       def valid_project?(project)
@@ -213,8 +234,9 @@ module Legion
         )
         parsed = combine(parsed, insights)
         parsed[:preferences].reject! { |pref| pref[:scope] == 'project' && project.nil? }
-        parsed[:routing_only] = !content.is_a?(String) || content.bytesize > 4096 ||
-                                content.match?(/[\r\n:`]/)
+        limits = Legion::Extensions::Agentic::Language::Helpers::PartnerSettings.current
+        size = [limits[:max_signal_bytes], limits[:max_input_bytes]].min
+        parsed[:routing_only] = !content.is_a?(String) || content.bytesize > size || content.match?(/[\r\n:`]/)
         references = metadata.values_at(:in_reply_to, :advisory_id, :response_exchange_id)
         if references.any? { |ref| !ref.to_s.strip.empty? }
           paired, standalone = parsed[:signals].partition do |signal|

@@ -277,7 +277,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-executive 0.2.7`, `lex-agentic-homeostasis 0.1.11` | Goal selection, execution, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.5` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.3`, `lex-agentic-self 0.1.19` | Clarification policy, personal history and approach selection |
-| `lex-agentic-affect 0.1.15`, `lex-coldstart 0.1.6` | Prior outcomes and uncertainty during a new partnership |
+| `lex-agentic-affect 0.1.15`, `lex-coldstart 0.1.7` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.13`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.14` | Input boundaries and durable containment |
 | `legion-llm 0.16.41`, `lex-llm 0.8.12` | Structured inference and provider routing |
 
@@ -355,6 +355,31 @@ gaia:
     understand_conversations: true
     pursue_goals: true
     ask_for_confirmation: false
+    turn_salience: 0.9
+    route_salience: 0.8
+    follow_up:
+      max_threads: 32
+      max_episodes: 96
+    evidence:
+      max_choices: 128
+      max_outcomes: 128
+      min_attempts: 2
+      min_competence: 0.5
+    context:
+      max_projects: 32
+      max_grants: 16
+      max_prior_goals: 4
+      max_recalled: 6
+      max_directives: 7
+      observation_characters: 2048
+  behavior:
+    max_evidence: 32
+    min_confirmations: 2
+    failure_limit: 3
+    dampened_confidence: 0.29
+    emotion_weight: 3.0
+    success_threshold: 0.6
+    failure_threshold: 0.4
   heartbeat_interval: 1
   offline_threshold: 60
   connected: false           # managed by GAIA at boot/shutdown
@@ -369,6 +394,11 @@ gaia:
     heartbeat_wait_log_interval: 5.0
   tick:
     enabled_optional_phases: []  # opt in one verified group at a time
+    signal_capacity: 1000
+    history_capacity: 200
+    history_limit: 50
+    pending_outcome_limit: 200
+    workspace_candidates_per_source: 10
   channels:
     cli:
       enabled: true
@@ -405,14 +435,68 @@ gaia:
     retrieval_min_confidence: 0.3
     memory_retrieval_limit: 10
     memory_audit_limit: 20
+    memory_domain_limit: 5
+    min_term_length: 4
+    concept_page_size: 20
 ```
 
 `connected` is managed by GAIA at boot and shutdown. Set `router.mode` to `true` on private agent
 processes that should publish through a central router; boot the public router with
 `Legion::Gaia.boot(mode: :router)`.
 
+### Changing learning policy
+
+The running agent reads the merged settings on each operation. Set
+`gaia.learning.enabled` to `false` to pause new private turns, feedback, receipts
+and idle work. The agent hides the private mind and reports `learning_ready: false`.
+Anonymous ticks can continue. Previously accepted private signals stay in the bounded
+buffer until learning resumes, the owner terminates the bond, or the process stops.
+Document revocation and bond termination remain available during a pause.
+
+Under `gaia.learning`, use the following controls.
+
+| Setting | Effect |
+|---|---|
+| `turn_salience`, `route_salience` | Salience from 0 to 1 for trusted `observe_turn` input and human messages received over HTTP, respectively. |
+| `follow_up` | Consider the latest 1–32 pending threads and 1–96 completed episodes per task. A smaller working window leaves stored evidence intact. |
+| `evidence` | Use the latest 1–128 choices and 1–128 verified outcomes. A method needs at least `min_attempts` trials (1–128) and a score above `min_competence` (0–1). |
+| `context.max_projects`, `context.max_grants` | Admit up to 1–32 projects per owner and 1–16 in-memory grants per agent. Lower limits preserve existing projects and grants. A new project over quota returns `project_capacity` and the same turn may be retried. |
+| `context.max_prior_goals`, `context.max_recalled`, `context.max_directives` | Include 0–4 goals in the prior context, recall up to 1–6 records for answers and supply up to 1–7 directions. |
+| `context.observation_characters` | Use the first 1–2,048 characters for identity measurements. |
+
+`extensions.agentic.inference.forecast_evaluation.horizon_seconds` sets the follow-up
+deadline. It defaults to one hour and accepts a positive integer. A pending prediction
+must satisfy both the deadline it opened with and the current setting. Earlier records
+without a stored deadline use the original hour. The same section’s `max_episodes`
+can further reduce the evaluation batch. Changing either setting preserves older grades.
+When the current observations no longer support an inquiry, GAIA withholds it and
+its preparation from active decisions until the evidence qualifies again.
+Method scores cite only the trials that Self scored. Coldstart uses the observation
+window configured under `extensions.coldstart`.
+
+Under `gaia.tick`, `signal_capacity` bounds pending signals and their routing
+state from 1 to 1,000. `history_capacity` bounds phase events and `history_limit`
+sets the default page size. `pending_outcome_limit` applies per owner.
+A smaller queue or history drops the oldest excess entries on the next write.
+`workspace_candidates_per_source` limits attended signals and recalled traces
+independently. All these counts must be positive integers.
+
+Under `gaia.knowledge`, `memory_domain_limit` and `min_term_length` are positive
+integers. They set how many domains to search and how many characters a recall
+term must have. `concept_page_size` sets the default page size from 1 to 100.
+A request can supply its own limit within the endpoint's bounds.
+
+Under `gaia.behavior`, inferred directives need 2–32 independent confirmations within
+`max_evidence` (2–32). A reaction at or below `failure_threshold` counts as a failure,
+and one at or above `success_threshold` counts as a success. Both thresholds must be in
+0–1 and keep 0.5 neutral. After `failure_limit` consecutive failures, confidence drops
+to `dampened_confidence` (at least 0 and below 0.3). `emotion_weight` is nonnegative
+and controls how much emotional intensity slows decay.
+
 The companion extensions own the limits for each step. Use
-`extensions.agentic.attention.references` to bound prior topics,
+`extensions.agentic.attention.references.max_references` and
+`extensions.agentic.language.partner.max_prior` to bound the complete prior list,
+including goals. GAIA honors the smaller limit. Use
 `extensions.agentic.integration.answer_context` to limit whole items in an answer,
 and `extensions.agentic.homeostasis.idle_budget` to tune reservations and retries.
 An outstanding lease keeps the policy that issued it across a restart.

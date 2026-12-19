@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/gaia/settings'
 
 module Legion
   module Gaia
@@ -84,7 +85,7 @@ module Legion
           text = human[:value]
           return {} unless text.is_a?(String) && text.valid_encoding? && text.encoding.ascii_compatible?
 
-          sample = text[0, 2048].strip
+          sample = text[0, Legion::Gaia.settings[:learning][:context][:observation_characters]].strip
           return {} if sample.empty?
 
           words = sample.downcase.scan(/[[:alnum:]]+/)

@@ -35,6 +35,143 @@ RSpec.describe Legion::Gaia::Mind::FollowUp do
     brain.report(identity: owner).fetch(:anticipations).first
   end
 
+  def with_forecast(**policy, &)
+    Legion::Settings.with_overlay(extensions: { agentic: { inference: { forecast_evaluation: policy } } }, &)
+  end
+
+  def with_learning(**policy, &)
+    Legion::Settings.with_overlay(extensions: { agentic: { learning: { forecast: policy } } }, &)
+  end
+
+  it 'withholds an unsupported inquiry and its preparation on restart while keeping the original evidence' do
+    3.times { |index| pair(index: index, focus: 'sources') }
+    expect(brain.prepare_next).to eq(status: :prepared)
+    original = brain.report(identity: owner)
+    goal = original.fetch(:selected_goal)
+    expect(goal).to include(focus: 'sources')
+    expect(original[:preparations].first).to include(goal_id: goal[:id])
+
+    with_learning(min_support: 5) do
+      expect(report).to include(status: :abstained, reason: :insufficient_history)
+      current = brain.report(identity: owner)
+      expect(current).to include(selected_goal: nil, preparations: [])
+      expect(current[:goals]).to include(hash_including(id: goal[:id], status: 'blocked'))
+      expect(brain.decide(identity: owner, task: task)).to include(status: :abstained)
+    end
+    with_forecast(max_episodes: 1) do
+      active = brain
+      result = active.observe(identity: owner, conversation_id: 'later', exchange_id: 'open', content: 'Can we ship?')
+      expect(result[:recorded]).to be(true)
+      expect(active.guidance(identity: owner, conversation_id: 'later', exchange_id: 'open')).to be_empty
+      expect(active.observe(identity: owner, conversation_id: 'later', exchange_id: 'reply',
+                            content: 'What about the sources?')).to include(recorded: true)
+      expect(report.dig(:evaluation, :samples)).to eq(1)
+    end
+
+    restored = brain.report(identity: owner)
+    expect(restored[:selected_goal]).to eq(goal)
+    expect(restored[:preparations]).to eq(original[:preparations])
+    expect(restored.dig(:anticipations, 0, :evaluation, :samples)).to eq(4)
+  end
+
+  it 'keeps the opening prediction frozen while applying both callers’ limits to the next forecast' do
+    with_learning(min_support: 2, max_episodes: 2) do
+      2.times { |index| pair(index: index, focus: 'sources') }
+      expect(report).to include(status: :predicted, support: 2)
+      anchor(index: 'late')
+    end
+    with_learning(min_support: 5) do
+      expect(answer(index: 'late', focus: 'sources')).to include(recorded: true)
+      expect(report).to include(status: :abstained, evaluated: 1, correct: 1)
+      expect(brain.prepare_next).to eq(status: :deferred)
+      expect(brain.report(identity: owner)).to include(selected_goal: nil, preparations: [])
+    end
+    with_learning(min_support: 2, max_episodes: 2) do
+      expect(report).to include(status: :predicted, support: 2, evaluation: hash_including(samples: 2))
+      with_forecast(max_episodes: 1) do
+        expect(report).to include(status: :abstained, support: 1, evaluation: hash_including(samples: 1))
+      end
+    end
+    expect(brain.decide(identity: owner, task: task)).to include(status: :chosen, focus: 'sources')
+  end
+
+  it 'counts support above the receipt size and keeps the bounded proof on a later opening' do
+    with_learning(min_support: 5) do
+      5.times { |index| pair(index: index, focus: 'sources') }
+      expect(report).to include(status: :predicted, support: 5)
+      expect(anchor(index: 5)).to include(recorded: true)
+      pending = store.read(identity: owner)[:contexts].first.fetch(:threads).last
+      expect(pending[:evidence_ids].uniq.size).to eq(4)
+      expect(answer(index: 5, focus: 'sources')).to include(recorded: true)
+      expect(report).to include(support: 6, evaluated: 1, correct: 1)
+    end
+  end
+
+  it 'sends a recent bounded sample to Inference and preserves the full history for a policy rollback' do
+    5.times { |index| pair(index: index, focus: 'sources') }
+    with_forecast(max_episodes: 3) do
+      expect(report).to include(status: :predicted, support: 3, evaluation: hash_including(samples: 3))
+      Legion::Settings.with_overlay(gaia: { learning: { follow_up: { max_episodes: 1 } } }) do
+        expect(report).to include(status: :abstained, support: 1, evaluation: hash_including(samples: 1))
+        pair(index: 5, focus: 'risks')
+        expect(report.dig(:evaluation, :samples)).to eq(1)
+      end
+      expect(report.dig(:evaluation, :samples)).to eq(3)
+    end
+    expect(report.dig(:evaluation, :samples)).to eq(6)
+  end
+
+  it 'retains pending threads when the working set shrinks, but never grades a reply excluded by that policy' do
+    3.times { |index| anchor(index: index) }
+    Legion::Settings.with_overlay(gaia: { learning: { follow_up: { max_threads: 1 } } }) do
+      answer(index: 0, focus: 'risks')
+      expect(report).to be_nil
+      answer(index: 2, focus: 'sources')
+    end
+    answer(index: 1, focus: 'sources')
+    expect(report).to include(support: 2, evaluation: hash_including(samples: 2))
+  end
+
+  it 'keeps the original eligibility deadline across reloads and honors a narrower live deadline' do
+    opened = Time.utc(2026, 5, 1)
+    allow(Time).to receive(:now).and_return(opened)
+    with_forecast(horizon_seconds: 10) { anchor(index: 0) }
+    with_forecast(horizon_seconds: 60) { anchor(index: 1) }
+    allow(Time).to receive(:now).and_return(opened + 11)
+    with_forecast(horizon_seconds: 120) { answer(index: 0, focus: 'sources') }
+    with_forecast(horizon_seconds: 10) { answer(index: 1, focus: 'sources') }
+    expect(report).to be_nil
+  end
+
+  it 'restores long-horizon grades under a shorter policy and makes them eligible again without rewriting' do
+    opened = Time.utc(2026, 5, 1)
+    allow(Time).to receive(:now).and_return(opened)
+    with_forecast(horizon_seconds: 7200) do
+      anchor(index: 0)
+      allow(Time).to receive(:now).and_return(opened + 7200)
+      expect(answer(index: 0, focus: 'sources')).to include(recorded: true)
+      expect(report.dig(:evaluation, :samples)).to eq(1)
+    end
+    expect(report.dig(:evaluation, :samples)).to eq(0)
+    pair(index: 1, focus: 'risks')
+    with_forecast(horizon_seconds: 7200) { expect(report.dig(:evaluation, :samples)).to eq(2) }
+  end
+
+  it 'keeps the original one-hour limit for a legacy pending forecast without an issuance window' do
+    opened = Time.utc(2026, 5, 1)
+    allow(Time).to receive(:now).and_return(opened)
+    anchor(index: 0)
+    store.update(identity: owner) do |state, _token|
+      state.fetch(:contexts).first.fetch(:threads).first.delete(:horizon_seconds)
+      { recorded: true }
+    end
+    allow(Time).to receive(:now).and_return(opened + 3601)
+    with_forecast(horizon_seconds: 7200) do
+      answer(index: 0, focus: 'sources')
+      expect(report).to be_nil
+    end
+  end
+
   it 'keeps runner metadata and evidence identifiers out of both abstentions and predictions' do
     pair(index: 0, focus: 'sources')
     expect(report).to include(status: :abstained, support: 1)

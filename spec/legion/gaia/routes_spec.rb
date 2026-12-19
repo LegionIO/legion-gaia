@@ -150,10 +150,19 @@ RSpec.describe Legion::Gaia::Routes do
         expect(result[:body][:events].size).to eq(50)
       end
 
-      it 'clamps limit to MAX_ENTRIES (200) when a larger value is requested' do
+      it 'uses the current default and ceiling for tick history' do
+        Legion::Settings.with_overlay(gaia: { tick: { history_limit: 2, history_capacity: 4 } }) do
+          ctx = build_route_context(gaia_up: true)
+          expect(ctx.instance_exec(&ticks_block)[:body][:events].size).to eq(2)
+          ctx = build_route_context(gaia_up: true, params: { limit: '6' })
+          expect(ctx.instance_exec(&ticks_block)[:body][:events].size).to eq(4)
+        end
+      end
+
+      it 'clamps a larger value to the default history capacity of 200' do
         ctx = build_route_context(gaia_up: true, params: { limit: '9999' })
         result = ctx.instance_exec(&ticks_block)
-        expect(result[:body][:events].size).to eq(Legion::Gaia::TickHistory::MAX_ENTRIES)
+        expect(result[:body][:events].size).to eq(Legion::Gaia.settings[:tick][:history_capacity])
       end
 
       it 'clamps limit to 1 when 0 or negative is requested' do
@@ -595,6 +604,13 @@ RSpec.describe Legion::Gaia::Routes do
     end
   end
 
+  it 'sets the salience of an incoming human signal independently of the supplied metadata' do
+    Legion::Settings.with_overlay(gaia: { learning: { route_salience: 0.37 } }) do
+      expect(described_class.ingest_metadata(body: { metadata: { salience: 1.0 } }))
+        .to include(source_type: :human_direct, salience: 0.37)
+    end
+  end
+
   describe 'verified concept and goal inspection' do
     let(:concepts_route) do
       capture_route(registration: :register_concepts_route, verb: :get,
@@ -622,6 +638,15 @@ RSpec.describe Legion::Gaia::Routes do
       allow(Legion::Gaia).to receive(:mind_report).with(identity: 'human-a')
                                                   .and_return({ available: true, concepts: [concept],
                                                                 hypotheses: [candidate], pursuits: [goal] })
+    end
+
+    it 'uses the configured page size unless the requester provides a limit' do
+      Legion::Settings.with_overlay(gaia: { knowledge: { concept_page_size: 1 } }) do
+        ctx = build_route_context(gaia_up: true)
+        expect(ctx.instance_exec(&concepts_route)[:body]).to include(count: 1, total: 2)
+        ctx = build_route_context(gaia_up: true, params: { limit: '2' })
+        expect(ctx.instance_exec(&concepts_route)[:body][:count]).to eq(2)
+      end
     end
 
     it 'shows confirmed and tentative concepts, counted and bounded under the verified owner' do

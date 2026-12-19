@@ -21,6 +21,14 @@ RSpec.describe Legion::Gaia::SensoryBuffer do
       expect(signals.first[:value]).to eq('raw_string')
     end
 
+    it 'applies a smaller signal capacity on the next write and keeps the latest inputs' do
+      3.times { |index| buffer.push(signal: { value: index }) }
+      Legion::Settings.with_overlay(gaia: { tick: { signal_capacity: 2 } }) do
+        expect(buffer.push(signal: { value: 3 })).to eq(2)
+      end
+      expect(buffer.drain.map { |signal| signal[:value] }).to eq([2, 3])
+    end
+
     it 'caps at MAX_BUFFER_SIZE' do
       (Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE + 10).times { |i| buffer.push(signal: { i: i }) }
       expect(buffer.size).to eq(Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE)
@@ -54,6 +62,17 @@ RSpec.describe Legion::Gaia::SensoryBuffer do
   end
 
   describe '#drain_scope' do
+    it 'keeps queued private inputs in order while anonymous exchanges continue during a pause' do
+      buffer.push(signal: { identity: 'human', value: 'first' })
+      buffer.push(signal: { exchange_id: 'ambient', value: 'second' })
+      buffer.push(signal: { exchange_id: 'ambient', value: 'third' })
+      buffer.push(signal: { principal_id: 'human', value: 'fourth' })
+      expect(buffer.drain_scope(allow_private: false).map { |item| item[:value] }).to eq(%w[second third])
+      expect(buffer.drain_scope(allow_private: false)).to be_empty
+      expect(buffer.drain_scope.first[:value]).to eq('first')
+      expect(buffer.drain_scope.first[:value]).to eq('fourth')
+    end
+
     it 'keeps rapid requests separate and preserves arrival order across owners and conversations' do
       buffer.push(signal: { identity: 'A', conversation_id: 'one', exchange_id: 'e1', value: 'a1' })
       buffer.push(signal: { identity: 'A', conversation_id: 'one', exchange_id: 'e2', value: 'a2' })

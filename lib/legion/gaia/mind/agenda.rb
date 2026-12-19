@@ -5,7 +5,9 @@ require 'legion/extensions/agentic/learning/preference_learning/helpers/strategy
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/agentic/self/session'
 require 'legion/extensions/mind_growth/runners/analyzer'
+require 'legion/gaia/mind/follow_up'
 require 'legion/gaia/mind/reasons'
+require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
 module Legion
@@ -17,7 +19,7 @@ module Legion
         include Legion::Logging::Helper
 
         OPEN = %w[active proposed blocked].freeze
-        LIMIT = 128
+        MAX_RECORDS = 128
 
         def initialize(agent_id:, state:, context:, **)
           @agent = agent_id
@@ -31,7 +33,7 @@ module Legion
             @context[:agenda] = result[:snapshot]
             invalidate_preparations(result[:goals])
           end
-          result
+          current_plan(result, task)
         end
 
         def observe(signal:, **)
@@ -43,7 +45,7 @@ module Legion
             remember_choice(signal)
             ranked = Legion::Extensions::Agentic::Learning::PreferenceLearning::Helpers::StrategyChoice.choose(
               task: signal[:domain], options: Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.keys,
-              evidence: @context[:choices]
+              evidence: @context[:choices].last(Legion::Gaia.settings[:learning][:evidence][:max_choices])
             )
             return review(signals: [signal], preferred_focus: ranked[:choice])
           end
@@ -67,9 +69,10 @@ module Legion
         def record_outcome(event:, **)
           outcomes = @context[:outcomes]
           outcomes << event
-          outcomes.shift(outcomes.size - LIMIT) if outcomes.size > LIMIT
+          outcomes.shift(outcomes.size - MAX_RECORDS) if outcomes.size > MAX_RECORDS
+          recent = outcomes.last(Legion::Gaia.settings[:learning][:evidence][:max_outcomes])
           candidate = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_practice(
-            task: event[:task], outcomes: outcomes, now: Time.now.to_f, consumed_ids: @context[:consumed]
+            task: event[:task], outcomes: recent, now: Time.now.to_f, consumed_ids: @context[:consumed]
           )[:candidate]
 
           signals = practice_signals(candidate)
@@ -93,11 +96,12 @@ module Legion
           agenda = review(task: task)
           choices -= agenda[:vetoes].filter_map { |veto| veto[:focus] if veto[:domain] == task }
           goal = agenda[:selected]
+          policy = Legion::Gaia.settings[:learning][:evidence]
           learned = Legion::Extensions::Agentic::Learning::PreferenceLearning::Helpers::StrategyChoice.choose(
-            task: task, options: choices, evidence: @context[:choices]
+            task: task, options: choices, evidence: @context[:choices].last(policy[:max_choices])
           )
           focus, reason, ids = priority(immediate, goal, learned, choices)
-          method, scores, evidence_ids = method_choice(task, focus, methods)
+          method, scores, evidence_ids = method_choice(task, focus, methods, policy)
           decision = {
             task: task, focus: focus, method: method, reason: reason, evidence_ids: ids,
             method_evidence_ids: evidence_ids, status: focus ? :chosen : :abstained, scores: scores,
@@ -107,17 +111,39 @@ module Legion
         end
 
         def capabilities(**)
-          @context[:outcomes].group_by { |event| event[:task] }.transform_values do |events|
+          recent = @context[:outcomes].last(Legion::Gaia.settings[:learning][:evidence][:max_outcomes])
+          recent.group_by { |event| event[:task] }.transform_values do |events|
             Legion::Extensions::Agentic::Self.method_competence(outcomes: events)
           end
         end
 
         private
 
-        def deliberate(signals:, task:, **selection)
+        # An open inquiry reflects a forecast made under an earlier policy.
+        # Rank eligible alternatives on a copy. A settings change is neither
+        # a human withdrawal nor a failed forecast and must not close the goal.
+        def current_plan(plan, task)
+          inquiries = plan[:goals].select do |goal|
+            goal[:kind] == 'inquiry' && OPEN.include?(goal[:status]) && goal[:evidence_ids].first.start_with?('next.')
+          end
+          return plan if inquiries.empty?
+
+          learner = Legion::Gaia::Mind::FollowUp.new(context: @context, agenda: self)
+          paused = inquiries.reject { |goal| learner.supports?(task: goal[:domain], focus: goal[:focus]) }
+          return plan if paused.empty?
+
+          ids = paused.map { |goal| goal[:id] }
+          original = plan[:snapshot]
+          eligible = original[:goals].reject { |goal| ids.include?(goal[:id]) }
+          live = deliberate(signals: [], task: task, snapshot: original.merge(goals: eligible))
+          visible = live[:goals] + paused.map { |goal| goal.merge(status: 'blocked') }
+          plan.merge(goals: visible, selected: live[:selected])
+        end
+
+        def deliberate(signals:, task:, snapshot: @context[:agenda], **selection)
           Legion::Extensions::Agentic::Executive::GoalManagement.deliberate(
             agent_id: @agent, identity: @state.fetch(:owner), domain: task, signals: signals,
-            generation: "#{@state.fetch(:generation)}:#{@context.fetch(:key)}", snapshot: @context[:agenda], **selection
+            generation: "#{@state.fetch(:generation)}:#{@context.fetch(:key)}", snapshot: snapshot, **selection
           )
         rescue Legion::Extensions::Agentic::Executive::GoalManagement::InvalidSnapshot
           raise Legion::Gaia::Mind::Store::InvalidSnapshot, 'invalid goal state', cause: nil
@@ -127,7 +153,7 @@ module Legion
           return [] unless candidate
 
           ids = candidate[:evidence_ids]
-          @context[:consumed] = (@context[:consumed] + ids).uniq.last(LIMIT)
+          @context[:consumed] = (@context[:consumed] + ids).uniq.last(MAX_RECORDS)
           ids.map do |id|
             { id: id, kind: 'skill_gap', domain: candidate[:task], focus: candidate[:focus],
               method: candidate[:target], source: 'verified', at: candidate[:latest_at] }
@@ -148,17 +174,22 @@ module Legion
           [nil, :insufficient_evidence, []]
         end
 
-        def method_choice(task, focus, methods)
+        def method_choice(task, focus, methods, policy)
           return [nil, {}, []] unless focus
 
-          events = @context[:outcomes].select do |row|
+          events = @context[:outcomes].last(policy[:max_outcomes]).select do |row|
             row[:task] == task && row[:focus] == focus && (!methods || methods.include?(row[:method]))
           end
-          scores = Legion::Extensions::Agentic::Self.method_competence(outcomes: events)
-          candidates = scores.select { |_, score| score[:attempts] >= 2 && score[:competence] > 0.5 }
+          evidence = []
+          scores = Legion::Extensions::Agentic::Self.method_competence(outcomes: events) do |event|
+            evidence << event.fetch(:id)
+          end
+          candidates = scores.select do |_, score|
+            score[:attempts] >= policy[:min_attempts] && score[:competence] > policy[:min_competence]
+          end
           best = candidates.values.map { |score| score[:competence] }.max
           leaders = candidates.select { |_, score| score[:competence] == best }
-          [leaders.one? ? leaders.keys.first : nil, scores, events.map { |event| event[:id] }]
+          [leaders.one? ? leaders.keys.first : nil, scores, evidence]
         end
 
         def remember_choice(signal)
@@ -170,7 +201,7 @@ module Legion
           end
           choices = @context[:choices]
           choices << row
-          choices.shift(choices.size - LIMIT) if choices.size > LIMIT
+          choices.shift(choices.size - MAX_RECORDS) if choices.size > MAX_RECORDS
         end
 
         def forget_choices(signal)

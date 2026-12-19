@@ -119,7 +119,8 @@ module Legion
       end
 
       def preferences_for(identity:, **)
-        return Legion::Gaia.mind.preferences(identity: identity) if Legion::Gaia.mind
+        active = Legion::Gaia.mind
+        return active.preferences(identity: identity) if active
 
         runner = Legion::Gaia.registry&.runner_instances_for(identity: identity)&.dig(:Memory_Traces)
         return [] unless runner && Legion::Gaia.agent_id
@@ -156,7 +157,6 @@ module Legion
         return unless result.is_a?(Hash) && result[:success] == true && result[:weights].is_a?(Hash)
 
         neutral = Legion::Extensions::Agentic::Social::Calibration::Helpers::Constants::NEUTRAL_SCORE
-        threshold = Legion::Extensions::Agentic::Social::Calibration::Helpers::Constants::SUPPRESSION_THRESHOLD
         weights = result[:weights]
         candidates.reject! do |candidate|
           next false unless INFERRED_SOURCES.include?(candidate[:source])
@@ -167,7 +167,7 @@ module Legion
 
           weight = weight.clamp(0.0, 1.0)
           candidate[:selection_weight] = weight / neutral
-          weight < threshold
+          Legion::Extensions::Agentic::Social::Calibration::Helpers::Constants.suppress?(score: weight)
         end
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.partner_model.apply_calibration_weights')

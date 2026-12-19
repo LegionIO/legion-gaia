@@ -158,7 +158,9 @@ RSpec.describe Legion::Gaia::PhaseWiring do
     end
 
     it 'keeps prior evidence available when the just-stored interaction would fill the retrieval limit' do
-      allow(Legion::Gaia).to receive(:settings).and_return(knowledge: { memory_retrieval_limit: 1 })
+      policy = Legion::Gaia::Settings.effective(configured: { knowledge: { memory_retrieval_limit: 1 } },
+                                                connected: true)
+      allow(Legion::Gaia).to receive(:settings).and_return(policy)
       current = { content: 'review build', exchange_id: 'now' }
       history = { content: 'review build', exchange_id: 'earlier' }
       memory = memory_provider(traces: [
@@ -713,6 +715,28 @@ RSpec.describe Legion::Gaia::PhaseWiring do
       expect(workspace.candidates.map(&:first)).to all(match(/\A[\da-f-]{36}\z/))
       expect(state.dig(:curiosity, :top_question)).to eq('priority')
       expect(state.dig(:emotion, :arousal)).to eq(0.95)
+    end
+
+    it 'uses the live candidate limit independently for attended signals and recalled traces' do
+      traces = %w[one two].map { |id| trace(id: id, tags: %w[deploy]) }
+      context = { signals: [{ value: 'a' }, { value: 'b' }], prior_results: { memory_retrieval: { traces: traces } } }
+      candidates = -> { described_class.workspace_candidates(context: context, scope: {}) }
+      expect(candidates.call.size).to eq(4)
+      Legion::Settings.with_overlay(gaia: { tick: { workspace_candidates_per_source: 1 } }) do
+        expect(candidates.call.map { |row| row[:source] }.uniq.size).to eq(2)
+        expect(candidates.call.size).to eq(2)
+      end
+    end
+
+    it 'uses configured domain and token limits without admitting owner tags' do
+      context = { signals: [{ domain: :deploy, tags: %w[owner:private db], value: 'db on go' }] }
+      Legion::Settings.with_overlay(gaia: { knowledge: { memory_domain_limit: 1, min_term_length: 2 } }) do
+        query = described_class.memory_query(context: context, audit: false)
+        expect(query[:domains]).to eq(%w[deploy])
+        expect(described_class.relevant_trace?(trace: trace(id: 'one', tags: [], content: 'db'),
+                                               query: query)).to be(true)
+      end
+      expect(described_class.memory_query(context: context, audit: false)).to include(terms: [], domains: %w[deploy db])
     end
 
     it 'does not call an empty workspace competition meaningful' do

@@ -75,6 +75,59 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(IndividualityDemo.idle_tick[:initiative]).to eq(status: :ready, stage: 'verify')
   end
 
+  it 'includes related goals in both extensions’ final prior cap without inventing a unique antecedent' do
+    teach
+    store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+    state = store.read(identity: person)
+    partner = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: state[:contexts].first)
+    prior = lambda do
+      partner.prior(conversation: partner.thread(conversation_id: 'echo'), content: '¿Y las cañas del oboe?')
+    end
+    expect(prior.call.map { |row| row[:kind] }).to include('goal')
+    expect(prior.call).to include(hash_including(same_thread: true))
+    Legion::Settings.with_overlay(extensions: { agentic: { attention: { references: { max_references: 1 } } } }) do
+      expect(prior.call).to contain_exactly(hash_including(same_thread: false))
+    end
+    Legion::Settings.with_overlay(extensions: { agentic: { language: { partner: { max_prior: 0 } } } }) do
+      expect(prior.call).to be_empty
+    end
+    Legion::Settings.with_overlay(gaia: { learning: { context: { max_prior_goals: 0 } } }) do
+      expect(prior.call.map { |row| row[:kind] }).not_to include('goal')
+    end
+    expect(prior.call.map { |row| row[:kind] }).to include('goal')
+  end
+
+  it 'keeps existing reference grants under a lower admission cap and lets the owner revoke during a pause' do
+    teach
+    grant = lambda do |text|
+      Legion::Gaia.approve_reference(identity: person, approved: true, content: text, sha256: Digest::SHA256.hexdigest(text))
+    end
+    first = grant.call('First document').fetch(:document_id)
+    second = grant.call('Second document').fetch(:document_id)
+    Legion::Settings.with_overlay(gaia: { learning: { context: { max_grants: 1 } } }) do
+      expect(grant.call('Second document')).to include(approved: true, document_id: second)
+      expect(grant.call('Third document')).to include(approved: false, reason: :capacity)
+    end
+    Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
+      expect(grant.call('Third document')).to include(approved: false, reason: :learning_paused)
+      expect(Legion::Gaia.revoke_reference!(identity: person, document_id: first)).to include(revoked: true)
+    end
+    expect(Legion::Gaia.revoke_reference!(identity: person, document_id: first)).to include(revoked: false)
+    expect(grant.call('Third document')).to include(approved: true)
+  end
+
+  it 'rejects a delayed interpretation if the host pauses learning before the second call' do
+    callbacks[:interpret] = lambda do
+      allow(Legion::Settings).to receive(:[]).with(:gaia).and_return(learning: { enabled: false })
+    end
+    allow(Legion::Settings).to receive(:[]).and_call_original
+    result = Legion::Gaia.observe_turn(identity: person, conversation_id: 'room', exchange_id: 'opening',
+                                       content: turns[:pattern][:human])
+    expect(result).to include(observed: false, reason: :learning_paused)
+    expect(requests.size).to eq(1)
+    expect(db[:gaia_observations].count).to eq(0)
+  end
+
   def items(name:, thread: name.to_s, **)
     Array(advice(id: name.to_s, thread: thread)[:partner_context_items])
   end

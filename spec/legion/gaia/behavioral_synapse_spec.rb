@@ -77,6 +77,32 @@ RSpec.describe Legion::Gaia::BehavioralSynapse do
     expect(adjusted).to be_within(0.001).of(0.65)
   end
 
+  it 'checks live corroboration and dampening rules without dropping previously stored evidence' do
+    add = lambda do |id|
+      described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'warm',
+                                  evidence_trace_ids: [id])
+    end
+    add.call('one')
+    confirmed = add.call('two')
+    expect(confirmed[:observe_only]).to be(false)
+    Legion::Settings.with_overlay(gaia: { behavior: { min_confirmations: 3, failure_limit: 1,
+                                                      dampened_confidence: 0.1 } }) do
+      expect(described_class.for(identity: 'alice', domain: 'tone')[:observe_only]).to be(true)
+      expect(described_class.record_outcome(id: confirmed[:id], identity: 'alice', outcome: :success))
+        .to eq(found: false)
+      expect(add.call('two')[:observe_only]).to be(true)
+      expect(add.call('three')[:observe_only]).to be(false)
+      expect(described_class.record_outcome(id: confirmed[:id], identity: 'alice', outcome: :failure))
+        .to include(status: 'dampened', confidence: 0.1)
+    end
+    Legion::Settings.with_overlay(gaia: { behavior: { max_evidence: 2 } }) do
+      expect(described_class.all_for(identity: 'alice').first[:evidence_trace_ids]).to eq(%w[two three])
+      snapshot = described_class.to_apollo_entries.first
+      expect(Legion::JSON.load(snapshot[:content])[:evidence_trace_ids]).to eq(%w[one two three])
+    end
+    expect(described_class.for(identity: 'alice', domain: 'tone')[:evidence_trace_ids]).to eq(%w[one two three])
+  end
+
   it 'replaces explicit instructions without grading the replacement with delayed feedback for its predecessor' do
     first = described_class.crystallize(identity: 'alice', domain: 'tone', origin: 'explicit', directive: 'warm')
     current = described_class.crystallize(identity: 'alice', domain: 'tone', origin: 'explicit', directive: 'formal')

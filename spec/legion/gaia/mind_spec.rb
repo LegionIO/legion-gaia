@@ -11,6 +11,98 @@ RSpec.describe Legion::Gaia::Mind do
     )
   end
 
+  it 'pauses private writes and pending observations live and resumes without discarding a queued turn' do
+    turn = { identity: person, conversation_id: 'c', exchange_id: 'one', content: 'I prefer brief answers.' }
+    expect(Legion::Gaia.observe_turn(**turn)).to include(observed: true)
+    active = Legion::Gaia.mind
+    before = db[:gaia_observations].count
+    caller = { requested_by: { type: :human, principal_id: person } }
+    Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
+      expect(Legion::Gaia.status[:learning_ready]).to be(false)
+      expect(Legion::Gaia.observe_turn(**turn, exchange_id: 'two')).to include(reason: :learning_paused)
+      expect(active.observe(**turn, exchange_id: 'three')).to include(recorded: false, reason: :learning_paused)
+      expect(method_event(id: 'trial')).to include(recorded: false, reason: :learning_paused)
+      expect(Legion::Gaia.record_goal_feedback(identity: person)).to include(recorded: false, reason: :learning_paused)
+      expect(Legion::Gaia.record_concept_feedback(identity: person)).to include(recorded: false,
+                                                                                reason: :learning_paused)
+      expect(Legion::Gaia.record_response_applied(identity: person, advisory_id: 'late', applied: {}))
+        .to include(recorded: false, reason: :learning_paused)
+      expect(Legion::Gaia.record_advisory_meta(identity: person, advisory_id: 'late', applied: {}, advisory_types: []))
+        .to include(recorded: false, reason: :learning_paused)
+      expect(Legion::Gaia.observe_from_pipeline(identity: person, caller: caller, exchange_id: 'one'))
+        .to include(observed: false, reason: :learning_paused)
+      expect(Legion::Gaia::AuditObserver.instance.process_event(event: { caller: caller }))
+        .to include(observed: false, reason: :learning_paused)
+      expect(advice(id: 'one')).to be_empty
+      Legion::Gaia.heartbeat
+      expect(Legion::Gaia.sensory_buffer.size).to eq(1)
+      expect(db[:gaia_observations].count).to eq(before)
+    end
+    expect(Legion::Gaia.status[:learning_ready]).to be(true)
+    expect(Legion::Gaia.heartbeat).to include(exchange_id: 'one')
+    expect(method_event(id: 'trial')).to include(recorded: true)
+    expect(report[:observations]).to eq(1)
+  end
+
+  it 'applies a narrower project quota to admissions only and leaves rejected turns retryable' do
+    submit(text: 'I prefer short answers.', project: 'first')
+    submit(text: 'I prefer detailed answers.', project: 'second')
+    turn = { identity: person, conversation_id: 'thread', exchange_id: 'new', project: 'third',
+             content: 'I prefer markdown.' }
+    Legion::Settings.with_overlay(gaia: { learning: { context: { max_projects: 1 } } }) do
+      restart
+      expect(report(project: 'second')[:preferences]).to include('verbosity' => 'detailed')
+      expect(Legion::Gaia.observe_turn(**turn)).to include(observed: false, reason: :project_capacity)
+      expect(Legion::Gaia.decide(identity: person, task: task, project: 'third')).to include(reason: :project_capacity)
+      expect(report(project: 'first')[:preferences]).to include('verbosity' => 'concise')
+      submit(text: 'I prefer detailed answers.', project: 'first')
+    end
+    expect(Legion::Gaia.observe_turn(**turn)).to include(observed: true)
+    expect(report(project: 'first')[:preferences]).to include('verbosity' => 'detailed')
+    expect(report(project: 'third')[:preferences]).to include('format' => 'markdown')
+  end
+
+  it 'applies live method thresholds and evidence windows without overwriting the underlying trials' do
+    submit(text: 'For releases, always check rollback first.')
+    3.times { |i| method_event(id: "trial-#{i}") }
+    decide = -> { Legion::Gaia.decide(identity: person, task: task) }
+    expect(decide.call[:method]).to eq('contract_diff')
+    Legion::Settings.with_overlay(gaia: { learning: { evidence: { min_attempts: 4 } } }) do
+      expect(decide.call[:method]).to be_nil
+    end
+    Legion::Settings.with_overlay(gaia: { learning: { evidence: { max_outcomes: 1 } } }) do
+      expect(decide.call[:method]).to be_nil
+      expect(decide.call.dig(:scores, 'contract_diff', :attempts)).to eq(1)
+      expect(method_event(id: 'fourth')).to include(recorded: true)
+    end
+    Legion::Settings.with_overlay(gaia: { learning: { evidence: { min_competence: 1.0 } } }) do
+      expect(decide.call[:method]).to be_nil
+    end
+    restart
+    expect(decide.call).to include(method: 'contract_diff')
+    expect(decide.call.dig(:scores, 'contract_diff', :attempts)).to eq(4)
+  end
+
+  it 'cites only trials scored by Self under the current history and method limits' do
+    submit(text: 'For releases, always check rollback first.')
+    2.times { |i| method_event(id: "fixture-#{i}", method: 'fixture_replay') }
+    4.times { |i| method_event(id: "contract-#{i}") }
+    restart
+    decide = -> { Legion::Gaia.decide(identity: person, task: task) }
+    receipts = decide.call[:method_evidence_ids]
+    expect(receipts.size).to eq(6)
+    Legion::Settings.with_overlay(extensions: { agentic: { self: { competence: { max_methods: 1 } } } }) do
+      expect(decide.call).to include(method: 'fixture_replay', method_evidence_ids: receipts.first(2))
+    end
+    Legion::Settings.with_overlay(extensions: { agentic: { self: { competence: { max_history: 2 } } } },
+                                  gaia: { learning: { evidence: { max_outcomes: 3 } } }) do
+      decision = decide.call
+      expect(decision).to include(method: 'contract_diff', method_evidence_ids: receipts.last(2))
+      expect(decision.dig(:scores, 'contract_diff', :attempts)).to eq(2)
+    end
+    expect(decide.call[:method_evidence_ids]).to eq(receipts)
+  end
+
   it 'supersedes explicit instructions without counting channel frequency or copying turn-only overrides' do
     submit(text: 'I prefer short answers.', id: 'one')
     expect(directives(id: 'one').join).to include('brief')

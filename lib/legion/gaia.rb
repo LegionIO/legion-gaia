@@ -283,6 +283,7 @@ module Legion
 
       def record_advisory_meta(advisory_id:, identity:, advisory_types:, applied:, **)
         return { recorded: false, reason: :not_started } unless started?
+        return { recorded: false, reason: :learning_paused } unless settings[:learning][:enabled]
 
         runner = calibration_runner_for(identity: identity)
         return { recorded: false, reason: :scoped_calibration_unavailable } unless runner
@@ -302,6 +303,8 @@ module Legion
         return { recorded: false, reason: :identity_blocked } if identity_lifecycle_blocked?(identity: identity.to_s)
 
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
+          return { recorded: false, reason: :learning_paused } unless settings[:learning][:enabled]
+
           result = Legion::Gaia::ResponseAttribution.record_applied(advisory_id: advisory_id, identity: identity,
                                                                     applied: applied, store: apollo_local_store)
           mind&.record_exposure(identity: identity, receipt: result[:receipt]) if result[:durable] && result[:receipt]
@@ -317,7 +320,7 @@ module Legion
 
         base_status.merge(router_status).merge(
           persistence_ready: @persistence_ready == true,
-          learning_ready: !@mind.nil? && @persistence_ready == true && private_capability?(capability: :learn),
+          learning_ready: !mind.nil? && @persistence_ready == true && private_capability?(capability: :learn),
           capabilities: @registry&.capabilities_for(identity: identity,
                                                     enabled_optional_phases: settings[:tick][:enabled_optional_phases])
         )
@@ -366,6 +369,8 @@ module Legion
         return unless started? && caller&.dig(:requested_by, :type)&.to_sym == :human
 
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
+          return { observed: false, reason: :learning_paused } unless settings[:learning][:enabled]
+
           authenticated = caller.dig(:requested_by, :principal_id)
           if authenticated.to_s.empty? || authenticated.to_s != identity.to_s
             return { observed: false,
@@ -510,7 +515,7 @@ module Legion
           return { error: :no_tick_extension }
         end
         @tick_unavailable_warned = false
-        signals = @sensory_buffer.drain_scope
+        signals = @sensory_buffer.drain_scope(allow_private: settings[:learning][:enabled])
         context = heartbeat_context(signals: signals)
         identity = context[:identity]
         return { error: :identity_blocked } if identity && identity_lifecycle_blocked?(identity: identity)
@@ -567,7 +572,7 @@ module Legion
         return if shutting_down?
 
         unless identity
-          check_partner_absence(handlers)
+          check_partner_absence(handlers) if settings[:learning][:enabled]
           feed_notification_gate(result)
           process_dream_proactive(result[:results]) if result.is_a?(Hash) && result[:results]
         end
@@ -577,13 +582,14 @@ module Legion
       end
 
       def remember_input_route(input_frame:, identity:)
+        limit = settings[:tick][:signal_capacity]
         observation_mutex.synchronize do
           @input_routes ||= {}
           @input_routes[input_frame.id] = {
             identity: identity, channel_id: input_frame.channel_id,
             metadata: input_frame.metadata.slice(:conversation_id, :tenant_id, :team_id, :user_id)
           }
-          @input_routes.shift if @input_routes.size > Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE
+          @input_routes.shift while @input_routes.size > limit
         end
       end
 
@@ -847,7 +853,7 @@ module Legion
           tick_mode: tick_mode_from_host,
           sensory_buffer: {
             depth: @sensory_buffer&.size || 0,
-            max_capacity: Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE
+            max_capacity: settings[:tick][:signal_capacity]
           },
           sessions_detail: {
             active_count: @session_store&.size || 0,
@@ -930,9 +936,10 @@ module Legion
           observation.merge!(context_key: lesson[:scope], reaction: lesson[:reaction],
                              target_domains: lesson[:target_domains])
         end
+        limit = settings[:tick][:signal_capacity]
         observation_mutex.synchronize do
           (@partner_observations ||= []) << observation
-          @partner_observations.shift if @partner_observations.size > Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE
+          @partner_observations.shift(@partner_observations.size - limit) if @partner_observations.size > limit
         end
         @absence_state&.delete(identity_str)
         if lesson || Legion::Gaia::BondRegistry.partner?(identity: identity_str)
@@ -1037,7 +1044,7 @@ module Legion
           return claim unless claim[:claimed]
 
           receipt = claim[:receipt]
-          @mind&.grade(identity: identity, receipt: receipt, reaction: observation[:reaction])
+          mind&.grade(identity: identity, receipt: receipt, reaction: observation[:reaction])
           types = calibration_targets(receipt, observation)
           runner = calibration_runner_for(identity: identity) if types.any? && feedback != :neutral
           apply_claimed_feedback(runner: runner, receipt: receipt, observation: observation, store: store, types: types)
@@ -1104,9 +1111,10 @@ module Legion
       end
 
       def calibration_outcome(reaction_score)
-        if reaction_score >= 0.6
+        behavior = settings[:behavior]
+        if reaction_score >= behavior[:success_threshold]
           :success
-        elsif reaction_score <= 0.4
+        elsif reaction_score <= behavior[:failure_threshold]
           :failure
         end
       end
