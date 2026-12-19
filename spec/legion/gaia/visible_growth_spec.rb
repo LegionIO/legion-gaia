@@ -17,13 +17,16 @@ RSpec.describe Legion::Gaia::VisibleGrowth do
   end
 
   it 'deduplicates a milestone only for the same human, domain and tier transition' do
-    arguments = { identity: 'alice', domain: 'tone', old_mode: :observe, new_mode: :filter }
-    expect(described_class.milestone_acknowledgment(**arguments)).to be_a(String)
-    expect(described_class.milestone_acknowledgment(**arguments)).to be_nil
-    expect(described_class.milestone_acknowledgment(**arguments, identity: 'bob')).to be_a(String)
-    expect(described_class.milestone_acknowledgment(**arguments, domain: 'format')).to be_a(String)
-    expect(described_class.milestone_acknowledgment(**arguments, old_mode: :filter,
-                                                                 new_mode: :transform)).to be_a(String)
+    expect(described_class.milestone_acknowledgment(identity: 'alice', domain: 'tone',
+                                                    old_mode: :observe, new_mode: :filter)).to be_a(String)
+    expect(described_class.milestone_acknowledgment(identity: 'alice', domain: 'tone',
+                                                    old_mode: :observe, new_mode: :filter)).to be_nil
+    expect(described_class.milestone_acknowledgment(identity: 'bob', domain: 'tone',
+                                                    old_mode: :observe, new_mode: :filter)).to be_a(String)
+    expect(described_class.milestone_acknowledgment(identity: 'alice', domain: 'format',
+                                                    old_mode: :observe, new_mode: :filter)).to be_a(String)
+    expect(described_class.milestone_acknowledgment(identity: 'alice', domain: 'tone',
+                                                    old_mode: :filter, new_mode: :transform)).to be_a(String)
   end
 
   it 'does not collide identities containing the old delimiter with other domains' do
@@ -51,13 +54,28 @@ RSpec.describe Legion::Gaia::VisibleGrowth do
 
   it 'uses explicitly human-scoped imprint state and never the node-global singleton' do
     registry = double('registry')
-    alice = double('alice imprint', imprint_state_for: { active: true, observations_count: 2 })
-    bob = double('bob imprint', imprint_state_for: { active: false, observations_count: 100 })
+    alice = Object.new
+    alice.define_singleton_method(:imprint_state_for) do |identity:, **|
+      raise 'wrong imprint owner' unless identity == 'alice'
+
+      { active: true, observations_count: 2 }
+    end
+    bob = Object.new
+    bob.define_singleton_method(:imprint_state_for) do |identity:, **|
+      raise 'wrong imprint owner' unless identity == 'bob'
+
+      { active: false, observations_count: 100 }
+    end
     allow(registry).to receive(:runner_instances_for).with(identity: 'alice').and_return(Coldstart_Coldstart: alice)
     allow(registry).to receive(:runner_instances_for).with(identity: 'bob').and_return(Coldstart_Coldstart: bob)
     allow(Legion::Gaia).to receive(:registry).and_return(registry)
     expect(described_class.epistemic_qualifier(identity: 'alice')).to be_a(String)
     expect(described_class.epistemic_qualifier(identity: 'bob')).to be_nil
+  end
+
+  it 'propagates a frozen-state bug through disclosure and the qualifier' do
+    allow(Legion::Gaia).to receive(:mind_report).and_raise(FrozenError, 'immutable state')
+    expect { described_class.epistemic_qualifier(identity: 'alice') }.to raise_error(FrozenError, 'immutable state')
   end
 
   it 'does not generate anonymous relationship messages' do

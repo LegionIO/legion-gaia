@@ -87,14 +87,14 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
 
     it 'delivers when allowed' do
       allow(proactive).to receive(:send_notification).and_return({ delivered: true })
-      result = dispatcher.dispatch_with_gate(intent)
+      result = dispatcher.dispatch_with_gate(intent: intent)
       expect(result[:dispatched]).to be true
       expect(result[:channel_id]).to eq('teams')
     end
 
     it 'blocks when limit reached' do
       3.times { dispatcher.record_dispatch! }
-      result = dispatcher.dispatch_with_gate(intent)
+      result = dispatcher.dispatch_with_gate(intent: intent)
       expect(result[:dispatched]).to be false
       expect(result[:reason]).to eq(:rate_limited)
     end
@@ -104,7 +104,7 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
         { 'teams' => { delivered: false, error: :adapter_failed } }
       )
 
-      result = dispatcher.dispatch_with_gate(intent)
+      result = dispatcher.dispatch_with_gate(intent: intent)
 
       expect(result[:dispatched]).to be false
       expect(result[:reason]).to eq(:adapter_failed)
@@ -115,11 +115,54 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
       allow(dispatcher).to receive(:resolve_partner_channel).and_return(nil)
       expect(proactive).not_to receive(:send_notification)
 
-      result = dispatcher.dispatch_with_gate(intent)
+      result = dispatcher.dispatch_with_gate(intent: intent)
 
       expect(result[:dispatched]).to be false
       expect(result[:reason]).to eq(:no_partner_channel)
       expect(dispatcher.dispatches_today).to eq(0)
+    end
+  end
+
+  describe 'proactive content generation' do
+    let(:intent) { { trigger: { reason: :insight, content: 'sample' } } }
+
+    it 'uses a local prompt until the model runtime starts' do
+      allow(Legion::LLM).to receive(:started?).and_return(false)
+      expect(Legion::LLM).not_to receive(:ask)
+      expect(dispatcher.send(:generate_content, intent)).to include('sample')
+    end
+
+    it 'propagates programming failures across both generation and dispatch' do
+      allow(Legion::LLM).to receive(:started?).and_return(true)
+      failures = [
+        FrozenError.new('immutable state'), Legion::LLM::Errors::InvalidRoutingContext.new,
+        Legion::LLM::Errors::CapabilityUnsupported.new(provider: :fixture, capability: :chat)
+      ]
+      failures.each do |failure|
+        allow(Legion::LLM).to receive(:ask).and_raise(failure)
+        expect { dispatcher.dispatch_with_gate(intent: intent) }.to raise_error(failure)
+      end
+    end
+
+    it 'reports a timeout with its original cause and uses the local prompt' do
+      allow(Legion::LLM).to receive(:started?).and_return(true)
+      allow(Legion::LLM).to receive(:ask) do
+        raise Timeout::Error, 'private input', cause: IOError.new('private cause')
+      end
+      expect(dispatcher).to receive(:handle_exception) do |error, level:, operation:, **|
+        expect(error).to be_a(Timeout::Error)
+        expect(error.cause).to be_a(IOError)
+        expect(error.message).to eq('private input')
+        expect(level).to eq(:warn)
+        expect(operation).to eq('gaia.proactive_dispatcher.generate_content')
+      end
+      expect(dispatcher.send(:generate_content, intent)).to include('sample')
+    end
+
+    it 'does not hide invalid call signatures' do
+      allow(Legion::LLM).to receive(:started?).and_return(true)
+      allow(Legion::LLM).to receive(:ask).and_raise(ArgumentError, 'bad keyword')
+      expect { dispatcher.dispatch_with_gate(intent: intent) }.to raise_error(ArgumentError, 'bad keyword')
     end
   end
 
@@ -147,12 +190,12 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
     context 'when partner bond has no channel_identity' do
       before do
         Legion::Gaia::BondRegistry.reset!
-        Legion::Gaia::BondRegistry.register('esity', bond: :partner, strength: 0.8)
+        Legion::Gaia::BondRegistry.register(identity: 'partner-a', bond: :partner, strength: 0.8)
       end
       after { Legion::Gaia::BondRegistry.reset! }
 
       it 'falls back to the identity string' do
-        expect(dispatcher.send(:resolve_partner_id)).to eq('esity')
+        expect(dispatcher.send(:resolve_partner_id)).to eq('partner-a')
       end
     end
 
@@ -161,7 +204,8 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
 
       before do
         Legion::Gaia::BondRegistry.reset!
-        Legion::Gaia::BondRegistry.register(uuid, bond: :partner, channel_identity: 'U_SLACK_123', strength: 0.8)
+        Legion::Gaia::BondRegistry.register(identity: uuid, bond: :partner, channel_identity: 'U_SLACK_123',
+                                            strength: 0.8)
       end
       after { Legion::Gaia::BondRegistry.reset! }
 
@@ -174,21 +218,21 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
       end
     end
 
-    context 'when BondRegistry is not defined' do
+    context 'when a required registry dependency is missing' do
       before { hide_const('Legion::Gaia::BondRegistry') }
 
-      it 'returns nil' do
-        expect(dispatcher.send(:resolve_partner_id)).to be_nil
+      it 'surfaces the missing dependency' do
+        expect { dispatcher.send(:resolve_partner_id) }.to raise_error(NameError, /BondRegistry/)
       end
     end
   end
 
   describe '#resolve_partner_channel (Fix 6)' do
-    context 'when BondRegistry is not defined' do
+    context 'when a required registry dependency is missing' do
       before { hide_const('Legion::Gaia::BondRegistry') }
 
-      it 'returns nil' do
-        expect(dispatcher.send(:resolve_partner_channel)).to be_nil
+      it 'surfaces the missing dependency' do
+        expect { dispatcher.send(:resolve_partner_channel) }.to raise_error(NameError, /BondRegistry/)
       end
     end
 
@@ -205,7 +249,7 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
     context 'when partner bond has a preferred_channel' do
       before do
         allow(Legion::Gaia::BondRegistry).to receive(:partner_entry).and_return(
-          { bond: :partner, role: :partner, identity: 'esity', preferred_channel: :teams }
+          { bond: :partner, role: :partner, identity: 'partner-a', preferred_channel: :teams }
         )
       end
 
@@ -217,7 +261,7 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
     context 'when partner bond has a last_channel but no preferred_channel' do
       before do
         allow(Legion::Gaia::BondRegistry).to receive(:partner_entry).and_return(
-          { bond: :partner, role: :partner, identity: 'esity', last_channel: :slack }
+          { bond: :partner, role: :partner, identity: 'partner-a', last_channel: :slack }
         )
       end
 
@@ -239,7 +283,8 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
     context 'when BondRegistry stores a preferred channel' do
       before do
         Legion::Gaia::BondRegistry.reset!
-        Legion::Gaia::BondRegistry.register('esity', bond: :partner, preferred_channel: :teams, strength: 0.8)
+        Legion::Gaia::BondRegistry.register(identity: 'partner-a', bond: :partner, preferred_channel: :teams,
+                                            strength: 0.8)
       end
       after { Legion::Gaia::BondRegistry.reset! }
 
@@ -255,8 +300,9 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
 
       before do
         Legion::Gaia::BondRegistry.reset!
-        Legion::Gaia::BondRegistry.register('primary-only', bond: :partner, priority: :primary, strength: 0.8)
-        Legion::Gaia::BondRegistry.register(uuid, bond: :partner, channel_identity: 'U_PREFERRED', strength: 0.8)
+        Legion::Gaia::BondRegistry.register(identity: 'primary-only', bond: :partner, priority: :primary, strength: 0.8)
+        Legion::Gaia::BondRegistry.register(identity: uuid, bond: :partner, channel_identity: 'U_PREFERRED',
+                                            strength: 0.8)
       end
       after { Legion::Gaia::BondRegistry.reset! }
 

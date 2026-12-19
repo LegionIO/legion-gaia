@@ -1,0 +1,335 @@
+{
+  "table": {
+    "human": "木版画の工房で毎週、和紙の試し刷りを比べています。紙の名前と湿り具合を記録し忘れるので、次の作業でも同じ条件を再現できるようにしたいです。普段は短い比較表の方が読みやすいです。",
+    "interpretation": {
+      "domain": "general",
+      "topic": "和紙の試し刷り",
+      "cues": [
+        "木版画",
+        "和紙",
+        "試し刷り",
+        "紙の名前",
+        "湿り具合",
+        "比較表"
+      ],
+      "relevant_ids": [],
+      "preferences": [
+        {
+          "domain": "verbosity",
+          "value": "concise",
+          "task": "",
+          "operation": "set",
+          "scope": "standing",
+          "evidence": "普段は短い比較表の方が読みやすいです。"
+        },
+        {
+          "domain": "format",
+          "value": "structured",
+          "task": "",
+          "operation": "set",
+          "scope": "standing",
+          "evidence": "普段は短い比較表の方が読みやすいです。"
+        }
+      ],
+      "signals": [
+        {
+          "kind": "friction",
+          "domain": "general",
+          "focus": "reproduction",
+          "alternative": "",
+          "scope": "standing",
+          "evidence": "紙の名前と湿り具合を記録し忘れるので、次の作業でも同じ条件を再現できるようにしたいです。"
+        }
+      ],
+      "concepts": [
+        {
+          "kind": "need",
+          "action": "assert",
+          "scope": "standing",
+          "topic": "試し刷りの条件",
+          "value": "和紙の名前と湿り具合の記録漏れを防ぎ、次回も同じ条件で試し刷りをしたい。",
+          "ref": "",
+          "cues": [
+            "和紙",
+            "試し刷り",
+            "紙の名前",
+            "湿り具合"
+          ],
+          "source": "explicit",
+          "confidence": 0.99,
+          "evidence": "木版画の工房で毎週、和紙の試し刷りを比べています。紙の名前と湿り具合を記録し忘れるので、次の作業でも同じ条件を再現できるようにしたいです。"
+        },
+        {
+          "kind": "preference",
+          "action": "assert",
+          "scope": "standing",
+          "topic": "比較表",
+          "value": "普段は簡潔な比較表を好む。",
+          "ref": "",
+          "cues": [
+            "比較表"
+          ],
+          "source": "explicit",
+          "confidence": 0.99,
+          "evidence": "普段は短い比較表の方が読みやすいです。",
+          "approach": "comparison"
+        }
+      ]
+    },
+    "checks": [
+      {
+        "group": "preferences",
+        "proposal": {
+          "domain": "verbosity",
+          "value": "concise",
+          "operation": "set",
+          "scope": "standing"
+        },
+        "supported": true
+      },
+      {
+        "group": "preferences",
+        "proposal": {
+          "domain": "format",
+          "value": "structured",
+          "operation": "set",
+          "scope": "standing"
+        },
+        "supported": true
+      },
+      {
+        "group": "signals",
+        "proposal": {
+          "kind": "friction",
+          "domain": "general",
+          "focus": "reproduction",
+          "scope": "standing"
+        },
+        "supported": true
+      },
+      {
+        "group": "approach",
+        "proposal": {
+          "kind": "preference",
+          "action": "assert",
+          "scope": "standing",
+          "topic": "比較表",
+          "value": "普段は簡潔な比較表を好む。",
+          "source": "explicit",
+          "approach": "comparison"
+        },
+        "supported": true
+      }
+    ]
+  },
+  "return": {
+    "human": "また工房に来ました。和紙を比べる前に準備しておくものは？",
+    "interpretation": {
+      "domain": "general",
+      "topic": "和紙の比較準備",
+      "cues": [
+        "工房",
+        "和紙",
+        "比較",
+        "準備"
+      ],
+      "relevant_ids": [
+        "p1",
+        "p2",
+        "p3"
+      ],
+      "preferences": [],
+      "signals": [
+        {
+          "kind": "question",
+          "domain": "general",
+          "focus": "action_items",
+          "alternative": "",
+          "scope": "turn",
+          "evidence": "和紙を比べる前に準備しておくものは？"
+        }
+      ],
+      "concepts": []
+    },
+    "checks": [
+      {
+        "group": "signals",
+        "proposal": {
+          "kind": "question",
+          "domain": "general",
+          "focus": "action_items",
+          "scope": "turn"
+        },
+        "supported": true
+      }
+    ]
+  },
+  "list": {
+    "human": "試し刷りの記録は続けますが、手袋をしたまま使うので、今後は比較表よりも、短い番号付きの手順リストを使いたいです。",
+    "interpretation": {
+      "domain": "general",
+      "topic": "試し刷りの手順リスト",
+      "cues": [
+        "試し刷り",
+        "記録",
+        "手袋",
+        "比較表",
+        "番号付き",
+        "手順リスト"
+      ],
+      "relevant_ids": [
+        "p1",
+        "p2",
+        "p3"
+      ],
+      "preferences": [
+        {
+          "domain": "format",
+          "value": "structured",
+          "task": "",
+          "operation": "set",
+          "scope": "standing",
+          "evidence": "今後は比較表よりも、短い番号付きの手順リストを使いたいです。"
+        },
+        {
+          "domain": "verbosity",
+          "value": "concise",
+          "task": "",
+          "operation": "set",
+          "scope": "standing",
+          "evidence": "今後は比較表よりも、短い番号付きの手順リストを使いたいです。"
+        }
+      ],
+      "signals": [],
+      "concepts": [
+        {
+          "kind": "preference",
+          "action": "correct",
+          "scope": "standing",
+          "topic": "試し刷りの手順リスト",
+          "value": "手袋をしたまま試し刷りを記録する際は、比較表よりも短い番号付きの手順リストを好む。",
+          "ref": "p2",
+          "cues": [
+            "試し刷り",
+            "手袋",
+            "番号付き",
+            "手順リスト"
+          ],
+          "source": "explicit",
+          "confidence": 1,
+          "evidence": "試し刷りの記録は続けますが、手袋をしたまま使うので、今後は比較表よりも、短い番号付きの手順リストを使いたいです。",
+          "approach": "checklist"
+        }
+      ]
+    },
+    "checks": [
+      {
+        "group": "preferences",
+        "proposal": {
+          "domain": "format",
+          "value": "structured",
+          "operation": "set",
+          "scope": "standing"
+        },
+        "supported": true
+      },
+      {
+        "group": "preferences",
+        "proposal": {
+          "domain": "verbosity",
+          "value": "concise",
+          "operation": "set",
+          "scope": "standing"
+        },
+        "supported": true
+      },
+      {
+        "group": "concepts",
+        "proposal": {
+          "kind": "preference",
+          "action": "correct",
+          "scope": "standing",
+          "topic": "比較表",
+          "value": "手袋をしたまま試し刷りを記録する際は、比較表よりも短い番号付きの手順リストを好む。",
+          "source": "explicit"
+        },
+        "supported": true
+      },
+      {
+        "group": "approach",
+        "proposal": {
+          "kind": "preference",
+          "action": "correct",
+          "scope": "standing",
+          "topic": "比較表",
+          "value": "手袋をしたまま試し刷りを記録する際は、比較表よりも短い番号付きの手順リストを好む。",
+          "source": "explicit",
+          "approach": "checklist"
+        },
+        "supported": true
+      }
+    ]
+  },
+  "first": {
+    "plan": {
+      "objective": "前回と今回の試し刷りの条件を並べ、和紙の名前と湿り具合の記録漏れや違いを刷る前に確かめられる比較表を作る。",
+      "benefit": "和紙の名前と湿り具合の空欄や差がひと目で分かり、次回も同じ条件にそろえやすくなる。",
+      "steps": [
+        "前回と今回の条件を横に並べる。",
+        "和紙の名前と湿り具合を別々の行にし、一致を確認する欄を付ける。",
+        "刷る前の記入方法と次回の使い方を短く添える。"
+      ],
+      "criteria": [
+        "表の見出しで前回と今回を比較できる。",
+        "和紙の名前と湿り具合の二行に、記入欄と一致を確認する欄がある。",
+        "刷る前に空欄を埋め、違いを確認する手順が一文で示されている。",
+        "次回は今回の記録を前回欄に移すと一文で案内している。"
+      ]
+    },
+    "work": {
+      "title": "和紙の試し刷り｜条件比較表",
+      "body": "| 条件 | 前回 | 今回 | 一致 |\n|---|---|---|---|\n| 和紙の名前 | ______ | ______ | □ |\n| 湿り具合 | ______ | ______ | □ |\n\n刷る前に今回の空欄を埋め、前回との違いを確認し、同じ条件にチェックを入れます。\n次回は今回の記録を新しい表の「前回」欄に写します。"
+    },
+    "verify": {
+      "passed": true,
+      "quotes": [
+        "| 条件 | 前回 | 今回 | 一致 |",
+        "| 和紙の名前 | ______ | ______ | □ |\n| 湿り具合 | ______ | ______ | □ |",
+        "刷る前に今回の空欄を埋め、前回との違いを確認し、同じ条件にチェックを入れます。",
+        "次回は今回の記録を新しい表の「前回」欄に写します。"
+      ],
+      "reason": "①前回と今回の見出しが横に並ぶ。②和紙の名前と湿り具合の各行に二つの記入欄と一致のチェック欄がある。③刷る前の記入と違いの確認を一文で示している。④次の表のどこに写すかを一文で案内している。"
+    }
+  },
+  "second": {
+    "plan": {
+      "objective": "和紙の名前と湿り具合を刷る前に記録し、次回の試し刷りの条件をそろえる手順を作る。",
+      "benefit": "印を付けるだけで湿り具合を残せれば、手袋のままでも記録しやすく、次回の照合にも使える。",
+      "steps": [
+        "和紙の名前を記入する欄を設ける。",
+        "湿り具合を選んで印を付けられるようにする。",
+        "記入漏れの確認と次回の照合を手順に加える。"
+      ],
+      "criteria": [
+        "表を使わず、番号とチェック欄の付いた短い四行に収める。",
+        "刷る前に和紙の名前を書き込める空欄がある。",
+        "手袋のまま丸を付けやすいように、湿り具合の選択肢に間隔がある。",
+        "両項目の記入漏れを確かめ、次回は記録に合わせる手順がある。"
+      ]
+    },
+    "work": {
+      "title": "試し刷りの条件チェック",
+      "body": "1. □ 刷る前に和紙の名前を書く　＿＿＿＿＿＿\n2. □ 湿り具合に丸を付ける　弱　　中　　強\n3. □ 紙の名前と湿り具合に記入漏れがないか確認する。\n4. □ 次回はこの記録に合わせて同じ和紙と湿り具合で刷る。"
+    },
+    "verify": {
+      "passed": true,
+      "quotes": [
+        "1. □ 刷る前に和紙の名前を書く　＿＿＿＿＿＿\n2. □ 湿り具合に丸を付ける　弱　　中　　強\n3. □ 紙の名前と湿り具合に記入漏れがないか確認する。\n4. □ 次回はこの記録に合わせて同じ和紙と湿り具合で刷る。",
+        "刷る前に和紙の名前を書く　＿＿＿＿＿＿",
+        "湿り具合に丸を付ける　弱　　中　　強",
+        "3. □ 紙の名前と湿り具合に記入漏れがないか確認する。\n4. □ 次回はこの記録に合わせて同じ和紙と湿り具合で刷る。"
+      ],
+      "reason": "①番号とチェック欄が付いた短い四行で構成されている。②刷る前に和紙の名前を記入する空欄がある。③弱・中・強の間に全角二文字分の余白がある。④両項目の記入漏れを確認し、次回も記録に合わせる手順が明記されている。"
+    }
+  }
+}

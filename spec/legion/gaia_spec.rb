@@ -3,7 +3,7 @@
 require 'timeout'
 
 RSpec.describe Legion::Gaia do
-  let(:store) { double('PrivateStore', query_by_tags: { success: true, results: [] }, upsert: { success: true }) }
+  let(:store) { double('PrivateStore', gaia_entries: { success: true, results: [] }, write_entry: { success: true }) }
 
   before do
     stub_const('Legion::Logging', logging_stub)
@@ -21,6 +21,31 @@ RSpec.describe Legion::Gaia do
   end
 
   describe '.boot' do
+    it 'loads independently of a partial API namespace and merges nested defaults without changing overrides' do
+      stub_const('Legion::API', Module.new)
+      configured = { channels: { teams: { app_id: 'example-app' } }, learning: { pursue_goals: false },
+                     pipeline_observation: { max_tracked: -1 },
+                     shutdown: { heartbeat_wait_timeout: Float::INFINITY, heartbeat_wait_log_interval: '0.25' } }
+      allow(Legion::Settings).to receive(:[]).and_call_original
+      allow(Legion::Settings).to receive(:[]).with(:gaia).and_return(configured)
+      described_class.boot
+      current = described_class.settings
+      expect(current[:learning]).to include(pursue_goals: false, enabled: true)
+      expect(current[:channels][:teams]).to include(app_id: 'example-app', enabled: false)
+      expect(current[:shutdown]).to include(heartbeat_wait_timeout: 30.0, heartbeat_wait_log_interval: 0.25)
+      expect(current[:pipeline_observation]).to eq(max_tracked: 10_000)
+      expect(current[:connected]).to be(true)
+      expect(configured[:learning]).to eq(pursue_goals: false)
+      expect(configured).not_to have_key(:connected)
+      described_class.shutdown
+      expect(described_class.settings[:connected]).to be(false)
+    end
+
+    it 'distinguishes invalid operator configuration from a programming error' do
+      expect { described_class.boot(agent_id: 'anonymous') }.to raise_error(Legion::Gaia::InvalidAgentError)
+      expect(described_class.started?).to be(false)
+    end
+
     it 'starts GAIA and sets started? to true' do
       described_class.boot
       expect(described_class.started?).to be true
@@ -33,8 +58,8 @@ RSpec.describe Legion::Gaia do
       private_frame = Legion::Gaia::InputFrame.new(content: 'private', channel_id: :cli,
                                                    auth_context: { principal_id: 'A' })
       public_frame = Legion::Gaia::InputFrame.new(content: 'public', channel_id: :cli)
-      expect(described_class.ingest(private_frame)[:ingested]).to be false
-      expect(described_class.ingest(public_frame)[:ingested]).to be true
+      expect(described_class.ingest(input_frame: private_frame)[:ingested]).to be false
+      expect(described_class.ingest(input_frame: public_frame)[:ingested]).to be true
       expect(described_class.sensory_buffer.drain.map { |signal| signal[:value] }).to eq(['public'])
     end
   end
@@ -102,8 +127,9 @@ RSpec.describe Legion::Gaia do
       heartbeat_entered = Queue.new
       release_heartbeat = Queue.new
 
-      allow(described_class).to receive(:shutdown_heartbeat_wait_timeout).and_return(0.01)
-      allow(described_class).to receive(:shutdown_heartbeat_wait_log_interval).and_return(0.01)
+      allow(described_class).to receive(:settings).and_wrap_original do |original|
+        original.call.merge(shutdown: { heartbeat_wait_timeout: 0.01, heartbeat_wait_log_interval: 0.01 })
+      end
       allow(registry).to receive(:tick_host).and_return(tick_host)
       allow(registry).to receive(:phase_handlers).and_return({})
       allow(tick_host).to receive(:execute_tick) do
@@ -131,15 +157,17 @@ RSpec.describe Legion::Gaia do
     end
 
     it 'returns error when lex-tick not available' do
+      hide_const('Legion::Extensions::Tick')
       described_class.boot
       result = described_class.heartbeat
       expect(result[:error]).to eq(:no_tick_extension)
     end
 
     it 'retains input when the scheduler is unavailable' do
+      hide_const('Legion::Extensions::Tick')
       described_class.boot
       frame = Legion::Gaia::InputFrame.new(content: 'do not lose this', channel_id: :cli)
-      described_class.ingest(frame)
+      described_class.ingest(input_frame: frame)
       expect(described_class.heartbeat).to include(error: :no_tick_extension)
       expect(described_class.sensory_buffer.drain.map { |signal| signal[:value] }).to eq(['do not lose this'])
     end
@@ -276,6 +304,33 @@ RSpec.describe Legion::Gaia do
   end
 
   describe '.boot with router mode' do
+    it 'does not reuse an agent registration or write its trackers from a router after reload' do
+      described_class.boot(agent_id: 'agent-before-reload')
+      Legion::Gaia::BondRegistry.register(identity: 'old-owner', bond: :partner, strength: 0.9)
+      expect(Legion::Gaia::TrackerPersistence.registered_trackers).not_to be_empty
+      described_class.shutdown
+
+      expect(Legion::Gaia::TrackerPersistence).not_to receive(:flush_all)
+      described_class.boot(mode: :router)
+      expect(Legion::Gaia::BondRegistry.all_bonds).to be_empty
+      expect(Legion::Gaia::TrackerPersistence.registered_trackers).to be_empty
+      expect(described_class.agent_id).to be_nil
+      expect(described_class.mind).to be_nil
+      expect(described_class.heartbeat).to eq(error: :router_only)
+      expect(described_class.shutdown).to include(stopped: true)
+    end
+
+    it 'clears an unavailable prior lifecycle when switching from a failed agent to a router' do
+      allow(described_class).to receive(:apollo_local_store).and_return(nil)
+      described_class.boot
+      expect(described_class.status[:persistence_ready]).to be(false)
+      Legion::Gaia::BondRegistry.mark_lifecycle_unavailable!
+      described_class.shutdown
+      described_class.boot(mode: :router)
+      expect(Legion::Gaia::BondRegistry.lifecycle_ready?).to be(true)
+      expect(Legion::Gaia::BondRegistry.blocked?(identity: 'new-owner')).to be(false)
+    end
+
     it 'boots in router mode' do
       described_class.boot(mode: :router)
       expect(described_class.router_mode?).to be true
@@ -308,13 +363,20 @@ RSpec.describe Legion::Gaia do
                                    metadata: { source_type: :human_direct, exchange_id: exchange_id }.merge(metadata))
     end
 
+    it 'accepts the positional Legion LLM input callback and deduplicates it across both call forms' do
+      frame = human_frame(identity: 'reader', exchange_id: 'turn-1')
+      expect(described_class.ingest(frame)).to include(ingested: true)
+      expect(described_class.ingest(input_frame: frame)).to include(ingested: false, reason: :duplicate)
+      expect(described_class.sensory_buffer.size).to eq(1)
+    end
+
     it 'preserves first-contact channel details and never reinforces one input twice' do
       frame = human_frame(identity: 'A', exchange_id: 'a1')
-      expect(described_class.ingest(frame)[:ingested]).to be true
+      expect(described_class.ingest(input_frame: frame)[:ingested]).to be true
       entry = Legion::Gaia::BondRegistry.entry(identity: 'A')
       expect(entry).to include(last_channel: :cli, channel_identity: 'native-A')
       strength = entry[:strength]
-      expect(described_class.ingest(frame)).to include(ingested: false, reason: :duplicate)
+      expect(described_class.ingest(input_frame: frame)).to include(ingested: false, reason: :duplicate)
       described_class.observe_from_pipeline(identity: 'A', exchange_id: 'a1',
                                             caller: { requested_by: { type: :human, principal_id: 'A' } })
       expect(Legion::Gaia::BondRegistry.entry(identity: 'A')[:strength]).to eq(strength)
@@ -324,16 +386,18 @@ RSpec.describe Legion::Gaia do
     it 'observes an actual input even when its pipeline notification arrived first' do
       described_class.observe_from_pipeline(identity: 'A', exchange_id: 'a1',
                                             caller: { requested_by: { type: :human, principal_id: 'A' } })
-      expect(described_class.ingest(human_frame(identity: 'A', exchange_id: 'a1'))[:ingested]).to be true
+      expect(described_class.ingest(input_frame: human_frame(identity: 'A', exchange_id: 'a1'))[:ingested]).to be true
       expect(described_class.partner_observations.map do |observation|
         observation[:observed_exchange_id]
       end).to eq(['a1'])
     end
 
     it 'does not give another principal the first human session or queued growth' do
-      first = described_class.ingest(human_frame(identity: 'A', exchange_id: 'a1', conversation_id: 'shared-label'))
-      second = described_class.ingest(human_frame(identity: 'B', exchange_id: 'b1', conversation_id: 'shared-label',
-                                                  session_continuity_id: first[:session_id]))
+      first = described_class.ingest(input_frame: human_frame(identity: 'A', exchange_id: 'a1',
+                                                              conversation_id: 'shared-label'))
+      other = human_frame(identity: 'B', exchange_id: 'b1', conversation_id: 'shared-label',
+                          session_continuity_id: first[:session_id])
+      second = described_class.ingest(input_frame: other)
       expect(second[:session_id]).not_to eq(first[:session_id])
       described_class.send(:enqueue_growth_frame, message: 'A learned something', identity: 'A',
                                                   conversation_id: 'shared-label')
@@ -344,7 +408,8 @@ RSpec.describe Legion::Gaia do
     end
 
     it 'does not borrow an unscoped response when feedback lacks correlation' do
-      described_class.ingest(human_frame(identity: 'A', exchange_id: 'feedback', conversation_id: 'conversation'))
+      described_class.ingest(input_frame: human_frame(identity: 'A', exchange_id: 'feedback',
+                                                      conversation_id: 'conversation'))
       observation = described_class.partner_observations.last
       expect(observation).to include(identity: 'A', conversation_id: 'conversation', observed_exchange_id: 'feedback')
       expect(observation.values_at(:exchange_id, :advisory_id, :in_reply_to)).to eq([nil, nil, nil])
@@ -352,7 +417,7 @@ RSpec.describe Legion::Gaia do
     end
 
     it 'uses an explicit correction without requiring a scoped calibration provider' do
-      Legion::Gaia::BondRegistry.register('A', bond: :partner, strength: 0.8, origin: :observed)
+      Legion::Gaia::BondRegistry.register(identity: 'A', bond: :partner, strength: 0.8, origin: :observed)
       synapse = Legion::Gaia::BehavioralSynapse.crystallize(
         identity: 'A', domain: 'communication', directive: 'Use long paragraphs', origin: 'explicit'
       )
@@ -363,11 +428,11 @@ RSpec.describe Legion::Gaia do
         applied: { behavioral_synapse_ids: [synapse[:id]], delivery_status: :returned,
                    conversation_id: 'c1', exchange_id: 'response' }
       )
-      described_class.ingest(human_frame(
-                               identity: 'A', exchange_id: 'correction', conversation_id: 'c1',
-                               advisory_id: advisory[:advisory_id], response_exchange_id: 'response',
-                               corrected_constraint: 'Use short bullets', domain: 'communication'
-                             ))
+      described_class.ingest(input_frame: human_frame(
+        identity: 'A', exchange_id: 'correction', conversation_id: 'c1',
+        advisory_id: advisory[:advisory_id], response_exchange_id: 'response',
+        corrected_constraint: 'Use short bullets', domain: 'communication'
+      ))
       following = Legion::Gaia::Advisory.advise(caller: caller, conversation_id: 'c1', exchange_id: 'next')
       expect(following.fetch(:system_prompt)).to include('Use short bullets')
       expect(following.fetch(:system_prompt)).not_to include('Use long paragraphs')
@@ -377,6 +442,22 @@ RSpec.describe Legion::Gaia do
   end
 
   describe '.erase_attribution!' do
+    it 'propagates implementation errors instead of reporting an ordinary storage failure' do
+      allow(Legion::Gaia::ResponseAttribution).to receive(:erase_partner!).and_raise(FrozenError)
+      expect { described_class.erase_attribution!(identity: 'A') }.to raise_error(FrozenError)
+    end
+
+    it 'reports the original parse failure to the framework' do
+      failure = Legion::JSON::ParseError.build(IOError.new('invalid data'), 'bad input')
+      allow(Legion::Gaia::ResponseAttribution).to receive(:erase_partner!).and_raise(failure)
+      expect(described_class).to receive(:handle_exception) do |error, level:, operation:, **|
+        expect(error).to equal(failure)
+        expect(level).to eq(:warn)
+        expect(operation).to eq('gaia.erase_attribution')
+      end
+      expect(described_class.erase_attribution!(identity: 'A')).to include(erased: false, reason: :erase_failed)
+    end
+
     it 'does not acknowledge durable erasure without a storage receipt' do
       allow(described_class).to receive(:apollo_local_store).and_return(nil)
       expect(described_class.erase_attribution!(identity: 'A')).to include(erased: false, durable: false)

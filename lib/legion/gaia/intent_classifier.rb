@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   module Gaia
     module IntentClassifier
@@ -16,8 +18,7 @@ module Legion
 
       module_function
 
-      def classify(content)
-        log.debug "classify(#{content})"
+      def classify(content:, **)
         text = content.to_s.strip
         return :casual if text.empty?
 
@@ -30,14 +31,12 @@ module Legion
         :casual
       end
 
-      def direct_engage?(content)
-        log.debug "direct_engage?(#{content})"
+      def direct_engage?(content:, **)
         content.to_s.match?(DIRECT_ADDRESS_PATTERN)
       end
 
-      def classify_with_engagement(content)
-        log.debug "classify_with_engagement(#{content})"
-        { intent: classify(content), direct_engage: direct_engage?(content) }
+      def classify_with_engagement(content:, **)
+        { intent: classify(content: content), direct_engage: direct_engage?(content: content) }
       end
     end
   end

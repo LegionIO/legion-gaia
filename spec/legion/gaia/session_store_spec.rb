@@ -44,16 +44,16 @@ RSpec.describe Legion::Gaia::SessionStore do
     end
 
     it 'does not merge principals that share a display name' do
-      first = store.find_or_create(identity: 'esity')
+      first = store.find_or_create(identity: 'alias-a')
       second = store.find_or_create(identity: 'a1b2c3d4-0000-0000-0000-000000000001',
-                                    canonical_name: 'esity')
+                                    canonical_name: 'alias-a')
       expect(second.id).not_to eq(first.id)
-      expect(store.find_or_create(identity: 'esity').id).to eq(first.id)
+      expect(store.find_or_create(identity: 'alias-a').id).to eq(first.id)
     end
 
     it 'resumes a session only for its authenticated owner' do
       first = store.find_or_create(identity: 'alice')
-      store.touch(first.id, channel_id: :cli)
+      store.touch(session_id: first.id, channel_id: :cli)
       resumed = store.find_or_create(identity: 'alice', session_continuity_id: first.id)
       intruder = store.find_or_create(identity: 'bob', session_continuity_id: first.id)
       expect(resumed.id).to eq(first.id)
@@ -61,6 +61,18 @@ RSpec.describe Legion::Gaia::SessionStore do
       expect(intruder.id).not_to eq(first.id)
       expect(intruder.identity).to eq('bob')
       expect(intruder.channel_history).to be_empty
+    end
+
+    it 'does not let edits to caller-owned strings transfer session ownership' do
+      owner = +'alice'
+      first = store.find_or_create(identity: owner)
+      owner.replace('bob')
+      other = store.find_or_create(identity: owner, session_continuity_id: first.id)
+      expect(other.id).not_to eq(first.id)
+      expect(first.identity).to eq('alice')
+      expect(first.identity).to be_frozen
+      expect(first.id).to be_frozen
+      expect(store.find_or_create(identity: 'alice').id).to eq(first.id)
     end
 
     it 'cannot authenticate an anonymous caller with a session identifier' do
@@ -74,7 +86,7 @@ RSpec.describe Legion::Gaia::SessionStore do
       allow(Time).to receive(:now).and_return(first.last_active_at + 3601)
       resumed = store.find_or_create(identity: 'alice', session_continuity_id: first.id)
       expect(resumed.id).not_to eq(first.id)
-      expect(store.get(first.id)).to be_nil
+      expect(store.session(session_id: first.id)).to be_nil
     end
   end
 
@@ -83,41 +95,41 @@ RSpec.describe Legion::Gaia::SessionStore do
       session = store.find_or_create(identity: 'user')
       original = session.last_active_at
       sleep(0.01)
-      updated = store.touch(session.id, channel_id: :cli)
+      updated = store.touch(session_id: session.id, channel_id: :cli)
       expect(updated.last_active_at).to be > original
     end
 
     it 'tracks channel history' do
       session = store.find_or_create(identity: 'user')
-      store.touch(session.id, channel_id: :cli)
-      store.touch(session.id, channel_id: :teams)
-      updated = store.get(session.id)
+      store.touch(session_id: session.id, channel_id: :cli)
+      store.touch(session_id: session.id, channel_id: :teams)
+      updated = store.session(session_id: session.id)
       expect(updated.channel_history).to include(:cli, :teams)
     end
 
     it 'returns nil for unknown session' do
-      expect(store.touch('nonexistent')).to be_nil
+      expect(store.touch(session_id: 'nonexistent')).to be_nil
     end
   end
 
-  describe '#get' do
+  describe '#session' do
     it 'retrieves a session by id' do
       session = store.find_or_create(identity: 'user')
-      expect(store.get(session.id)).to eq(session)
+      expect(store.session(session_id: session.id)).to eq(session)
     end
   end
 
   describe '#remove' do
     it 'removes a session' do
       session = store.find_or_create(identity: 'user')
-      store.remove(session.id)
-      expect(store.get(session.id)).to be_nil
+      store.remove(session_id: session.id)
+      expect(store.session(session_id: session.id)).to be_nil
       expect(store.size).to eq(0)
     end
 
     it 'removes the owner lookup along with its session' do
       session = store.find_or_create(identity: 'alice')
-      store.remove(session.id)
+      store.remove(session_id: session.id)
       expect(store.find_or_create(identity: 'alice').id).not_to eq(session.id)
     end
   end
@@ -154,14 +166,14 @@ RSpec.describe Legion::Gaia::SessionStore do
       bob_session = store.find_or_create(identity: 'bob')
       store.find_or_create(identity: 'alice')
       store.erase_partner!(identity: 'alice')
-      expect(store.get(bob_session.id)).not_to be_nil
+      expect(store.session(session_id: bob_session.id)).not_to be_nil
     end
 
     it 'erases a UUID-keyed session by identity' do
       uuid = 'cccccccc-0000-0000-0000-000000000001'
       session = store.find_or_create(identity: uuid)
       store.erase_partner!(identity: uuid)
-      expect(store.get(session.id)).to be_nil
+      expect(store.session(session_id: session.id)).to be_nil
       expect(store.size).to eq(0)
     end
 
@@ -169,8 +181,8 @@ RSpec.describe Legion::Gaia::SessionStore do
       x_session = store.find_or_create(identity: 'x_user')
       y_session = store.find_or_create(identity: 'y_user')
       store.erase_partner!(identity: 'x_user')
-      expect(store.get(x_session.id)).to be_nil
-      expect(store.get(y_session.id)).not_to be_nil
+      expect(store.session(session_id: x_session.id)).to be_nil
+      expect(store.session(session_id: y_session.id)).not_to be_nil
     end
 
     it 'is a no-op for an unknown identity' do
@@ -180,11 +192,11 @@ RSpec.describe Legion::Gaia::SessionStore do
     end
 
     it 'does not erase a different principal with the same display name' do
-      first = store.find_or_create(identity: 'esity')
-      second = store.find_or_create(identity: 'principal-2', canonical_name: 'esity')
+      first = store.find_or_create(identity: 'alias-a')
+      second = store.find_or_create(identity: 'principal-2', canonical_name: 'alias-a')
       store.erase_partner!(identity: 'principal-2')
-      expect(store.get(second.id)).to be_nil
-      expect(store.get(first.id)).to eq(first)
+      expect(store.session(session_id: second.id)).to be_nil
+      expect(store.session(session_id: first.id)).to eq(first)
     end
   end
 end

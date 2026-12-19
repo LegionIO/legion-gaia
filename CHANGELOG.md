@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.13.2] - 2026-12-18
+
+### Added
+- Learn working preferences from verified human turns, isolate evidence by agent, owner and project, and explain decisions with supporting observations.
+- Use `Legion::LLM.structured` for multilingual interpretation, independent review and goal work. Familiar instructions still work without a model.
+- Resume plan, draft and verification steps after restart. Keep unsupported work out of responses and let the owner correct, withdraw, retry or forget it.
+- Include a disposable offline restart example, recorded multilingual fixtures and a decision explorer.
+
+### Changed
+- Let Tick trigger due work after leaving the heartbeat lock. Executive runs each step through LegionIO Runner. A bare heartbeat no longer executes a goal.
+- Give Mesh ownership of transport subscriptions and correlate deliveries with the current worker, request and owner.
+- Preserve original exceptions in framework reporting. Use the public structured model interface with standard routing, auditing and metering.
+
+### Fixed
+- Keep feedback replay protection and ambiguous delivery detection after receipt eviction and restart. Erasure removes the retained owner-scoped digests.
+- Reject stale results after cancellation, corrections, revoked access, shutdown and lease expiry. Keep model calls outside database transactions.
+
 ## [0.10.0] - 2026-10-30
 
 ### Added

@@ -1,14 +1,18 @@
 # frozen_string_literal: true
 
+require 'timeout'
+require 'socket'
 require 'legion/logging/helper'
-require_relative 'teams/bot_framework_auth'
-require_relative 'teams/conversation_store'
-require_relative 'teams/webhook_handler'
+require 'legion/gaia/channel_adapter'
+require 'legion/gaia/input_frame'
+require 'legion/gaia/channels/teams/bot_framework_auth'
+require 'legion/gaia/channels/teams/conversation_store'
+require 'legion/gaia/channels/teams/webhook_handler'
 
 module Legion
   module Gaia
     module Channels
-      class TeamsAdapter < ChannelAdapter
+      class TeamsAdapter < Legion::Gaia::ChannelAdapter
         include Legion::Logging::Helper
 
         CAPABILITIES = %i[rich_text adaptive_cards proactive_messaging mobile desktop mentions].freeze
@@ -17,20 +21,21 @@ module Legion
 
         attr_reader :conversation_store, :app_id, :last_presence_status
 
-        def self.from_settings(settings)
-          return nil unless settings&.dig(:channels, :teams, :enabled)
+        def self.from_settings(settings:, **)
+          channel = settings[:channels][:teams]
+          return nil unless channel[:enabled]
 
           new(
-            app_id: settings.dig(:channels, :teams, :app_id),
-            default_conversation_id: settings.dig(:channels, :teams, :default_conversation_id)
+            app_id: channel[:app_id],
+            default_conversation_id: channel[:default_conversation_id]
           )
         end
 
-        def initialize(app_id: nil, default_conversation_id: nil)
+        def initialize(app_id: nil, default_conversation_id: nil, **)
           super(channel_id: :teams, capabilities: CAPABILITIES)
           @app_id = app_id
           @default_conversation_id = default_conversation_id
-          @conversation_store = Teams::ConversationStore.new
+          @conversation_store = Legion::Gaia::Channels::Teams::ConversationStore.new
           @last_presence_status = nil
         end
 
@@ -39,18 +44,22 @@ module Legion
           log.info("TeamsAdapter presence updated status=#{status}")
         end
 
-        def translate_inbound(activity, auth_context: {})
-          return nil unless activity.is_a?(Hash)
+        def translate_inbound(raw_input:, auth_context: {}, **)
+          return nil unless raw_input.is_a?(Hash)
 
-          identity = Teams::BotFrameworkAuth.extract_identity(activity)
+          activity = raw_input
+
+          identity = Legion::Gaia::Channels::Teams::BotFrameworkAuth.extract_identity(activity: activity)
+          return unless identity
+
           conversation = activity['conversation'] || activity[:conversation] || {}
           text = activity['text'] || activity[:text] || ''
           text = strip_mention(text, activity)
 
-          conversation_store.store_from_activity(activity)
+          conversation_store.store_from_activity(activity: activity)
           log.debug("TeamsAdapter translated inbound activity_id=#{activity['id'] || activity[:id]}")
 
-          InputFrame.new(
+          Legion::Gaia::InputFrame.new(
             content: text.strip,
             channel_id: :teams,
             content_type: detect_content_type(activity),
@@ -60,7 +69,7 @@ module Legion
             metadata: {
               source_type: :human_direct,
               salience: 0.9,
-              **build_intent_metadata(text.strip),
+              **build_intent_metadata(content: text.strip),
               conversation_id: conversation['id'] || conversation[:id],
               tenant_id: identity[:tenant_id],
               activity_id: activity['id'] || activity[:id],
@@ -70,7 +79,7 @@ module Legion
           )
         end
 
-        def translate_outbound(output_frame)
+        def translate_outbound(output_frame:, **)
           content = output_frame.content.to_s
           if output_frame.content_type == :adaptive_card
             { type: 'adaptive_card', card: output_frame.content }
@@ -79,33 +88,33 @@ module Legion
           end
         end
 
-        def deliver(rendered_content, conversation_id: nil, tenant_id: nil)
+        def deliver(rendered_content:, conversation_id: nil, tenant_id: nil, **)
           resolved_id = conversation_id || @default_conversation_id
-          ref = resolved_id && conversation_store.lookup(resolved_id, tenant_id: tenant_id)
+          ref = resolved_id && conversation_store.conversation(conversation_id: resolved_id, tenant_id: tenant_id)
           unless ref
-            log.error("TeamsAdapter deliver failed conversation_id=#{resolved_id} error=no_conversation_reference")
+            log.error('TeamsAdapter deliver failed error=no_conversation_reference')
             return { error: :no_conversation_reference }
           end
 
-          log.info("TeamsAdapter delivering conversation_id=#{ref.conversation_id}")
+          log.info('TeamsAdapter delivering')
           deliver_via_bot(rendered_content, ref)
         end
 
-        def deliver_proactive(output_frame)
+        def deliver_proactive(output_frame:, **)
           user_id = output_frame.metadata[:target_user]
           return { error: :no_target_user } unless user_id
 
-          tenant_id = output_frame.metadata[:tenant_id] || conversation_store.lookup_user_profile(user_id)&.tenant_id
-          conversation_id = resolve_proactive_conversation(user_id, tenant_id: tenant_id)
+          tenant_id = output_frame.metadata[:tenant_id] || conversation_store.user_profile(user_id: user_id)&.tenant_id
+          conversation_id = resolve_proactive_conversation(user_id: user_id, tenant_id: tenant_id)
           return conversation_id if conversation_id.is_a?(Hash) && conversation_id[:error]
 
-          rendered = translate_outbound(output_frame)
-          log.info("TeamsAdapter proactive delivery user_id=#{user_id} conversation_id=#{conversation_id}")
-          deliver(rendered, conversation_id: conversation_id, tenant_id: tenant_id)
+          rendered = translate_outbound(output_frame: output_frame)
+          log.info('TeamsAdapter proactive delivery')
+          deliver(rendered_content: rendered, conversation_id: conversation_id, tenant_id: tenant_id)
         end
 
-        def create_proactive_conversation(user_id:, tenant_id: nil)
-          profile = conversation_store.lookup_user_profile(user_id, tenant_id: tenant_id)
+        def create_proactive_conversation(user_id:, tenant_id: nil, **)
+          profile = conversation_store.user_profile(user_id: user_id, tenant_id: tenant_id)
           service_url = profile&.service_url
           resolved_tenant = tenant_id || profile&.tenant_id
           return { error: :no_service_url } unless service_url
@@ -129,24 +138,26 @@ module Legion
             user_id: user_id,
             conversation_type: 'personal'
           )
-          log.info("TeamsAdapter created proactive conversation user_id=#{user_id} conversation_id=#{conversation_id}")
+          log.info('TeamsAdapter created proactive conversation')
           conversation_id
-        rescue StandardError => e
-          handle_exception(e, level: :warn, operation: 'gaia.channels.teams_adapter.create_proactive_conversation',
-                              user_id: user_id, tenant_id: resolved_tenant)
-          { error: :create_conversation_failed, message: e.message }
+        rescue IOError, SystemCallError, Timeout::Error, SocketError => e
+          handle_exception(e, level: :warn, operation: 'gaia.channels.teams_adapter.create_proactive_conversation')
+          { error: :create_conversation_failed, message: 'Teams conversation unavailable' }
         end
 
-        def validate_inbound(token, allow_emulator: false)
-          return { valid: false, error: :no_app_id } unless app_id
+        def validate_inbound(token:, allow_emulator: false, **)
+          return { valid: false, error: :no_app_id } if app_id.to_s.strip.empty?
 
-          Teams::BotFrameworkAuth.validate_token(token, app_id: app_id, allow_emulator: allow_emulator)
+          Legion::Gaia::Channels::Teams::BotFrameworkAuth.validate_token(
+            token: token, app_id: app_id, allow_emulator: allow_emulator
+          )
         end
 
         private
 
         def strip_mention(text, activity)
-          bot_id = (activity['recipient'] || activity[:recipient] || {})['id']
+          recipient = activity['recipient'] || activity[:recipient] || {}
+          bot_id = recipient['id'] || recipient[:id]
           entities = activity['entities'] || activity[:entities] || []
           entities.select { |e| mention_for_bot?(e, bot_id) }.each do |entity|
             text = text.gsub(entity['text'] || entity[:text] || '', '')
@@ -162,8 +173,8 @@ module Legion
 
         def detect_content_type(activity)
           attachments = activity['attachments'] || activity[:attachments] || []
-          return :adaptive_card if attachments.any? { |a| a['contentType']&.include?('adaptive') }
-          return :file if attachments.any? { |a| a['contentType']&.include?('file') }
+          return :adaptive_card if attachments.any? { |a| (a['contentType'] || a[:contentType])&.include?('adaptive') }
+          return :file if attachments.any? { |a| (a['contentType'] || a[:contentType])&.include?('file') }
 
           :text
         end
@@ -210,28 +221,26 @@ module Legion
 
           bot = Legion::Extensions::MicrosoftTeams::Client.new
           if rendered_content.is_a?(Hash) && rendered_content[:type] == 'adaptive_card'
-            log.info("TeamsAdapter sending adaptive card conversation_id=#{ref.conversation_id}")
+            log.info('TeamsAdapter sending adaptive card')
             bot.send_card(service_url: ref.service_url, conversation_id: ref.conversation_id,
                           card: rendered_content[:card])
           else
             text = rendered_content.is_a?(Hash) ? rendered_content[:text] : rendered_content.to_s
-            log.info("TeamsAdapter sending text conversation_id=#{ref.conversation_id}")
+            log.info('TeamsAdapter sending text')
             bot.send_text(service_url: ref.service_url, conversation_id: ref.conversation_id,
                           text: text)
           end
         end
 
+        # Outbound delivery requires the optional lex-microsoft_teams plugin.
         def bot_runner_available?
           defined?(Legion::Extensions::MicrosoftTeams::Client)
         end
 
-        def resolve_proactive_conversation(user_id, tenant_id: nil)
-          existing = conversation_store.conversations_for_user(user_id, tenant_id: tenant_id)
+        def resolve_proactive_conversation(user_id:, tenant_id: nil)
+          existing = conversation_store.conversations_for_user(user_id: user_id, tenant_id: tenant_id)
           unless existing.empty?
-            log.debug(
-              'TeamsAdapter reused proactive conversation ' \
-              "user_id=#{user_id} conversation_id=#{existing.first.conversation_id}"
-            )
+            log.debug('TeamsAdapter reused proactive conversation')
             return existing.first.conversation_id
           end
 

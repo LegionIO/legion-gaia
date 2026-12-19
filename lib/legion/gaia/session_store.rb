@@ -1,18 +1,23 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'legion/logging/helper'
+require 'legion/gaia/settings'
 
 module Legion
   module Gaia
     class SessionStore
+      include Legion::Logging::Helper
+
       Session = ::Data.define(:id, :identity, :channel_history, :created_at, :last_active_at) do
         def initialize(identity:, id: SecureRandom.uuid, channel_history: [],
-                       created_at: Time.now.utc, last_active_at: Time.now.utc)
-          super
+                       created_at: Time.now.utc, last_active_at: Time.now.utc, **)
+          super(id: id.dup.freeze, identity: identity.dup.freeze, channel_history: channel_history.dup.freeze,
+                created_at: created_at, last_active_at: last_active_at)
         end
       end
 
-      def initialize(ttl: 86_400)
+      def initialize(ttl: Legion::Gaia.settings[:session][:ttl], **)
         @sessions = {}
         @identity_index = {}
         @ttl = ttl
@@ -21,8 +26,8 @@ module Legion
 
       def find_or_create(identity:, session_continuity_id: nil, **)
         @mutex.synchronize do
-          normalized = normalize_identity(identity)
-          raise ArgumentError, 'identity is required' if normalized.empty?
+          normalized = identity.to_s
+          raise ArgumentError, 'identity is required' if normalized.strip.empty?
 
           continuity = @sessions[session_continuity_id]
           session_id = if continuity && continuity.identity == normalized
@@ -38,20 +43,20 @@ module Legion
             remove_unlocked(session_id)
           end
 
-          session = Session.new(identity: normalized)
+          session = Legion::Gaia::SessionStore::Session.new(identity: normalized)
           @sessions[session.id] = session
-          @identity_index[normalized] = session.id
+          @identity_index[session.identity] = session.id
           session
         end
       end
 
-      def touch(session_id, channel_id: nil)
+      def touch(session_id:, channel_id: nil, **)
         @mutex.synchronize do
           session = @sessions[session_id]
           return nil unless session
 
           history = channel_id ? (session.channel_history + [channel_id]).uniq : session.channel_history
-          updated = Session.new(
+          updated = Legion::Gaia::SessionStore::Session.new(
             id: session.id,
             identity: session.identity,
             channel_history: history,
@@ -63,11 +68,11 @@ module Legion
         end
       end
 
-      def get(session_id)
+      def session(session_id:, **)
         @mutex.synchronize { @sessions[session_id] }
       end
 
-      def remove(session_id)
+      def remove(session_id:, **)
         @mutex.synchronize { remove_unlocked(session_id) }
       end
 
@@ -83,9 +88,9 @@ module Legion
         end
       end
 
-      def erase_partner!(identity:)
+      def erase_partner!(identity:, **)
         @mutex.synchronize do
-          normalized = normalize_identity(identity)
+          normalized = identity.to_s
           session_id = @identity_index[normalized]
           removed = remove_unlocked(session_id) if session_id
           { erased: true, count: removed ? 1 : 0, durable: false }
@@ -93,10 +98,6 @@ module Legion
       end
 
       private
-
-      def normalize_identity(identity)
-        identity.to_s
-      end
 
       def expired?(session)
         (Time.now.utc - session.last_active_at) > @ttl

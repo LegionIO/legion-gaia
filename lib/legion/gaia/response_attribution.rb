@@ -2,6 +2,8 @@
 
 require 'legion/json'
 require 'legion/logging/helper'
+require 'legion/gaia/bond_registry'
+require 'legion/gaia/tracker_persistence'
 require 'legion/gaia/response_attribution/journal'
 require 'legion/gaia/response_attribution/receipts'
 
@@ -11,13 +13,15 @@ module Legion
     # an interrupted claim is uncertain and must never replay its external effects.
     module ResponseAttribution
       extend Legion::Logging::Helper
-      extend Journal
-      extend Receipts
+      extend Legion::Gaia::ResponseAttribution::Journal
+      extend Legion::Gaia::ResponseAttribution::Receipts
 
       TAGS = %w[gaia response-attribution].freeze
       ID_FIELDS = %i[behavioral_synapse_ids trace_ids adjustment_ids].freeze
       DELIVERED_OUTCOMES = %w[returned sent acknowledged].freeze
       MAX_PROPOSALS_PER_IDENTITY = 128
+      MAX_RECENT_RECEIPTS = 128
+      MAX_CORRECTIONS = 128
 
       @mutex = Mutex.new
       @states = {}
@@ -29,7 +33,7 @@ module Legion
 
       module_function
 
-      def register_advisory(advisory_id:, identity:, conversation_id:, selected:, exchange_id: nil)
+      def register_advisory(advisory_id:, identity:, conversation_id:, selected:, exchange_id: nil, **)
         return { registered: false, reason: :missing_identity } if identity.to_s.empty?
         return { registered: false, reason: :hydration_failed } if @mutex.synchronize { @hydration_failed }
         return { registered: false, reason: :invalid_advisory } if advisory_id.to_s.empty? || !selected.is_a?(Hash)
@@ -41,27 +45,29 @@ module Legion
         @mutex.synchronize do
           state = state_for(identity: identity)
           return { registered: false, reason: :identity_erased } if state[:erased]
-          if state[:receipts].key?(advisory_id.to_s) || state[:proposals].key?(advisory_id.to_s)
+          if state[:proposals].key?(advisory_id.to_s) ||
+             recorded_advisory?(identity: identity, state: state, advisory_id: advisory_id.to_s)
             return { registered: false, reason: :duplicate_advisory }
           end
 
           proposals = state[:proposals]
-          proposals.shift while proposals.size >= MAX_PROPOSALS_PER_IDENTITY
+          proposals.shift if proposals.size >= MAX_PROPOSALS_PER_IDENTITY
           proposals[advisory_id.to_s] = {
             advisory_id: advisory_id.to_s, identity: identity.to_s,
             conversation_id: identifier(value: conversation_id), exchange_id: identifier(value: exchange_id),
+            context_key: selected.fetch(:context_key, 'global'),
             selected: copy(value: selected)
           }
-          changed!(state: state)
+          # An in-flight proposal has no durable delivery and is never resumed.
           { registered: true, advisory_id: advisory_id.to_s }
         end
       end
 
-      def record_applied(advisory_id:, identity:, applied:, store: nil)
+      def record_applied(advisory_id:, identity:, applied:, store: nil, **)
         return { recorded: false, reason: :invalid_receipt } unless applied.is_a?(Hash) && !identity.to_s.empty?
         return { recorded: false, reason: :hydration_failed } if @mutex.synchronize { @hydration_failed }
 
-        Legion::Gaia::TrackerPersistence::WRITE_LOCK.synchronize do
+        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
           if Legion::Gaia::BondRegistry.blocked?(identity: identity)
             return { recorded: false,
                      reason: :identity_blocked }
@@ -72,16 +78,16 @@ module Legion
           end
           return result unless result[:recorded]
 
-          durable = persist(store: store)
+          durable = persist(store: store, identity: identity.to_s)
           result.merge(recorded: durable, durable: durable, reason: durable ? nil : :persistence_unavailable).compact
         end
       end
 
-      def claim_feedback(identity:, observation:, store: nil)
+      def claim_feedback(identity:, observation:, store: nil, **)
         return { claimed: false, reason: :invalid_feedback } unless observation.is_a?(Hash) && !identity.to_s.empty?
         return { claimed: false, reason: :hydration_failed } if @mutex.synchronize { @hydration_failed }
 
-        Legion::Gaia::TrackerPersistence::WRITE_LOCK.synchronize do
+        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
           if Legion::Gaia::BondRegistry.blocked?(identity: identity)
             return { claimed: false,
                      reason: :identity_blocked }
@@ -90,14 +96,16 @@ module Legion
           result = @mutex.synchronize { prepare_claim(identity: identity, observation: observation) }
           return result unless result[:claimed]
 
-          return { claimed: false, reason: :persistence_unavailable, uncertain: true } unless persist(store: store)
+          unless persist(store: store, identity: identity.to_s)
+            return { claimed: false, reason: :persistence_unavailable, uncertain: true }
+          end
 
           @mutex.synchronize do
             receipt = @states[identity.to_s][:receipts][result[:receipt][:advisory_id]]
             if receipt[:feedback_evidence][:source] == 'explicit'
               index = (@correction_receipts[identity.to_s] ||= [])
               index << receipt
-              index.shift while index.size > 128
+              index.shift if index.size > MAX_CORRECTIONS
             end
           end
 
@@ -105,8 +113,8 @@ module Legion
         end
       end
 
-      def complete_feedback(identity:, advisory_id:, feedback_id:, store: nil)
-        Legion::Gaia::TrackerPersistence::WRITE_LOCK.synchronize do
+      def complete_feedback(identity:, advisory_id:, feedback_id:, store: nil, **)
+        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
           result = @mutex.synchronize do
             state = @states[identity.to_s]
             receipt = state&.dig(:receipts, advisory_id.to_s)
@@ -123,27 +131,28 @@ module Legion
           end
           return result unless result[:completed]
 
-          durable = persist(store: store)
+          durable = persist(store: store, identity: identity.to_s)
           result.merge(completed: durable, durable: durable, reason: durable ? nil : :persistence_unavailable).compact
         end
       end
 
-      def erase_partner!(identity:, store: nil)
-        Legion::Gaia::TrackerPersistence::WRITE_LOCK.synchronize do
+      def erase_partner!(identity:, store: nil, **)
+        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
           @mutex.synchronize do
             state = state_for(identity: identity)
             state[:erased] = true
             state[:proposals].clear
             state[:receipts].clear
+            state[:tombstones].clear
             @correction_receipts.delete(identity.to_s)
             changed!(state: state)
           end
-          durable = persist(store: store)
+          durable = persist(store: store, identity: identity.to_s)
           { erased: durable, durable: durable, identity: identity.to_s }
         end
       end
 
-      def status_for(identity:)
+      def status_for(identity:, **)
         @mutex.synchronize do
           state = @states[identity.to_s]
           next { pending: 0, uncertain: 0, completed: 0 } unless state
@@ -154,13 +163,48 @@ module Legion
         end
       end
 
-      def corrections_for(identity:, conversation_id: nil)
+      # A model's assessment of a reaction cannot prove the person ever saw
+      # a draft. Only an unambiguous delivered adjustment in this conversation
+      # and project can be evaluated through natural-language feedback.
+      def delivered_goals(identity:, conversation_id:, context_key:, response_id:, **)
+        return [] unless identifier(value: response_id) && identifier(value: conversation_id)
+        return [] if Legion::Gaia::BondRegistry.blocked?(identity: identity)
+
+        @mutex.synchronize do
+          state = @states[identity.to_s]
+          next [] unless state && !state[:erased] && !@hydration_failed
+
+          receipts = state[:receipts].values.select do |row|
+            row[:response_id] == response_id && row[:conversation_id] == conversation_id &&
+              row.fetch(:context_key, 'global') == context_key
+          end
+          next [] unless receipts.one? && receipts.first[:status] == 'pending'
+
+          correlation = { response_id: response_id, conversation_id: conversation_id, context_key: context_key }
+          next [] if retired_match(identity: identity, state: state, correlation: correlation)
+
+          artifact_ids(receipt: receipts.first, context_key: context_key)
+        end
+      end
+
+      def artifact_ids(receipt:, context_key:, **)
+        Array(receipt.dig(:selected, :adjustments)).filter_map do |entry|
+          next unless entry[:kind] == 'artifact' && entry[:scope] == context_key
+
+          entry[:goal_id] if Array(receipt[:adjustment_ids]).include?(entry[:adjustment_id])
+        end.uniq
+      end
+      private_class_method :artifact_ids
+
+      def corrections_for(identity:, conversation_id: nil, context_key: nil, **)
         return [] if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
         @mutex.synchronize do
           next [] if @hydration_failed
 
           Array(@correction_receipts[identity.to_s]).reverse_each.filter_map do |receipt|
+            next if receipt.fetch(:context_key, 'global') != (context_key || 'global')
+
             evidence = receipt[:feedback_evidence]
             next if evidence[:conversation_id] && evidence[:conversation_id].to_s != conversation_id.to_s
 
@@ -171,7 +215,7 @@ module Legion
         end
       end
 
-      def copy(value:)
+      def copy(value:, **)
         case value
         when Hash then value.to_h { |key, child| [key, copy(value: child)] }
         when Array then value.map { |child| copy(value: child) }

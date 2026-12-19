@@ -1,0 +1,152 @@
+# frozen_string_literal: true
+
+require 'legion/extensions/agentic/inference/forecast_evaluation'
+require 'legion/extensions/agentic/learning/habit/forecast'
+require 'legion/extensions/mind_growth/runners/analyzer'
+require 'legion/logging/helper'
+
+module Legion
+  module Gaia
+    class Mind
+      # Predict an *unasked* follow-up, independently of explicit standing requests.
+      # One episode = a recognizable task and the next human question, in that
+      # order, in the same thread. If there is no question, there is no grade.
+      class FollowUp
+        include Legion::Logging::Helper
+
+        MAX_THREADS = 32
+        WINDOW = 3600
+        MAX_EPISODES = 96
+
+        def initialize(context:, agenda:, **)
+          @agenda = agenda
+          @threads = context[:threads] ||= []
+          @episodes = context[:episodes] ||= []
+        end
+
+        def observe(turn:, conversation:, token:, **)
+          prior = @threads.find { |entry| entry[:conversation] == conversation }
+          @threads.delete(prior) if prior
+          now = Time.now.to_i
+          @threads.reject! { |entry| entry[:at] < now - WINDOW }
+          return if turn[:reaction] || turn[:preferences].any?
+
+          if prior && (now - prior[:at]).between?(0, WINDOW) && qualifies?(prior, turn)
+            append(prior, turn[:signals].first[:focus], token, now)
+          elsif turn[:signals].empty? && turn[:domain] != 'general' && !turn[:routing_only]
+            start(conversation, turn[:domain], now, token)
+          end
+        end
+
+        def report(**)
+          @episodes.map { |item| item[:task] }.uniq.map do |task|
+            forecast(task).except(:evidence_ids, :candidate, :baseline).merge(task: task)
+          end
+        end
+
+        def forget!(task:, focus:, **)
+          @episodes.reject! { |entry| entry[:task] == task && entry[:follow_up] == focus }
+          @threads.reject! { |entry| entry[:task] == task }
+          @episodes.each do |entry|
+            next unless entry[:task] == task
+
+            entry[:baseline] = nil if entry[:baseline] == focus
+            next unless entry[:predicted] == focus || entry[:candidate] == focus
+
+            # Preserve the person's unrelated question without retaining a
+            # forecast or evidence references for a revoked topic.
+            entry[:predicted] = nil
+            entry[:candidate] = nil if entry.key?(:candidate)
+            entry[:evidence_ids] = [] if entry.key?(:evidence_ids)
+          end
+        end
+
+        private
+
+        def start(conversation, task, now, token)
+          return if @episodes.any? { |row| row[:conversation] == conversation && row[:task] == task }
+
+          # Freeze both hypotheses before the next human question. Other threads
+          # may finish in between or the process may restart before the answer.
+          result = forecast(task)
+          @threads.shift(@threads.size - MAX_THREADS + 1) if @threads.size >= MAX_THREADS
+          @threads << { conversation: conversation, task: task, at: now, forecast_id: token,
+                        predicted: result[:focus], candidate: result[:candidate],
+                        evidence_ids: result[:evidence_ids], baseline: result[:baseline] }
+        end
+
+        def baseline(grades)
+          counts = grades.map { |row| row[:follow_up] }.tally
+          highest = counts.values.max
+          counts.key(highest) if counts.values.count(highest) == 1
+        end
+
+        def qualifies?(prior, turn)
+          return false unless turn[:signals].one?
+
+          signal = turn[:signals].first
+          signal[:kind] == 'question' && !signal[:temporary] &&
+            [prior[:task], 'general'].include?(signal[:domain])
+        end
+
+        def append(anchor, actual, token, now)
+          task = anchor[:task]
+          @episodes.shift(@episodes.size - MAX_EPISODES + 1) if @episodes.size >= MAX_EPISODES
+          # Preserve old pending conversations without inventing a baseline.
+          frozen = if anchor[:forecast_id]
+                     anchor.merge(observed_at: now)
+                   else
+                     anchor.slice(:conversation, :task, :predicted)
+                   end
+          @episodes << frozen.merge(follow_up: actual, id: token, source: 'human')
+          result = forecast(task)
+          retire_stale(task, result[:focus], token)
+          return unless result[:focus]
+
+          # Keep the real question IDs. A later forecast using one of the same
+          # observations must not give it additional weight.
+          signals = result[:evidence_ids].map do |id|
+            { kind: 'question', id: "next.#{id}", source: 'human', domain: task,
+              focus: result[:focus], at: Time.now.to_f }
+          end
+          @agenda.review(signals: signals)
+        end
+
+        def retire_stale(task, predicted, token)
+          @agenda.review[:goals].each do |goal|
+            next unless goal[:domain] == task && goal[:kind] == 'inquiry' && goal[:focus] != predicted
+            next unless Legion::Gaia::Mind::Agenda::OPEN.include?(goal[:status])
+            next unless goal[:evidence_ids].first.start_with?('next.')
+
+            @agenda.conclude(goal_id: goal[:id], kind: 'disconfirmed', token: "miss.#{token}")
+          end
+        end
+
+        def forecast(task)
+          history = @episodes.select { |row| row[:task] == task }
+          evaluation = Legion::Extensions::Agentic::Inference.evaluate_forecasts(task: task, episodes: history)
+          grades = evaluation.fetch(:grades)
+          # The predictor and comparator share the evaluator's independent
+          # sample set. A rejected episode cannot contribute an extra vote.
+          sequences = grades.map do |row|
+            row.slice(:id, :conversation, :follow_up, :predicted).merge(task: task, source: 'human')
+          end
+          result = Legion::Extensions::Agentic::Learning::Habit.forecast_follow_up(task: task, episodes: sequences)
+          result = result.merge(candidate: result[:focus], baseline: baseline(grades),
+                                evaluated: evaluation[:evaluated], correct: evaluation[:hits],
+                                evaluation: evaluation.except(:grades).merge(baseline: :prior_mode))
+          focus = result[:focus] || grades.reverse_each.find { |grade| grade[:candidate] }&.dig(:candidate)
+          return result unless focus
+
+          calibration = Legion::Extensions::MindGrowth::Runners::Analyzer.calibrate_forecast(
+            focus: focus, grades: grades
+          )
+          result[:calibration] = calibration
+          return result unless result[:candidate] && calibration[:mode] == :shadow
+
+          result.merge(status: :abstained, reason: :recalibrating, focus: nil)
+        end
+      end
+    end
+  end
+end

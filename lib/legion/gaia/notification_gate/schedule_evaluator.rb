@@ -113,7 +113,7 @@ module Legion
           abs_m = ((hours.abs % 1) * 60).round
           format('%<sign>s%<h>02d:%<m>02d', sign: sign, h: abs_h, m: abs_m)
         rescue StandardError => e
-          handle_exception(e, level: :debug, operation: 'gaia.notification_gate.schedule_evaluator.tzinfo_offset',
+          handle_exception(e, level: :warn, operation: 'gaia.notification_gate.schedule_evaluator.tzinfo_offset',
                               timezone: timezone)
           nil
         end

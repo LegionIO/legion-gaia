@@ -5,16 +5,18 @@ require 'spec_helper'
 RSpec.describe Legion::Gaia::Gut do
   let(:identity) { 'alice' }
   let(:registry) { double('registry') }
-  let(:memory) { double('scoped memory') }
+  let(:memory) { Legion::Gaia::RunnerHost.new(runner_module: Module.new, identity: identity) }
 
   before do
     Legion::Gaia::BondRegistry.reset!
     Legion::Gaia::BehavioralSynapse.reset!
     Legion::Gaia::ResponseAttribution.reset!
+    allow(Legion::Gaia).to receive(:agent_id).and_return('instance-a')
     allow(Legion::Gaia).to receive(:registry).and_return(registry)
     allow(registry).to receive(:runner_instances_for).with(identity: identity).and_return(Memory_Traces: memory)
     allow(registry).to receive(:runner_instances_for).with(identity: 'bob').and_return({})
     allow(memory).to receive(:retrieve_by_domain).and_return(traces: [])
+    allow(memory).to receive(:supports_keyword?).and_return(true)
   end
 
   after do
@@ -23,7 +25,7 @@ RSpec.describe Legion::Gaia::Gut do
     Legion::Gaia::ResponseAttribution.reset!
   end
 
-  def correction(identity: 'alice', conversation_id: 'c1', constraint: { format: 'prose' })
+  def correction(identity: 'alice', conversation_id: 'c1', constraint: { format: 'prose' }, **)
     { trace_id: "#{identity}-correction", trace_type: :episodic, strength: 0.9,
       domain_tags: ['correction', "partner:#{identity}"],
       content_payload: { domain: 'format', conversation_id: conversation_id, corrected_constraint: constraint } }
@@ -42,9 +44,17 @@ RSpec.describe Legion::Gaia::Gut do
   end
 
   it 'recognizes supported episodic correction tags and the corrected constraint' do
-    allow(memory).to receive(:retrieve_by_domain).and_return(traces: [correction])
+    expect(memory).to receive(:retrieve_by_domain).with(
+      domain_tag: 'partner:alice', agent_id: 'instance-a', identity: identity, min_strength: 0.6, limit: 20
+    ).and_return(traces: [correction])
     result = described_class.check(identity: identity, draft_stats: { format: 'table', conversation_id: 'c1' })
     expect(result).to include(conflict: true, violated_trace_ids: ['alice-correction'], directive: { format: 'prose' })
+  end
+
+  it 'never sends partner identifiers to a provider without a private scope' do
+    allow(memory).to receive(:supports_keyword?).and_return(false)
+    expect(memory).not_to receive(:retrieve_by_domain)
+    expect(described_class.check(identity: identity, draft_stats: { conversation_id: 'c1' })).to eq(conflict: false)
   end
 
   it 'ignores returned traces from another human or conversation even if retrieval was not properly filtered' do

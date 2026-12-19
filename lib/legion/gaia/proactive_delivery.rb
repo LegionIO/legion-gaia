@@ -1,25 +1,30 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   module Gaia
     module ProactiveDelivery
+      include Legion::Logging::Helper
+
       private
 
       def deliver_to_user_on_channel(registry:, user_id:, channel_id:, content:, content_type:)
         adapter = registry.adapter_for(channel_id)
         return no_adapter_result(channel_id: channel_id, status_key: :sent, user_id: user_id) unless adapter
 
-        frame = OutputFrame.new(
+        frame = Legion::Gaia::OutputFrame.new(
           content: content,
           content_type: content_type,
           channel_id: channel_id,
           metadata: { proactive: true, target_user: user_id }
         )
 
+        # Direct messages are an optional capability of channel plugins.
         result = if adapter.respond_to?(:deliver_proactive)
-                   adapter.deliver_proactive(frame)
+                   adapter.deliver_proactive(output_frame: frame)
                  else
-                   registry.deliver(frame)
+                   registry.deliver(output_frame: frame)
                  end
 
         normalize_delivery_outcome(
@@ -47,7 +52,7 @@ module Legion
         end
 
         sent = results.values.all? { |value| delivery_success?(value) }
-        log.error("Proactive.deliver_to_user_all_channels encountered channel errors user_id=#{user_id}") unless sent
+        log.error('Proactive.deliver_to_user_all_channels encountered channel errors') unless sent
 
         {
           sent: sent,
@@ -92,7 +97,8 @@ module Legion
       def delivery_failure_label(result)
         return :delivery_failed unless result.is_a?(Hash)
 
-        result[:error] || result[:reason] || :delivery_failed
+        label = result[:error] || result[:reason]
+        label.is_a?(Symbol) ? label : :delivery_failed
       end
 
       def fanout_failure_reason(results)

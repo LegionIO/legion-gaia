@@ -1,34 +1,39 @@
 # frozen_string_literal: true
 
-require_relative 'notification_gate/behavioral_evaluator'
-require_relative 'notification_gate/delay_queue'
-require_relative 'notification_gate/presence_evaluator'
-require_relative 'notification_gate/schedule_evaluator'
+require 'legion/logging/helper'
+require 'legion/gaia/settings'
+require 'legion/gaia/notification_gate/behavioral_evaluator'
+require 'legion/gaia/notification_gate/delay_queue'
+require 'legion/gaia/notification_gate/presence_evaluator'
+require 'legion/gaia/notification_gate/schedule_evaluator'
 
 module Legion
   module Gaia
     class NotificationGate
+      include Legion::Logging::Helper
+
       PRIORITY_VALUES = { critical: 1.0, urgent: 0.8, normal: 0.5, low: 0.2, ambient: 0.0 }.freeze
 
       attr_reader :behavioral_evaluator, :presence_evaluator, :schedule_evaluator, :delay_queue
 
-      def initialize(settings: {})
-        notification_settings = settings[:notifications] || {}
-        @enabled = notification_settings[:enabled] != false
-        @priority_override = notification_settings[:priority_override] || :urgent
-
-        schedule = notification_settings.dig(:quiet_hours, :schedule) || []
-        quiet_enabled = notification_settings.dig(:quiet_hours, :enabled) != false
-        @schedule_evaluator = ScheduleEvaluator.new(schedule: quiet_enabled ? schedule : [])
-
-        max_size = notification_settings[:delay_queue_max] || 100
-        max_delay = notification_settings[:max_delay] || 14_400
-        @delay_queue = DelayQueue.new(max_size: max_size, max_delay: max_delay)
-        @presence_evaluator = PresenceEvaluator.new
-        @behavioral_evaluator = BehavioralEvaluator.new
+      def initialize(settings: Legion::Gaia::Settings.default, **)
+        options = Legion::Settings::DeepMerge.merge_defaults(
+          defaults: Legion::Gaia::Settings.default_notifications, settings: settings[:notifications].to_h
+        )
+        quiet = options[:quiet_hours]
+        @enabled = options[:enabled]
+        @priority_override = options[:priority_override]
+        @schedule_evaluator = Legion::Gaia::NotificationGate::ScheduleEvaluator.new(
+          schedule: quiet[:enabled] ? quiet[:schedule] : []
+        )
+        @delay_queue = Legion::Gaia::NotificationGate::DelayQueue.new(
+          max_size: options[:delay_queue_max], max_delay: options[:max_delay]
+        )
+        @presence_evaluator = Legion::Gaia::NotificationGate::PresenceEvaluator.new
+        @behavioral_evaluator = Legion::Gaia::NotificationGate::BehavioralEvaluator.new
       end
 
-      def evaluate(frame)
+      def evaluate(frame:, **)
         identity = frame.metadata[:identity]
         return :discard if identity && Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
@@ -52,15 +57,16 @@ module Legion
         @presence_evaluator.update(availability: availability, activity: activity)
       end
 
-      def enqueue(frame)
-        @delay_queue.enqueue(frame)
+      def enqueue(frame:, **)
+        metadata = frame.metadata.transform_values { |value| value.is_a?(String) ? value.dup.freeze : value }
+        @delay_queue.enqueue(frame.with(metadata: metadata.freeze))
       end
 
-      def erase_identity(identity:)
-        @delay_queue.erase_identity(identity: identity)
+      def erase_identity!(identity:, **)
+        @delay_queue.erase_identity!(identity: identity)
       end
 
-      def process_delayed
+      def process_delayed(**)
         candidates = @delay_queue.drain_expired
 
         unless @schedule_evaluator.quiet?
@@ -71,7 +77,7 @@ module Legion
         deliverable = []
         candidates.each do |entry|
           frame = entry[:frame]
-          case evaluate(frame)
+          case evaluate(frame: frame)
           when :deliver
             deliverable << frame
           when :delay

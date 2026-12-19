@@ -5,32 +5,32 @@ RSpec.describe Legion::Gaia::SensoryBuffer do
 
   describe '#push' do
     it 'adds a signal to the buffer' do
-      buffer.push({ salience: 0.5 })
+      buffer.push(signal: { salience: 0.5 })
       expect(buffer.size).to eq(1)
     end
 
     it 'normalizes hash signals with defaults' do
-      buffer.push({ value: 'test' })
+      buffer.push(signal: { value: 'test' })
       signals = buffer.drain
       expect(signals.first).to include(:received_at, :salience, :source_type)
     end
 
     it 'wraps non-hash signals' do
-      buffer.push('raw_string')
+      buffer.push(signal: 'raw_string')
       signals = buffer.drain
       expect(signals.first[:value]).to eq('raw_string')
     end
 
     it 'caps at MAX_BUFFER_SIZE' do
-      (described_class::MAX_BUFFER_SIZE + 10).times { |i| buffer.push({ i: i }) }
-      expect(buffer.size).to eq(described_class::MAX_BUFFER_SIZE)
+      (Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE + 10).times { |i| buffer.push(signal: { i: i }) }
+      expect(buffer.size).to eq(Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE)
     end
   end
 
   describe '#drain' do
     it 'returns all signals and clears the buffer' do
-      buffer.push({ a: 1 })
-      buffer.push({ b: 2 })
+      buffer.push(signal: { a: 1 })
+      buffer.push(signal: { b: 2 })
 
       signals = buffer.drain
       expect(signals.size).to eq(2)
@@ -48,27 +48,57 @@ RSpec.describe Legion::Gaia::SensoryBuffer do
     end
 
     it 'returns false when signals present' do
-      buffer.push({ x: 1 })
+      buffer.push(signal: { x: 1 })
       expect(buffer.empty?).to be false
     end
   end
 
   describe '#drain_scope' do
-    it 'drains one human conversation while retaining other humans and conversations' do
-      buffer.push(identity: 'A', conversation_id: 'one', value: 'a1')
-      buffer.push(identity: 'B', conversation_id: 'one', value: 'b1')
-      buffer.push(identity: 'A', conversation_id: 'two', value: 'a2')
-      buffer.push(identity: 'A', conversation_id: 'one', value: 'a3')
-      expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(%w[a1 a3])
-      expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(['b1'])
+    it 'keeps rapid requests separate and preserves arrival order across owners and conversations' do
+      buffer.push(signal: { identity: 'A', conversation_id: 'one', exchange_id: 'e1', value: 'a1' })
+      buffer.push(signal: { identity: 'A', conversation_id: 'one', exchange_id: 'e2', value: 'a2' })
+      buffer.push(signal: { identity: 'B', conversation_id: 'one', exchange_id: 'e2', value: 'b1' })
+      buffer.push(signal: { identity: 'A', conversation_id: 'two', exchange_id: 'e2', value: 'a3' })
+      buffer.push(signal: { identity: 'A', conversation_id: 'one', exchange_id: 'e2', value: 'a4' })
+      expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(['a1'])
       expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(['a2'])
+      expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(['b1'])
+      expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(['a3'])
+      expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(['a4'])
       expect(buffer.drain_scope).to eq([])
     end
 
+    it 'groups only adjacent signals with the same known exchange' do
+      frame = { principal_id: 'A', session_continuity_id: 's1', exchange_id: 'e1' }
+      buffer.push(signal: frame.merge(value: 'message'))
+      buffer.push(signal: frame.merge(value: 'attachment'))
+      buffer.push(signal: frame.merge(value: 'other', session_continuity_id: 's2'))
+      expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(%w[message attachment])
+      expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(['other'])
+    end
+
+    it 'does not assume unrelated frames without exchange IDs belong to one turn' do
+      buffer.push(signal: { identity: 'A', value: 'first' })
+      buffer.push(signal: { identity: 'A', value: 'second' })
+      expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(['first'])
+      expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(['second'])
+    end
+
+    it 'keeps the original owner and exchange when the caller reuses an input hash' do
+      owner = +'alice'
+      exchange = +'original'
+      signal = { identity: owner, exchange_id: exchange, value: 'private' }
+      expect(buffer.push(signal: signal)).to eq(1)
+      signal[:identity] = 'bob'
+      owner.replace('bob')
+      exchange.replace('another')
+      expect(buffer.drain_scope.first).to include(identity: 'alice', exchange_id: 'original')
+    end
+
     it 'erases only the terminated identity before its queued work can run' do
-      buffer.push(identity: 'A', conversation_id: 'one', value: 'private')
-      buffer.push(identity: 'B', conversation_id: 'one', value: 'retained')
-      buffer.erase_identity(identity: 'A')
+      buffer.push(signal: { identity: 'A', conversation_id: 'one', value: 'private' })
+      buffer.push(signal: { identity: 'B', conversation_id: 'one', value: 'retained' })
+      expect(buffer.erase_identity!(identity: 'A')).to eq(1)
       expect(buffer.drain_scope.map { |signal| signal[:value] }).to eq(['retained'])
     end
   end

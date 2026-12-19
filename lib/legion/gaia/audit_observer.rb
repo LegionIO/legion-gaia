@@ -3,6 +3,7 @@
 require 'singleton'
 require 'legion/logging/helper'
 require 'legion/gaia/bond_registry'
+require 'legion/gaia/mind/store'
 require 'legion/gaia/tracker_persistence'
 
 module Legion
@@ -18,60 +19,64 @@ module Legion
         @mutex = Mutex.new
       end
 
-      def process_event(event)
+      # Legion LLM calls the observer with a single positional audit event.
+      def process_event(payload = nil, event: payload, **)
         return unless event.is_a?(Hash)
 
-        Legion::Gaia::TrackerPersistence::WRITE_LOCK.synchronize do
-          identity = extract_caller_identity(event)
+        requested_by = event[:caller][:requested_by] if event[:caller].is_a?(Hash)
+        if requested_by.is_a?(Hash) && requested_by[:type].to_s == 'human'
+          identity = requested_by[:principal_id]
+          unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
+            return { observed: false, reason: :unattributed_identity }
+          end
+        end
+
+        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
           if identity && Legion::Gaia::BondRegistry.blocked?(identity: identity)
-            return { observed: false,
-                     reason: :identity_blocked }
+            return { observed: false, reason: :identity_blocked }
           end
 
           @mutex.synchronize do
-            record_routing_preference(event)
-            record_tool_patterns(event)
+            record_routing_preference(event: event, identity: identity)
+            record_tool_patterns(event: event, identity: identity)
           end
         end
-        identity = extract_caller_identity(event)
-        log.debug(
-          'AuditObserver processed event ' \
-          "identity=#{identity || 'unknown'} tools=#{Array(event[:tools_used]).size}"
-        )
-      rescue StandardError => e
-        handle_exception(e, level: :warn, operation: 'gaia.audit_observer.process_event')
+        log.debug("[gaia:audit_observer] action=observe tools=#{Array(event[:tools_used]).size}")
       end
 
-      def user_preferences(identity)
-        @mutex.synchronize { @user_prefs[identity]&.dup || {} }
+      def user_preferences(identity:, **)
+        @mutex.synchronize do
+          prefs = @user_prefs[identity]
+          prefs ? prefs.merge(routing: prefs[:routing].dup) : {}
+        end
       end
 
-      def tool_patterns
+      def tool_patterns(**)
         @mutex.synchronize { @tool_patterns.transform_values(&:dup) }
       end
 
-      def tool_patterns_for(identity)
+      def tool_patterns_for(identity:, **)
         @mutex.synchronize { (@identity_tool_patterns[identity] || {}).transform_values(&:dup) }
       end
 
-      def learned_data_for(identity)
+      def learned_data_for(identity:, **)
         @mutex.synchronize do
           prefs = @user_prefs[identity] || {}
           {
             routing_preference: prefs[:routing]&.dup,
-            tool_predictions: top_tools_for_identity(identity)
+            tool_predictions: top_tools_for_identity(identity: identity)
           }
         end
       end
 
-      def erase_partner!(identity:)
+      def erase_partner!(identity:, **)
         @mutex.synchronize do
           @user_prefs.delete(identity)
           @identity_tool_patterns.delete(identity)
         end
       end
 
-      def reset!
+      def reset!(**)
         @mutex.synchronize do
           @user_prefs.clear
           @tool_patterns.clear
@@ -81,17 +86,8 @@ module Legion
 
       private
 
-      def extract_caller_identity(event)
-        rb = event.dig(:caller, :requested_by) || {}
-        return nil unless rb[:type].to_s == 'human'
-
-        identity = rb[:principal_id] || rb[:identity]
-        identity.to_s unless identity.to_s.empty?
-      end
-
-      def record_routing_preference(event)
-        identity = extract_caller_identity(event)
-        return unless identity
+      def record_routing_preference(event:, identity:, **)
+        return unless identity && event[:routing].is_a?(Hash)
 
         provider = event.dig(:routing, :provider)
         return unless provider
@@ -105,10 +101,12 @@ module Legion
         @user_prefs[identity][:count] += 1
       end
 
-      def record_tool_patterns(event)
-        identity = extract_caller_identity(event)
-        tools = event[:tools_used] || []
-        tools.each do |tool|
+      def record_tool_patterns(event:, identity:, **)
+        return unless event[:tools_used].is_a?(Array)
+
+        event[:tools_used].each do |tool|
+          next unless tool.is_a?(Hash)
+
           name = tool[:name] || tool['name']
           next unless name
 
@@ -119,7 +117,7 @@ module Legion
         end
       end
 
-      def top_tools_for_identity(identity)
+      def top_tools_for_identity(identity:, **)
         patterns = @identity_tool_patterns[identity] || {}
         patterns.sort_by { |_, value| -value[:count] }.first(10).to_h.transform_values(&:dup)
       end

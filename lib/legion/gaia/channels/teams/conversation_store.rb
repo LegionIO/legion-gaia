@@ -1,21 +1,30 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+require 'legion/gaia/channels/teams/bot_framework_auth'
+
 module Legion
   module Gaia
     module Channels
       module Teams
         class ConversationStore
+          include Legion::Logging::Helper
+
           Reference = ::Data.define(:conversation_id, :service_url, :tenant_id, :bot_id,
                                     :last_activity_id, :updated_at, :user_id, :conversation_type) do
             def initialize(conversation_id:, service_url:, tenant_id: nil, bot_id: nil, user_id: nil,
-                           conversation_type: nil, last_activity_id: nil, updated_at: Time.now.utc)
-              super
+                           conversation_type: nil, last_activity_id: nil, updated_at: Time.now.utc, **)
+              super(conversation_id: conversation_id.dup.freeze, service_url: service_url.dup.freeze,
+                    tenant_id: tenant_id.dup.freeze, bot_id: bot_id.dup.freeze, user_id: user_id.dup.freeze,
+                    conversation_type: conversation_type.dup.freeze, last_activity_id: last_activity_id.dup.freeze,
+                    updated_at: updated_at)
             end
           end
 
           UserProfile = ::Data.define(:user_id, :service_url, :tenant_id, :updated_at) do
-            def initialize(user_id:, service_url:, tenant_id: nil, updated_at: Time.now.utc)
-              super
+            def initialize(user_id:, service_url:, tenant_id: nil, updated_at: Time.now.utc, **)
+              super(user_id: user_id.dup.freeze, service_url: service_url.dup.freeze,
+                    tenant_id: tenant_id.dup.freeze, updated_at: updated_at)
             end
           end
 
@@ -26,34 +35,32 @@ module Legion
           end
 
           def store(conversation_id:, service_url:, tenant_id: nil, bot_id: nil, activity_id: nil,
-                    user_id: nil, conversation_type: nil)
-            @mutex.synchronize do
-              @references[[tenant_id, conversation_id]] = Reference.new(
-                conversation_id: conversation_id,
-                service_url: service_url,
-                tenant_id: tenant_id,
-                bot_id: bot_id,
-                user_id: user_id,
-                conversation_type: conversation_type,
-                last_activity_id: activity_id
-              )
-            end
+                    user_id: nil, conversation_type: nil, **)
+            reference = Legion::Gaia::Channels::Teams::ConversationStore::Reference.new(
+              conversation_id: conversation_id,
+              service_url: service_url,
+              tenant_id: tenant_id,
+              bot_id: bot_id,
+              user_id: user_id,
+              conversation_type: conversation_type,
+              last_activity_id: activity_id
+            )
+            @mutex.synchronize { @references[[reference.tenant_id, reference.conversation_id]] = reference }
           end
 
-          def store_user_profile(user_id:, service_url:, tenant_id: nil)
+          def store_user_profile(user_id:, service_url:, tenant_id: nil, **)
             return unless user_id && service_url
 
-            @mutex.synchronize do
-              @user_profiles[[tenant_id, user_id]] = UserProfile.new(
-                user_id: user_id,
-                service_url: service_url,
-                tenant_id: tenant_id
-              )
-            end
+            profile = Legion::Gaia::Channels::Teams::ConversationStore::UserProfile.new(
+              user_id: user_id, service_url: service_url, tenant_id: tenant_id
+            )
+            @mutex.synchronize { @user_profiles[[profile.tenant_id, profile.user_id]] = profile }
           end
 
-          def store_from_activity(activity)
+          def store_from_activity(activity:, **)
             parsed = parse_activity(activity)
+            return unless parsed
+
             store(**parsed)
             store_user_profile(
               user_id: parsed[:user_id],
@@ -62,7 +69,7 @@ module Legion
             )
           end
 
-          def lookup(conversation_id, tenant_id: nil)
+          def conversation(conversation_id:, tenant_id: nil, **)
             @mutex.synchronize do
               return @references[[tenant_id, conversation_id]] if tenant_id
 
@@ -71,7 +78,7 @@ module Legion
             end
           end
 
-          def lookup_user_profile(user_id, tenant_id: nil)
+          def user_profile(user_id:, tenant_id: nil, **)
             @mutex.synchronize do
               return @user_profiles[[tenant_id, user_id]] if tenant_id
 
@@ -80,7 +87,7 @@ module Legion
             end
           end
 
-          def conversations_for_user(user_id, tenant_id: nil)
+          def conversations_for_user(user_id:, tenant_id: nil, **)
             return [] if user_id.to_s.empty?
 
             @mutex.synchronize do
@@ -94,14 +101,14 @@ module Legion
             end
           end
 
-          def remove(conversation_id, tenant_id: nil)
-            reference = lookup(conversation_id, tenant_id: tenant_id)
+          def remove(conversation_id:, tenant_id: nil, **)
+            reference = conversation(conversation_id: conversation_id, tenant_id: tenant_id)
             return nil unless reference
 
             @mutex.synchronize { @references.delete([reference.tenant_id, conversation_id]) }
           end
 
-          def conversations
+          def conversations(**)
             @mutex.synchronize { @references.values.map(&:conversation_id) }
           end
 
@@ -119,17 +126,18 @@ module Legion
           private
 
           def parse_activity(activity)
+            identity = Legion::Gaia::Channels::Teams::BotFrameworkAuth.extract_identity(activity: activity)
+            return unless identity
+
             conversation = fetch(activity, 'conversation') || {}
             recipient = fetch(activity, 'recipient') || {}
-            from = fetch(activity, 'from') || {}
             {
               conversation_id: fetch(conversation, 'id'),
               service_url: fetch(activity, 'serviceUrl'),
-              tenant_id: fetch(conversation,
-                               'tenantId') || fetch(fetch(fetch(activity, 'channelData') || {}, 'tenant') || {}, 'id'),
+              tenant_id: identity[:tenant_id],
               bot_id: fetch(recipient, 'id'),
               activity_id: fetch(activity, 'id'),
-              user_id: fetch(from, 'id'),
+              user_id: identity[:user_id],
               conversation_type: fetch(conversation, 'conversationType')
             }
           end

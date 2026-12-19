@@ -9,6 +9,7 @@ RSpec.describe Legion::Gaia::Disclosure do
     Legion::Gaia::ResponseAttribution.reset!
     allow(Legion::Gaia).to receive(:registry).and_return(nil)
     allow(Legion::Gaia).to receive(:calibration_runner_for).and_return(nil)
+    allow(Legion::Gaia).to receive(:mind_report).and_return({ available: false, reason: :not_started })
   end
 
   after do
@@ -18,8 +19,8 @@ RSpec.describe Legion::Gaia::Disclosure do
   end
 
   it 'reads the same live bond and behavior used by partner decisions, never another human' do
-    Legion::Gaia::BondRegistry.register('alice', bond: :partner, strength: 0.8)
-    Legion::Gaia::BondRegistry.register('bob', bond: :partner, strength: 0.4)
+    Legion::Gaia::BondRegistry.register(identity: 'alice', bond: :partner, strength: 0.8)
+    Legion::Gaia::BondRegistry.register(identity: 'bob', bond: :partner, strength: 0.4)
     Legion::Gaia::BehavioralSynapse.crystallize(identity: 'alice', domain: 'format', directive: 'prose',
                                                 origin: 'explicit')
     Legion::Gaia::BehavioralSynapse.crystallize(identity: 'bob', domain: 'format', directive: 'private format',
@@ -27,18 +28,24 @@ RSpec.describe Legion::Gaia::Disclosure do
     report = described_class.report(identity: 'alice')
     expect(report[:bond_state]).to include(bond: :partner, strength: 0.8)
     expect(report[:behavioral_synapses]).to contain_exactly(hash_including(domain: 'format', directive: 'prose'))
-    Legion::Gaia::BondRegistry.reinforce('alice')
+    Legion::Gaia::BondRegistry.reinforce(identity: 'alice')
     expect(described_class.report(identity: 'alice')[:bond_state][:strength]).to be > report[:bond_state][:strength]
   end
 
   it 'discloses a restored bond from the actual registry rather than an unused tracker instance' do
-    Legion::Gaia::BondRegistry.register('alice', bond: :partner, strength: 0.8)
-    snapshots = Legion::Gaia::BondTracker.to_apollo_entries
+    allow(Legion::Gaia).to receive(:agent_id).and_return('mind-1')
+    Legion::Gaia::BondRegistry.register(identity: 'alice', bond: :partner, strength: 0.8)
+    snapshots = []
     store = double('snapshot store')
-    allow(store).to receive(:query_by_tags) do |tags:, limit:|
-      matches = snapshots.select { |entry| (tags - entry[:tags]).empty? }
-      { success: true, results: limit ? matches.first(limit) : matches }
+    allow(store).to receive(:write_entry) do |**entry|
+      snapshots << entry
+      { success: true }
     end
+    allow(store).to receive(:gaia_entries) do |tags:, **|
+      matches = snapshots.select { |entry| (tags - entry[:tags]).empty? }
+      { success: true, results: matches }
+    end
+    expect(Legion::Gaia::TrackerPersistence.flush_tracker(tracker: Legion::Gaia::BondTracker, store: store)).to be(true)
     Legion::Gaia::BondRegistry.reset!
     Legion::Gaia::BondTracker.from_apollo(store: store)
     expect(described_class.report(identity: 'alice')[:bond_state]).to include(bond: :partner, strength: 0.8)
@@ -47,8 +54,11 @@ RSpec.describe Legion::Gaia::Disclosure do
   it 'reads calibration weights from the registered live per-human runner' do
     weights = { brevity: 0.8 }
     runner = double('live calibration')
-    allow(runner).to receive(:calibration_weights) { { success: true, weights: weights.dup } }
-    allow(Legion::Gaia).to receive(:calibration_runner_for).with(identity: 'alice').and_return(runner)
+    allow(Legion::Gaia).to receive(:agent_id).and_return('mind-1')
+    allow(runner).to receive(:calibration_weights).with(identity: 'alice', agent_id: 'mind-1') do
+      { success: true, weights: weights.dup }
+    end
+    allow(Legion::Gaia).to receive(:calibration_runner_for).with(identity: 'alice', create: false).and_return(runner)
     expect(described_class.report(identity: 'alice')[:calibration_weights]).to eq(brevity: 0.8)
     weights[:brevity] = 0.4
     expect(described_class.report(identity: 'alice')[:calibration_weights]).to eq(brevity: 0.4)
@@ -61,9 +71,124 @@ RSpec.describe Legion::Gaia::Disclosure do
     expect(described_class.report(identity: 'alice')[:imprint_state]).to be_nil
   end
 
+  it 'discloses the scoped goals and imprint together from a single current summary' do
+    mind = {
+      available: true, storage: 'local_sqlite', goals: [{ id: 'goal-a', focus: 'rollback' }],
+      imprint: { active: true, observations_count: 7, multiplier: 3.0 }
+    }
+    expect(Legion::Gaia).to receive(:mind_report).once.with(identity: 'alice').and_return(mind)
+    report = described_class.report(identity: 'alice')
+    expect(report[:mind]).to eq(mind)
+    expect(report[:imprint_state]).to eq(mind[:imprint])
+    expect(report.dig(:data_locality, :mind_store)).to eq('local_sqlite')
+  end
+
+  it 'separates tentative hypotheses from learned concepts without exposing source turns or matching cues' do
+    concept = {
+      id: 'a' * 64, kind: 'preference', topic: 'Revisión', value: 'Detalles con ejemplos', scope: 'standing',
+      source: 'explicit', confidence: 0.95, evidence_ids: %w[receipt-a receipt-b], cues: ['private cue']
+    }
+    candidate = concept.merge(id: 'b' * 64, value: '別の方法', source: 'inferred', evidence_ids: ['receipt-c'])
+    hidden = concept.merge(id: 'c' * 64, value: 'project-only', scope: 'project')
+    allow(Legion::Gaia).to receive(:mind_report).with(identity: 'alice')
+                                                .and_return({ available: true, concepts: [concept, hidden],
+                                                              hypotheses: [candidate], transcript: 'private turn' })
+    view = described_class.report(identity: 'alice')[:mind]
+    expect(view[:concepts]).to eq([concept.except(:evidence_ids, :cues).merge(tentative: false, evidence_count: 2)])
+    expect(view[:hypotheses]).to eq([candidate.except(:evidence_ids, :cues).merge(tentative: true, evidence_count: 1)])
+    expect(view).not_to have_key(:transcript)
+  end
+
+  it 'only presents finished verified work and withholds abandoned, project-specific or incomplete drafts' do
+    draft = { title: 'Comparaison', body: 'Tableau des hypothèses', evidence_ids: ['raw-id'], prompt: 'hidden' }
+    ready = {
+      id: 'goal-a', stage: 'feedback', status: 'ready', verified: true, artifact: draft,
+      objective: 'Comparer les choix', evidence_ids: ['proof'], actor: 'untrusted'
+    }
+    goals = [
+      ready, ready.merge(id: 'goal-b', verified: false), ready.merge(id: 'goal-c', stage: 'work'),
+      ready.merge(id: 'goal-d', status: 'abandoned'), ready.merge(id: 'goal-e', project: 'other')
+    ]
+    allow(Legion::Gaia).to receive(:mind_report).and_return({ available: true, pursuits: goals })
+    view = described_class.report(identity: 'alice')[:mind][:pursuits]
+    expect(view.map { |row| row[:id] }).to eq(%w[goal-a goal-b goal-c goal-d])
+    expect(view.first[:artifact]).to eq(draft.slice(:title, :body))
+    expect(view.first).to include(evidence_count: 1)
+    expect(view.first.keys).not_to include(:actor, :evidence_ids)
+    expect(view.drop(1).filter_map { |goal| goal[:artifact] }).to be_empty
+  end
+
+  it 'returns just the availability and reason when access is unavailable' do
+    allow(Legion::Gaia).to receive(:mind_report)
+      .and_return({ available: false, reason: :unavailable, goals: [{ id: 'stale' }] })
+    expect(described_class.mind_summary(identity: 'alice')).to eq(available: false, reason: :unavailable)
+  end
+
+  it 'lets the owner inspect held concepts and goals without offering paused work or publishing drafts' do
+    concept = { id: 'a' * 64, scope: 'standing', topic: 'Priorité', value: 'Compatibilité', forget_pending: true }
+    goal = {
+      id: 'goal-a', status: 'ready', stage: 'feedback', verified: true, why: 'Prior feedback',
+      steps: ['Check records'], criteria: ['Find a mismatch'], constraint_count: 2, replans: 1,
+      outcome: 'helpful', artifact: { title: 'Draft', body: 'Private work' }
+    }
+    held = goal.merge(forget_pending: true)
+    dependent = goal.merge(id: 'goal-b', paused: true)
+    understanding = { status: 'interpreted', reason: nil, interpreted: 4, fallback: 1 }
+    summary = {
+      available: true, concepts: [concept], hypotheses: [concept.merge(id: 'b' * 64)], pursuits: [held, dependent],
+      selected_pursuit: goal, preparations: [{ goal_id: goal[:id] }, { goal_id: dependent[:id] }],
+      understanding: understanding.merge(raw_input: 'private', draft: 'private')
+    }
+    allow(Legion::Gaia).to receive(:mind_report).and_return(summary)
+    view = described_class.report(identity: 'alice').fetch(:mind)
+    expect(view[:concepts].first).to include(forget_pending: true, value: 'Compatibilité')
+    expect(view[:hypotheses].first).to include(forget_pending: true, tentative: true)
+    expect(view[:pursuits]).to eq([held.except(:artifact), dependent.except(:artifact)])
+    expect(view[:selected_pursuit]).to be_nil
+    expect(view[:preparations]).to be_empty
+    expect(view[:understanding]).to eq(understanding)
+    expect(summary[:preparations].size).to eq(2)
+    receipt = described_class.feedback_view(result: { recorded: true, goal: goal }, outcome: 'helpful')
+    expect(receipt[:goal]).not_to have_key(:artifact)
+  end
+
+  it 'blocks disclosure, imprint reads, and any private response details during memory lockdown' do
+    allow(Legion::Gaia).to receive(:private_capability?).with(capability: :read).and_return(false)
+    expect(Legion::Gaia::BondRegistry).not_to receive(:entry)
+    expect(Legion::Gaia::BondRegistry).not_to receive(:blocked?)
+    expect(Legion::Gaia).not_to receive(:mind_report)
+    expect(described_class.report(identity: 'alice')).to eq(available: false, reason: :contained)
+    expect(described_class.mind_summary(identity: 'alice')).to eq(available: false, reason: :contained)
+    expect(described_class.fetch_imprint_state(identity: 'alice')).to be_nil
+    result = { recorded: true, goal: { id: 'private' } }
+    expect(described_class.feedback_view(result: result, outcome: 'helpful')).to eq(recorded: true)
+  end
+
+  it 'never queries a revoked relationship or exposes its pending private state' do
+    Legion::Gaia::BondRegistry.record_bond_state!(identity: 'alice', state: :revoked)
+    expect(Legion::Gaia).not_to receive(:mind_report)
+    expect(described_class.report(identity: 'alice')).to eq(available: false, reason: :identity_blocked)
+    expect(described_class.fetch_imprint_state(identity: 'alice')).to be_nil
+  end
+
+  it 'rejects plugins that cannot accept an explicit imprint owner' do
+    global = Object.new
+    global.define_singleton_method(:imprint_state_for) { |**| { active: true, observations_count: 12 } }
+    registry = double('registry')
+    allow(registry).to receive(:runner_instances_for).with(identity: 'alice').and_return(global: global)
+    allow(Legion::Gaia).to receive(:registry).and_return(registry)
+    expect(described_class.fetch_imprint_state(identity: 'alice')).to be_nil
+  end
+
   it 'reports prediction accuracy from the same live prediction runner and leaves unavailable state unknown' do
     registry = double('registry')
-    prediction = double('live predictions', prediction_accuracy: { accuracy: 0.75, total_outcomes: 4 })
+    allow(Legion::Gaia).to receive(:agent_id).and_return('mind-1')
+    prediction = Object.new
+    prediction.define_singleton_method(:prediction_accuracy) do |identity:, agent_id:, **|
+      raise 'wrong owner' unless identity == 'alice' && agent_id == 'mind-1'
+
+      { accuracy: 0.75, total_outcomes: 4, pending: 'private', conversation_id: 'private' }
+    end
     allow(registry).to receive(:runner_instances_for).with(identity: 'alice')
                                                      .and_return(Prediction_Prediction: prediction)
     allow(registry).to receive(:runner_instances_for).with(identity: 'bob').and_return({})
@@ -72,10 +197,25 @@ RSpec.describe Legion::Gaia::Disclosure do
     expect(described_class.report(identity: 'bob')[:prediction_accuracy]).to be_nil
   end
 
+  it 'does not use a global predictor or report a default accuracy before measured outcomes' do
+    allow(Legion::Gaia).to receive(:agent_id).and_return('mind-1')
+    predictor = Object.new
+    predictor.define_singleton_method(:prediction_accuracy) do |identity:, agent_id:, **|
+      { accuracy: 1.0, total_outcomes: 0, identity: identity, agent_id: agent_id }
+    end
+    allow(Legion::Gaia::Anticipation).to receive(:inference_runner).and_return(predictor)
+    expect(described_class.report(identity: 'alice')[:prediction_accuracy]).to be_nil
+    legacy = Object.new
+    legacy.define_singleton_method(:prediction_accuracy) { |**| { total_outcomes: 9, accuracy: 0.88 } }
+    allow(Legion::Gaia::Anticipation).to receive(:inference_runner).and_return(legacy)
+    expect(described_class.report(identity: 'alice')[:prediction_accuracy]).to be_nil
+  end
+
   it 'distinguishes local persistence from external processing and managed deletion scope' do
     stub_const('Legion::Apollo::Local', double(started?: false))
     report = described_class.report(identity: 'alice')
-    expect(report[:data_locality]).to include(partner_store: :memory_only, external_processing: :deployment_dependent)
+    expect(report[:data_locality]).to include(partner_store: :memory_only, mind_store: :unavailable,
+                                              external_processing: :deployment_dependent)
     expect(report[:deletion_scope]).to eq(:gaia_managed_state)
   end
 

@@ -1,37 +1,53 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
+require 'legion/json'
+require 'legion/logging/helper'
+require 'legion/gaia/bond_registry'
+require 'legion/gaia/tracker_persistence'
+
 module Legion
   module Gaia
     module ResponseAttribution
       # Persistence methods execute on ResponseAttribution's single state owner.
       module Journal
-        def dirty?
+        include Legion::Logging::Helper
+
+        TOMBSTONE_FIELDS = %i[advisory_id feedback_id conversation_id exchange_id response_id context_key].freeze
+        DIGEST = /\A[0-9a-f]{64}\z/
+
+        def dirty?(**)
           @mutex.synchronize { @revision != @clean_revision }
         end
 
-        def dirty_revision
+        def dirty_revision(**)
           @mutex.synchronize { @revision }
         end
 
-        def mark_clean!(revision:)
+        def mark_clean!(revision:, **)
           @mutex.synchronize { @clean_revision = revision if @revision == revision }
         end
 
-        def to_apollo_entries
+        def to_apollo_entries(**)
           @mutex.synchronize do
             raise IOError, 'attribution hydration unavailable' if @hydration_failed
 
-            @states.map do |identity, state|
-              identity_key = Legion::Gaia::TrackerPersistence.identity_tag(identity: identity)
-              { content: Legion::JSON.dump(state.merge(identity: identity, identity_key: identity_key)),
-                tags: TAGS + [identity_key], access_scope: 'local' }
+            @states.filter_map do |identity, state|
+              barrier = Legion::Gaia::BondRegistry.bond_state(identity: identity)
+              next if %i[terminated revoked].include?(barrier)
+
+              journal_entry(identity: identity, state: state)
             end
           end
         end
 
-        def from_apollo(store:)
-          Legion::Gaia::TrackerPersistence::WRITE_LOCK.synchronize do
-            entries = Legion::Gaia::TrackerPersistence.entries_for(store: store, tags: TAGS)
+        def from_apollo(store:, **)
+          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
+            # Refuse claims and writes until every tombstone has been checked.
+            @mutex.synchronize { @hydration_failed = true }
+            entries = Legion::Gaia::TrackerPersistence.entries_for(
+              store: store, tags: Legion::Gaia::ResponseAttribution::TAGS
+            )
             snapshots = entries.map { |entry| parse_snapshot(entry: entry) }
             @mutex.synchronize do
               snapshots.group_by { |snapshot,| snapshot[:identity].to_s }.each do |identity, candidates|
@@ -44,13 +60,12 @@ module Legion
             end
           end
           true
-        rescue StandardError => e
-          @mutex.synchronize { @hydration_failed = true }
+        rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
           handle_exception(e, level: :warn, operation: 'gaia.response_attribution.from_apollo')
           false
         end
 
-        def reset!
+        def reset!(**)
           @mutex.synchronize do
             @states = {}
             @revision = 0
@@ -62,17 +77,76 @@ module Legion
 
         private
 
+        def journal_entry(identity:, state:)
+          # Persist rows, not dynamic digest keys that a JSON reader would intern.
+          payload = state.merge(proposals: {}, tombstones: state[:tombstones].values)
+          Legion::Gaia::TrackerPersistence.snapshot_entry(
+            identity: identity, payload: payload, tags: Legion::Gaia::ResponseAttribution::TAGS
+          )
+        end
+
+        # Keep only owner-scoped equality checks once the full receipt expires.
+        # A reply may reference an advisory, exchange or response interchangeably.
+        def reference_digest(identity:, value:)
+          return if value.nil?
+
+          Digest::SHA256.hexdigest(Legion::JSON.dump([Legion::Gaia.agent_id, identity.to_s, value.to_s]))
+        end
+
+        def retire_receipt!(identity:, state:, receipt:)
+          row = TOMBSTONE_FIELDS.to_h do |field|
+            value = field == :context_key ? receipt[field] || 'global' : receipt[field]
+            [field, reference_digest(identity: identity, value: value)]
+          end
+          state[:tombstones][row.fetch(:advisory_id)] = row
+        end
+
+        def recorded_advisory?(identity:, state:, advisory_id:)
+          state[:receipts].key?(advisory_id) ||
+            state[:tombstones].key?(reference_digest(identity: identity, value: advisory_id))
+        end
+
+        def retired_match(identity:, state:, correlation:)
+          index = state[:tombstones]
+          return if index.empty?
+
+          keys = correlation.transform_values { |value| reference_digest(identity: identity, value: value) }
+          if keys[:advisory_id]
+            row = index[keys[:advisory_id]]
+            return row if row && correlated?(receipt: row, correlation: keys)
+
+            return
+          end
+          index.each_value.find { |row| correlated?(receipt: row, correlation: keys) }
+        end
+
+        def restore_tombstones(rows:)
+          raise IOError, 'invalid attribution tombstones' unless rows.is_a?(Array)
+
+          rows.each_with_object({}) do |row, index|
+            unless row.is_a?(Hash) && row.size == TOMBSTONE_FIELDS.size && (row.keys - TOMBSTONE_FIELDS).empty? &&
+                   row[:advisory_id] && row[:context_key] && !index.key?(row[:advisory_id]) &&
+                   row.values.compact.all? { |value| value.is_a?(String) && DIGEST.match?(value) }
+              raise IOError, 'invalid attribution tombstone'
+            end
+
+            index[row[:advisory_id]] = row
+          end
+        end
+
         def parse_snapshot(entry:)
-          content = entry[:content] || entry['content']
-          snapshot = content.is_a?(Hash) ? content : Legion::JSON.load(content)
+          snapshot = Legion::JSON.load(entry.fetch(:content))
           raise IOError, 'invalid attribution snapshot' unless valid_snapshot?(snapshot: snapshot)
 
-          [snapshot, (entry[:updated_at] || entry['updated_at']).to_s, (entry[:id] || entry['id']).to_i]
+          [snapshot, entry[:updated_at].to_s, entry[:id].to_i]
         end
 
         def valid_snapshot?(snapshot:)
           snapshot.is_a?(Hash) && !snapshot[:identity].to_s.empty? &&
-            snapshot[:receipts].is_a?(Hash) && snapshot[:proposals].is_a?(Hash)
+            snapshot[:receipts].is_a?(Hash) && snapshot[:proposals].is_a?(Hash) &&
+            snapshot[:receipts].values.all? do |receipt|
+              receipt.is_a?(Hash) && (receipt[:feedback_evidence].nil? || receipt[:feedback_evidence].is_a?(Hash))
+            end
         end
 
         def restore_snapshot(identity:, snapshot:)
@@ -82,16 +156,18 @@ module Legion
 
           @states[identity] = {
             revision: snapshot[:revision].to_i, erased: snapshot[:erased] == true,
-            proposals: snapshot[:proposals].to_h { |key, value| [key.to_s, value] },
+            proposals: {}, compacted: snapshot[:compacted] == true,
+            tombstones: restore_tombstones(rows: snapshot.fetch(:tombstones, [])),
             receipts: snapshot[:receipts].to_h { |key, value| [key.to_s, value] }
           }
+          compact_receipts(identity: identity, state: @states[identity])
           @correction_receipts[identity] = @states[identity][:receipts].values.select do |receipt|
             receipt[:feedback_evidence]&.dig(:source).to_s == 'explicit'
-          end.last(128)
+          end.last(Legion::Gaia::ResponseAttribution::MAX_CORRECTIONS)
         end
 
         def state_for(identity:)
-          @states[identity.to_s] ||= { revision: 0, proposals: {}, receipts: {}, erased: false }
+          @states[identity.to_s] ||= { revision: 0, proposals: {}, receipts: {}, tombstones: {}, erased: false }
         end
 
         def changed!(state:)
@@ -99,10 +175,22 @@ module Legion
           @revision += 1
         end
 
-        def persist(store:)
-          return false unless store
+        def persist(store:, identity:)
+          return false unless store && Legion::Gaia::BondRegistry.lifecycle_ready?
 
-          Legion::Gaia::TrackerPersistence.flush_tracker(tracker: self, store: store)
+          entry, revision = @mutex.synchronize do
+            return false if @hydration_failed
+
+            [journal_entry(identity: identity, state: @states.fetch(identity)), @revision]
+          end
+          return false unless Legion::Gaia::TrackerPersistence.write_entry(entry: entry, store: store)
+
+          # A failed write for a different owner must remain dirty until a full flush.
+          @mutex.synchronize { @clean_revision = revision if @clean_revision + 1 == revision }
+          true
+        rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+          handle_exception(e, level: :warn, operation: 'gaia.receipt.persist')
+          false
         end
       end
     end

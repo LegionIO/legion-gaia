@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require 'timeout'
 require 'legion/logging/helper'
+require 'legion/llm'
 
 module Legion
   module Gaia
@@ -78,7 +80,7 @@ module Legion
         drained
       end
 
-      def dispatch_with_gate(intent)
+      def dispatch_with_gate(intent:, **)
         unless can_dispatch?
           log.info("ProactiveDispatcher skipped intent reason=#{intent.dig(:trigger, :reason)} status=rate_limited")
           return { dispatched: false, reason: :rate_limited }
@@ -103,19 +105,16 @@ module Legion
         )
 
         delivery_failure = failed_dispatch_response(
-          intent, result, partner_id: partner_id, channel_id: channel_id, content: content
+          result: result, partner_id: partner_id, channel_id: channel_id, content: content
         )
         return delivery_failure if delivery_failure
 
         record_dispatch!
-        log.info(
-          'ProactiveDispatcher dispatched intent ' \
-          "reason=#{intent.dig(:trigger, :reason)} user_id=#{partner_id} channel_id=#{channel_id}"
-        )
+        log.info('ProactiveDispatcher dispatched intent')
         { dispatched: true, content: content, result: result, user_id: partner_id, channel_id: channel_id }
-      rescue StandardError => e
+      rescue IOError, SystemCallError, Timeout::Error => e
         handle_exception(e, level: :warn, operation: 'gaia.proactive_dispatcher.dispatch_with_gate')
-        { dispatched: false, reason: :error, error: e.message }
+        { dispatched: false, reason: :error, error: :delivery_failed }
       end
 
       private
@@ -135,12 +134,15 @@ module Legion
         content = trigger[:content]
 
         prompt = build_prompt(reason, content)
-        return prompt unless defined?(Legion::LLM) && Legion::LLM.started?
+        return prompt unless Legion::LLM.started?
 
         result = Legion::LLM.ask(message: prompt)
         result&.content || prompt
-      rescue StandardError => e
-        handle_exception(e, level: :debug, operation: 'gaia.proactive_dispatcher.generate_content')
+      rescue IOError, SystemCallError, Timeout::Error, Legion::LLM::ProviderError, Legion::LLM::ProviderDown,
+             Legion::LLM::RoutingUnavailable, Legion::LLM::RateLimitError, Legion::LLM::ContextOverflow,
+             Legion::LLM::DaemonUnavailableError, Legion::LLM::Errors::NoLaneAvailable,
+             Legion::LLM::Errors::EscalationExhausted => e
+        handle_exception(e, level: :warn, operation: 'gaia.proactive_dispatcher.generate_content')
         prompt
       end
 
@@ -160,8 +162,6 @@ module Legion
       end
 
       def resolve_partner_id
-        return nil unless defined?(Legion::Gaia::BondRegistry)
-
         # Use partner_entry for deterministic selection when multiple partner bonds exist
         # (§9.6): prefers entries with channel_identity, then primary priority, then first.
         bond = Legion::Gaia::BondRegistry.partner_entry
@@ -169,12 +169,10 @@ module Legion
 
         # Use channel_identity when present: channel APIs (Teams, Slack) need
         # channel-native user IDs, not principal UUIDs. Falls back to :identity.
-        Legion::Gaia::BondRegistry.channel_identity(bond[:identity])
+        Legion::Gaia::BondRegistry.channel_identity(identity: bond[:identity])
       end
 
       def resolve_partner_channel
-        return nil unless defined?(Legion::Gaia::BondRegistry)
-
         bond = Legion::Gaia::BondRegistry.partner_entry
         bond&.dig(:preferred_channel) || bond&.dig(:last_channel)
       end
@@ -192,14 +190,11 @@ module Legion
         { dispatched: false, reason: :no_partner_channel, user_id: partner_id }
       end
 
-      def failed_dispatch_response(intent, result, partner_id:, channel_id:, content:)
+      def failed_dispatch_response(result:, partner_id:, channel_id:, content:)
         return nil if notification_delivered?(result, channel_id: channel_id)
 
         reason = notification_failure_reason(result, channel_id: channel_id)
-        log.warn(
-          'ProactiveDispatcher failed intent ' \
-          "reason=#{intent.dig(:trigger, :reason)} user_id=#{partner_id} channel_id=#{channel_id} error=#{reason}"
-        )
+        log.warn('ProactiveDispatcher delivery failed')
         {
           dispatched: false,
           reason: reason,

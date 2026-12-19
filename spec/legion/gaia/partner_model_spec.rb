@@ -111,11 +111,8 @@ RSpec.describe Legion::Gaia::PartnerModel do
     let(:calibration) { double('live alice calibration') }
 
     before do
-      constants = Module.new
-      constants.const_set(:NEUTRAL_SCORE, 0.5)
-      constants.const_set(:SUPPRESSION_THRESHOLD, 0.4)
-      stub_const('Legion::Extensions::Agentic::Social::Calibration::Helpers::Constants', constants)
-      allow(calibration).to receive(:calibration_weights).with(identity: identity) {
+      allow(Legion::Gaia).to receive(:agent_id).and_return('instance-a')
+      allow(calibration).to receive(:calibration_weights).with(identity: identity, agent_id: 'instance-a') {
         { success: true, weights: weights.dup }
       }
       allow(Legion::Gaia).to receive(:calibration_runner_for).with(identity: identity,

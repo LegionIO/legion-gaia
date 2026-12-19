@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/gaia/behavioral_synapse'
+require 'legion/gaia/partner_model'
+require 'legion/gaia/phase_wiring'
+require 'legion/gaia/tracker_persistence'
 
 module Legion
   module Gaia
@@ -14,7 +18,9 @@ module Legion
     # what happens: observe = audit-only, filter = restraint directives, transform+ = veto.
     # New partners always start in observe mode (emergent confidence 0.3 → observe tier).
     module Gut
-      extend Legion::Logging::Helper
+      class << self
+        include Legion::Logging::Helper
+      end
 
       module_function
 
@@ -27,20 +33,20 @@ module Legion
       #   { conflict: true, confidence: Float, violated_trace_ids: [...], directive: Hash }
       #   { conflict: false }
       #   nil when gut check unavailable (no memory, no synapses, or latency exceeded)
-      def check(identity:, draft_stats:)
+      def check(identity:, draft_stats:, **)
         return nil if identity.to_s.empty?
         return nil if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
-        deadline = monotonic_now + (latency_budget_ms / 1000.0)
+        deadline = monotonic_now + (Legion::Gaia.settings[:gut][:latency_budget_ms] / 1000.0)
 
         gut_synapse = Legion::Gaia::BehavioralSynapse.for(identity: identity.to_s, domain: 'gut')
-        gut_mode = gut_mode_for(gut_synapse)
+        gut_mode = gut_mode_for(gut_synapse: gut_synapse)
 
         return nil if gut_mode == :unavailable
 
         all_violations = collect_violations(identity: identity.to_s, draft_stats: draft_stats, deadline: deadline)
         unless all_violations
-          log.debug("[gut] latency budget exceeded identity=#{identity}")
+          log.debug('[gut] action=check result=unavailable')
           return nil
         end
         return { conflict: false } if all_violations.empty?
@@ -49,17 +55,15 @@ module Legion
         confidence         = all_violations.map { |v| v[:strength] }.max.to_f
         directive          = all_violations.first[:directive] || {}
 
-        log.info("[gut] conflict detected identity=#{identity} " \
-                 "violations=#{all_violations.size} confidence=#{confidence.round(3)} " \
-                 "mode=#{gut_mode}")
+        log.info("[gut] action=check violations=#{all_violations.size} mode=#{gut_mode}")
 
         { conflict: true, confidence: confidence, violated_trace_ids: violated_trace_ids, directive: directive }
-      rescue StandardError => e
-        handle_exception(e, level: :warn, operation: 'gaia.gut.check', identity: identity)
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :warn, operation: 'gaia.gut.check')
         nil
       end
 
-      def collect_violations(identity:, draft_stats:, deadline:)
+      def collect_violations(identity:, draft_stats:, deadline:, **)
         corrections = correction_traces_for(identity: identity, draft_stats: draft_stats, deadline: deadline)
         return unless corrections
 
@@ -73,64 +77,63 @@ module Legion
         violations + synapse_violations if synapse_violations
       end
 
-      def latency_budget_ms
-        settings = Legion::Gaia.settings
-        settings&.dig(:gut, :latency_budget_ms) || 50.0
-      end
-
-      def monotonic_now
+      def monotonic_now(**)
         ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
       end
 
-      def deadline_exceeded?(deadline)
+      def deadline_exceeded?(deadline:, **)
         monotonic_now >= deadline
       end
 
       # Returns the autonomy mode for the gut synapse, or :unavailable if gut should not run.
       # New partners get :observe (observe = audit only, no veto action).
-      def gut_mode_for(gut_synapse)
+      def gut_mode_for(gut_synapse:, **)
         return :observe if gut_synapse.nil?
 
-        Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(gut_synapse[:confidence].to_f)
+        Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: gut_synapse[:confidence].to_f)
       end
 
       # Compare draft_stats against high-strength correction traces for the partner.
       # Returns array of violation hashes, or nil if deadline exceeded.
-      def check_correction_traces(identity:, draft_stats:, deadline:, traces: nil)
+      def check_correction_traces(identity:, draft_stats:, deadline:, traces: nil, **)
         correction_traces = traces || correction_traces_for(identity: identity, draft_stats: draft_stats,
                                                             deadline: deadline)
         return nil unless correction_traces
 
         correction_traces.filter_map do |trace|
-          return nil if deadline_exceeded?(deadline)
+          return nil if deadline_exceeded?(deadline: deadline)
 
-          next unless trace_conflicts_with_draft?(trace, draft_stats)
+          next unless trace_conflicts_with_draft?(trace: trace, draft_stats: draft_stats)
 
           { trace_ids: [trace[:trace_id].to_s], strength: trace[:strength].to_f,
-            directive: directive_from_trace(trace) }
+            directive: directive_from_trace(trace: trace) }
         end
-      rescue StandardError => e
-        handle_exception(e, level: :debug, operation: 'gaia.gut.check_correction_traces', identity: identity)
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :warn, operation: 'gaia.gut.check_correction_traces')
         []
       end
 
-      def correction_traces_for(identity:, draft_stats:, deadline:)
-        return nil if deadline_exceeded?(deadline)
+      def correction_traces_for(identity:, draft_stats:, deadline:, **)
+        return nil if deadline_exceeded?(deadline: deadline)
 
-        traces = memory_correction_traces(identity: identity)
-        return nil if deadline_exceeded?(deadline)
+        settings = Legion::Gaia.settings[:gut]
+        limit = settings[:correction_trace_limit].to_i.clamp(0, 100)
+        traces = memory_correction_traces(identity: identity, min_strength: settings[:correction_min_strength],
+                                          limit: limit)
+        return nil if deadline_exceeded?(deadline: deadline)
 
         scoped = Legion::Gaia::PartnerModel.scoped_traces(
-          identity: identity, conversation_id: draft_stats[:conversation_id], traces: traces
+          identity: identity, conversation_id: draft_stats[:conversation_id], context_key: draft_stats[:context_key],
+          traces: traces
         )
         rejected = scoped.flat_map do |trace|
           payload = trace[:content_payload]
           payload.is_a?(Hash) ? Array(payload[:applied_trace_ids]) : []
         end.map(&:to_s)
         corrected_domains = {}
-        scoped.first(correction_trace_limit).select do |trace|
-          next false unless correction_trace?(trace)
-          next false unless trace[:strength].to_f >= correction_min_strength
+        scoped.first(limit).select do |trace|
+          next false unless correction_trace?(trace: trace)
+          next false unless trace[:strength].to_f >= settings[:correction_min_strength]
           next false if rejected.include?(trace[:trace_id].to_s)
 
           domain = corrected_domain(trace: trace)
@@ -141,56 +144,61 @@ module Legion
           end
           true
         end
-      rescue StandardError => e
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.gut.correction_traces_for')
         nil
       end
 
-      def corrected_domain(trace:)
+      def corrected_domain(trace:, **)
         payload = trace[:content_payload]
         payload[:domain].to_s if payload.is_a?(Hash) && payload[:corrected_constraint] && payload[:domain]
       end
 
-      def memory_correction_traces(identity:)
-        runner = Legion::Gaia.registry&.runner_instances_for(identity: identity)&.dig(:Memory_Traces)
-        return [] unless runner.respond_to?(:retrieve_by_domain)
+      def memory_correction_traces(identity:, min_strength:, limit:, **)
+        scope = Legion::Gaia::PhaseWiring.private_runner_scope(identity: identity)
+        return [] unless scope
 
-        result = runner.retrieve_by_domain(domain_tag: "partner:#{identity}",
-                                           min_strength: correction_min_strength, limit: correction_trace_limit)
+        runner = Legion::Gaia.registry&.runner_instances_for(identity: identity)&.dig(:Memory_Traces)
+        return [] unless Legion::Gaia::PhaseWiring.scoped_runner_api?(runner: runner, methods: [:retrieve_by_domain])
+
+        result = runner.retrieve_by_domain(domain_tag: "partner:#{identity}", identity: identity,
+                                           agent_id: scope[:agent_id], min_strength: min_strength, limit: limit)
         Array(result[:traces])
-      rescue StandardError => e
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.gut.memory_correction_traces')
         []
       end
 
       # Check transform-tier behavioral synapses for conflicts with draft stats.
       # Returns array of violation hashes, or nil if deadline exceeded.
-      def check_transform_synapses(identity:, draft_stats:, deadline:, excluded_domains: [])
-        return nil if deadline_exceeded?(deadline)
+      def check_transform_synapses(identity:, draft_stats:, deadline:, excluded_domains: [], **)
+        return nil if deadline_exceeded?(deadline: deadline)
 
         synapses = Legion::Gaia::BehavioralSynapse.all_for(identity: identity)
         transform_synapses = synapses.first(128).select do |s|
+          next false if s[:observe_only]
+
           next false unless s[:identity].to_s == identity && s[:status].to_s == 'active'
           next false if excluded_domains.include?(s[:domain].to_s)
 
-          mode = Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(s[:confidence].to_f)
+          mode = Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: s[:confidence].to_f)
           %i[transform autonomous].include?(mode)
         end
 
         transform_synapses.filter_map do |synapse|
-          return nil if deadline_exceeded?(deadline)
+          return nil if deadline_exceeded?(deadline: deadline)
 
-          next unless synapse_conflicts_with_draft?(synapse, draft_stats)
+          next unless synapse_conflicts_with_draft?(synapse: synapse, draft_stats: draft_stats)
 
           { trace_ids: Array(synapse[:evidence_trace_ids]), strength: synapse[:confidence].to_f,
             directive: synapse[:directive].is_a?(Hash) ? synapse[:directive] : {} }
         end
-      rescue StandardError => e
-        handle_exception(e, level: :debug, operation: 'gaia.gut.check_transform_synapses', identity: identity)
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :warn, operation: 'gaia.gut.check_transform_synapses')
         []
       end
 
-      def correction_trace?(trace)
+      def correction_trace?(trace:, **)
         return false unless trace.is_a?(Hash)
 
         trace[:trace_type].to_s == 'correction' ||
@@ -199,30 +207,30 @@ module Legion
 
       # Checks if a correction trace conflicts with the draft stats.
       # Conflict = the draft exhibits a pattern that the correction explicitly negated.
-      def trace_conflicts_with_draft?(trace, draft_stats)
+      def trace_conflicts_with_draft?(trace:, draft_stats:, **)
         payload = correction_payload(trace: trace)
         return false unless payload.is_a?(Hash)
 
         stats = draft_stats.is_a?(Hash) ? draft_stats : {}
-        trace_verbosity_conflict?(payload, stats) ||
-          trace_format_conflict?(payload, stats) ||
-          trace_content_flag_conflict?(payload, stats) ||
-          trace_source_conflict?(payload, stats)
+        trace_verbosity_conflict?(payload: payload, stats: stats) ||
+          trace_format_conflict?(payload: payload, stats: stats) ||
+          trace_content_flag_conflict?(payload: payload, stats: stats) ||
+          trace_source_conflict?(payload: payload, stats: stats)
       end
 
-      def trace_verbosity_conflict?(payload, stats)
+      def trace_verbosity_conflict?(payload:, stats:, **)
         budget = payload[:budget_tokens] || payload[:max_tokens]
         budget && stats[:length_tokens].to_i > budget.to_i
       end
 
-      def trace_format_conflict?(payload, stats)
+      def trace_format_conflict?(payload:, stats:, **)
         return stats[:format].to_s != payload[:format].to_s if payload[:format] && stats[:format]
         return false unless payload[:rejected_format]
 
         stats[:format].to_s == payload[:rejected_format].to_s
       end
 
-      def trace_content_flag_conflict?(payload, stats)
+      def trace_content_flag_conflict?(payload:, stats:, **)
         return false unless payload[:rejected_content_flags].is_a?(Array)
 
         draft_flags = Array(stats[:content_flags]).map(&:to_s)
@@ -230,7 +238,7 @@ module Legion
         draft_flags.intersect?(rejected)
       end
 
-      def trace_source_conflict?(payload, stats)
+      def trace_source_conflict?(payload:, stats:, **)
         return false unless payload[:correction_type].to_s == 'explicit_negative_feedback'
 
         applied_ids = Array(stats[:behavioral_synapse_ids]) + Array(stats.dig(:applied_signals,
@@ -242,15 +250,16 @@ module Legion
       end
 
       # Checks if a transform-tier synapse's directive conflicts with draft stats.
-      def synapse_conflicts_with_draft?(synapse, draft_stats)
+      def synapse_conflicts_with_draft?(synapse:, draft_stats:, **)
         directive = synapse[:directive]
         return false unless directive.is_a?(Hash)
 
         stats = draft_stats.is_a?(Hash) ? draft_stats : {}
-        synapse_budget_conflict?(directive, stats) || synapse_format_conflict?(directive, stats)
+        synapse_budget_conflict?(directive: directive, stats: stats) ||
+          synapse_format_conflict?(directive: directive, stats: stats)
       end
 
-      def synapse_budget_conflict?(directive, stats)
+      def synapse_budget_conflict?(directive:, stats:, **)
         return false unless directive[:budget_ratio]
 
         baseline  = stats[:baseline_tokens].to_i
@@ -259,34 +268,24 @@ module Legion
         allowed.positive? && draft_len > allowed
       end
 
-      def synapse_format_conflict?(directive, stats)
+      def synapse_format_conflict?(directive:, stats:, **)
         return false unless directive[:format] && stats[:format]
 
         stats[:format].to_s != directive[:format].to_s
       end
 
-      def directive_from_trace(trace)
+      def directive_from_trace(trace:, **)
         payload = correction_payload(trace: trace)
         return {} unless payload.is_a?(Hash)
 
         payload.slice(:budget_tokens, :max_tokens, :format, :rejected_format, :rejected_content_flags, :correction_type)
       end
 
-      def correction_payload(trace:)
+      def correction_payload(trace:, **)
         payload = trace[:content_payload]
         return payload unless payload.is_a?(Hash) && payload[:corrected_constraint].is_a?(Hash)
 
         payload.merge(payload[:corrected_constraint])
-      end
-
-      def correction_min_strength
-        settings = Legion::Gaia.settings
-        settings&.dig(:gut, :correction_min_strength) || 0.6
-      end
-
-      def correction_trace_limit
-        settings = Legion::Gaia.settings
-        (settings&.dig(:gut, :correction_trace_limit) || 20).to_i.clamp(0, 100)
       end
     end
   end

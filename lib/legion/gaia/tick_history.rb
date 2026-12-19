@@ -1,11 +1,12 @@
 # frozen_string_literal: true
 
 require 'time'
+require 'legion/logging/helper'
 
 module Legion
   module Gaia
     class TickHistory
-      extend Legion::Logging::Helper
+      include Legion::Logging::Helper
 
       MAX_ENTRIES = 200
 
@@ -14,7 +15,7 @@ module Legion
         @mutex = Mutex.new
       end
 
-      def record(tick_result, identity: nil, conversation_id: nil, exchange_id: nil)
+      def record(tick_result:, identity: nil, conversation_id: nil, exchange_id: nil, **)
         return unless tick_result.is_a?(Hash) && tick_result[:results].is_a?(Hash)
 
         scope = { identity: identity, conversation_id: conversation_id, exchange_id: exchange_id }
@@ -29,7 +30,7 @@ module Legion
         end
       end
 
-      def recent(limit: 50, identity: nil, conversation_id: nil)
+      def recent(limit: 50, identity: nil, conversation_id: nil, **)
         @mutex.synchronize do
           entries = @entries
           entries = entries.select { |entry| entry[:identity] == identity.to_s } unless identity.nil?
@@ -60,17 +61,18 @@ module Legion
       end
 
       def phase_event(phase:, data:, scope:)
-        data = PhaseWiring.normalize_phase_result(data)
+        data = Legion::Gaia::PhaseWiring.normalize_phase_result(value: data)
         return unless data.is_a?(Hash)
 
         scope.merge(
           phase: phase.to_s.freeze,
           duration_ms: data[:elapsed_ms] || data[:duration_ms] || 0.0,
-          status: PhaseWiring.phase_status(data),
-          meaningful: PhaseWiring.meaningful_result?(data),
+          status: Legion::Gaia::PhaseWiring.phase_status(result: data),
+          meaningful: Legion::Gaia::PhaseWiring.meaningful_result?(result: data),
           reason: data[:reason],
           handlers: Array(data[:handlers]).map do |handler|
-            { provider: handler[:provider], status: PhaseWiring.phase_status(handler),
+            { provider: handler[:provider],
+              status: Legion::Gaia::PhaseWiring.phase_status(result: handler),
               reason: handler[:reason] }.freeze
           end.freeze
         ).freeze

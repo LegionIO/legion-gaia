@@ -8,20 +8,20 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
       attr_accessor :fail_writes
       attr_reader :rows
 
-      def initialize
+      def initialize(**)
         @rows = {}
       end
 
-      def upsert(**entry)
+      def write_entry(**entry)
         return { success: false } if fail_writes
 
         @rows[entry[:tags].sort] = entry.merge(id: @rows.size + 1)
         { success: true }
       end
 
-      def query_by_tags(tags:, limit:)
+      def gaia_entries(tags:, **)
         matches = @rows.values.select { |row| (tags - row[:tags]).empty? }
-        { success: true, results: limit ? matches.first(limit) : matches }
+        { success: true, results: matches }
       end
     end.new
   end
@@ -38,7 +38,7 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     Legion::Gaia::BehavioralSynapse.reset!
   end
 
-  def propose(advisory_id: 'a1', identity: 'alice', conversation_id: 'c1', exchange_id: 'e1')
+  def propose(advisory_id: 'a1', identity: 'alice', conversation_id: 'c1', exchange_id: 'e1', **)
     described_class.register_advisory(
       advisory_id: advisory_id, identity: identity, conversation_id: conversation_id, exchange_id: exchange_id,
       selected: { behavioral_synapse_ids: ["#{identity}-brief", "#{identity}-tone"], trace_ids: ['t1'],
@@ -151,6 +151,128 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     expect(described_class.status_for(identity: 'alice')).to include(uncertain: 1, completed: 0)
   end
 
+  it 'bounds ordinary receipts per owner without losing a correction or reopening a stale claim' do
+    stub_const('Legion::Gaia::ResponseAttribution::MAX_RECENT_RECEIPTS', 2)
+    propose
+    deliver
+    feedback(corrected_constraint: 'Use plain text')
+    described_class.complete_feedback(identity: 'alice', advisory_id: 'a1', feedback_id: 'f1', store: store)
+    propose(advisory_id: 'a2', exchange_id: 'e2')
+    deliver(advisory_id: 'a2')
+    feedback(advisory_id: 'a2', feedback_id: 'f2')
+    3.upto(8) do |index|
+      propose(advisory_id: "a#{index}", exchange_id: "e#{index}")
+      deliver(advisory_id: "a#{index}")
+    end
+    propose(advisory_id: 'pending')
+    described_class.reset!
+    expect(described_class.from_apollo(store: store)).to be(true)
+    expect(described_class.status_for(identity: 'alice')).to include(pending: 2, uncertain: 1, completed: 1)
+    expect(feedback(advisory_id: 'a2', feedback_id: 'f3')).to include(reason: :uncertain)
+    expect(feedback(advisory_id: 'a4', feedback_id: 'f4')).to include(reason: :unmatched)
+    expect(feedback(advisory_id: nil, conversation_id: 'c1',
+                    feedback_id: 'f5')).to include(reason: :missing_correlation)
+    expect(deliver(advisory_id: 'pending')).to include(reason: :unknown_advisory)
+    expect(described_class.corrections_for(identity: 'alice', conversation_id: 'c1').first
+                          .dig(:content_payload, :corrected_constraint)).to eq('Use plain text')
+  end
+
+  context 'when a receipt leaves the live window' do
+    before { stub_const('Legion::Gaia::ResponseAttribution::MAX_RECENT_RECEIPTS', 1) }
+
+    def reload_receipts(**)
+      Legion::Gaia::ResponseAttribution.reset!
+      expect(Legion::Gaia::ResponseAttribution.from_apollo(store: store)).to be(true)
+    end
+
+    it 'keeps completed feedback and delivery IDs spent across eviction and restart' do
+      propose
+      deliver
+      expect(feedback(explicit_feedback: :positive)).to include(claimed: true)
+      expect(described_class.complete_feedback(identity: 'alice', advisory_id: 'a1', feedback_id: 'f1', store: store))
+        .to include(completed: true, durable: true)
+      propose(advisory_id: 'a2', exchange_id: 'e2')
+      deliver(advisory_id: 'a2')
+
+      2.times do |pass|
+        reload_receipts if pass.positive?
+        expect(described_class.status_for(identity: 'alice')).to include(pending: 1, completed: 0)
+        expect(propose).to include(registered: false, reason: :duplicate_advisory)
+        expect(deliver).to include(recorded: false, reason: :duplicate_receipt)
+        expect(feedback(feedback_id: 'other')).to include(claimed: false, reason: :completed)
+        expect(feedback(advisory_id: 'a2')).to include(claimed: false, reason: :duplicate_feedback)
+      end
+
+      expect(feedback(advisory_id: 'a2', feedback_id: 'f2')).to include(claimed: true)
+      expect(propose(identity: 'bob')).to include(registered: true)
+      expect(deliver(identity: 'bob')).to include(recorded: true)
+      expect(feedback(identity: 'bob')).to include(claimed: true)
+    end
+
+    it 'refuses to transfer an ambiguous delayed reply or artifact vote to a newer delivery' do
+      propose
+      deliver(response_id: 'reply')
+      selected = { adjustment_ids: ['applied'], adjustments: [
+        { adjustment_id: 'applied', kind: 'artifact', goal_id: 'g1', scope: 'global' }
+      ] }
+      described_class.register_advisory(advisory_id: 'a2', identity: 'alice', conversation_id: 'c1',
+                                        exchange_id: 'e1', selected: selected)
+      expect(deliver(advisory_id: 'a2', response_id: 'reply', behavioral_synapse_ids: [], adjustment_ids: ['applied']))
+        .to include(recorded: true, durable: true)
+
+      2.times do |pass|
+        reload_receipts if pass.positive?
+        expect(feedback(advisory_id: nil, in_reply_to: 'reply', conversation_id: 'c1'))
+          .to include(claimed: false, reason: :ambiguous)
+        expect(feedback(advisory_id: nil, exchange_id: 'e1')).to include(claimed: false, reason: :ambiguous)
+        expect(described_class.delivered_goals(identity: 'alice', conversation_id: 'c1',
+                                               context_key: 'global', response_id: 'reply')).to be_empty
+      end
+
+      expect(feedback(advisory_id: 'a2', in_reply_to: 'reply')).to include(claimed: true)
+    end
+
+    it 'uses all supplied correlation fields when checking retired rows' do
+      propose
+      deliver(response_id: 'shared')
+      propose(advisory_id: 'a2', exchange_id: 'e2', conversation_id: 'c2')
+      deliver(advisory_id: 'a2', response_id: 'shared')
+      reload_receipts
+      expect(feedback(advisory_id: nil, in_reply_to: 'shared', conversation_id: 'c2'))
+        .to include(claimed: true, receipt: hash_including(advisory_id: 'a2'))
+    end
+
+    it 'retains only fingerprints of retired identifiers and removes them during owner erasure' do
+      propose(advisory_id: 'private-advisory', conversation_id: 'private-thread', exchange_id: 'private-exchange')
+      deliver(advisory_id: 'private-advisory', response_id: 'private-response')
+      feedback(advisory_id: 'private-advisory', feedback_id: 'private-feedback')
+      described_class.complete_feedback(identity: 'alice', advisory_id: 'private-advisory',
+                                        feedback_id: 'private-feedback', store: store)
+      propose
+      deliver
+      payload = store.rows.values.first.fetch(:content)
+      expect(payload).not_to include('private-')
+      markers = Legion::JSON.load(payload).fetch(:tombstones)
+      expect(markers.size).to eq(1)
+      expect(markers.first.values).to all(match(/\A[0-9a-f]{64}\z/))
+      expect(described_class.erase_partner!(identity: 'alice', store: store)).to include(erased: true, durable: true)
+      expect(Legion::JSON.load(store.rows.values.first.fetch(:content))[:tombstones]).to be_empty
+      reload_receipts
+      expect(propose).to include(registered: false, reason: :identity_erased)
+    end
+
+    it 'rejects damaged replay history during hydration' do
+      propose
+      deliver
+      row = store.rows.values.first
+      snapshot = Legion::JSON.load(row[:content])
+      row[:content] = Legion::JSON.dump(snapshot.merge(tombstones: [{ advisory_id: 'bad' }]))
+      described_class.reset!
+      expect(described_class.from_apollo(store: store)).to be(false)
+      expect(feedback).to include(claimed: false, reason: :hydration_failed)
+    end
+  end
+
   it 'does not authorize learning before a failed claim write is acknowledged' do
     propose
     deliver
@@ -249,8 +371,24 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     expect(described_class.corrections_for(identity: 'alice', conversation_id: 'c1')).to eq([])
   end
 
+  it 'treats missing storage as a failed hydration and refuses subsequent claims' do
+    expect(described_class.from_apollo(store: nil)).to be false
+    expect(propose).to include(registered: false, reason: :hydration_failed)
+    expect(feedback).to include(claimed: false, reason: :hydration_failed)
+  end
+
+  it 'preserves the hydration barrier while propagating programming errors' do
+    allow(store).to receive(:gaia_entries).and_raise(FrozenError, 'immutable configuration')
+    expect { described_class.from_apollo(store: store) }.to raise_error(FrozenError, 'immutable configuration')
+    expect(propose).to include(registered: false, reason: :hydration_failed)
+    expect { described_class.to_apollo_entries }.to raise_error(IOError, 'attribution hydration unavailable')
+    allow(store).to receive(:gaia_entries).and_call_original
+    expect(described_class.from_apollo(store: store)).to be true
+    expect(propose).to include(registered: true)
+  end
+
   it 'refuses new attribution after failed hydration instead of overwriting unknown tombstones' do
-    allow(store).to receive(:query_by_tags).and_return(success: false, results: [])
+    allow(store).to receive(:gaia_entries).and_return(success: false, results: [])
     expect(described_class.from_apollo(store: store)).to be false
     expect(propose).to include(registered: false, reason: :hydration_failed)
     expect { described_class.to_apollo_entries }.to raise_error(IOError, 'attribution hydration unavailable')

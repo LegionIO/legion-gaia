@@ -4,6 +4,7 @@ require 'spec_helper'
 
 RSpec.describe Legion::Gaia::BehavioralSynapse do
   before do
+    allow(Legion::Gaia).to receive(:agent_id).and_return('agent-one')
     described_class.reset!
     Legion::Gaia::BondRegistry.reset!
   end
@@ -34,7 +35,7 @@ RSpec.describe Legion::Gaia::BehavioralSynapse do
     3.times { described_class.record_outcome(id: entry[:id], identity: 'alice', outcome: :failure) }
     result = described_class.for(identity: 'alice', domain: 'tone')
     expect(result).to include(status: 'dampened', confidence: 0.29, consecutive_successes: 0)
-    expect(described_class::Math.autonomy_mode(result[:confidence])).to eq(:observe)
+    expect(Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: result[:confidence])).to eq(:observe)
   end
 
   it 'does not allow snapshot consumers to rewrite live behavior' do
@@ -53,6 +54,40 @@ RSpec.describe Legion::Gaia::BehavioralSynapse do
     expect(second).to include(id: first[:id], directive: 'warm')
   end
 
+  it 'requires independent evidence before a proposed habit is eligible for selection' do
+    first = described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'warm',
+                                        evidence_trace_ids: ['choice-1'])
+    same = described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'warm',
+                                       evidence_trace_ids: ['choice-1'])
+    expect(same).to include(observe_only: true, id: first[:id], evidence_trace_ids: ['choice-1'])
+    expect(described_class.record_outcome(id: first[:id], identity: 'alice', outcome: :success)).to eq(found: false)
+
+    confirmed = described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'warm',
+                                            evidence_trace_ids: ['choice-2'])
+    expect(confirmed).to include(observe_only: false, id: first[:id], confidence: 0.3, consecutive_successes: 0)
+    expect(confirmed[:evidence_trace_ids]).to eq(%w[choice-1 choice-2])
+  end
+
+  it 'matches the task router at each autonomy boundary' do
+    modes = [0.299, 0.3, 0.6, 0.8].map do |score|
+      Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: score)
+    end
+    expect(modes).to eq(%i[observe filter transform autonomous])
+    adjusted = Legion::Gaia::BehavioralSynapse::Math.adjust(confidence: 0.7, event: :failure, consecutive_successes: 80)
+    expect(adjusted).to be_within(0.001).of(0.65)
+  end
+
+  it 'replaces explicit instructions without grading the replacement with delayed feedback for its predecessor' do
+    first = described_class.crystallize(identity: 'alice', domain: 'tone', origin: 'explicit', directive: 'warm')
+    current = described_class.crystallize(identity: 'alice', domain: 'tone', origin: 'explicit', directive: 'formal')
+    expect(current[:id]).not_to eq(first[:id])
+    expect(described_class.record_outcome(id: first[:id], identity: 'alice', outcome: :failure)).to eq(found: false)
+    repeated = described_class.crystallize(identity: 'alice', domain: 'tone', origin: 'explicit', directive: 'formal')
+    expect(repeated[:id]).to eq(current[:id])
+    inferred = described_class.crystallize(identity: 'alice', domain: 'tone', origin: 'emergent', directive: 'friendly')
+    expect(inferred[:directive]).to eq('formal')
+  end
+
   it 'decays confidence by elapsed time without confusing feedback counts' do
     past = Time.utc(2026, 1, 1)
     allow(Time).to receive(:now).and_return(past)
@@ -61,12 +96,24 @@ RSpec.describe Legion::Gaia::BehavioralSynapse do
     result = described_class.for(identity: 'alice', domain: 'tone')
     expect(result[:confidence]).to be < 0.7
     expect(result[:consecutive_successes]).to eq(0)
-    expect(result[:last_reinforced_at]).to eq(past + 86_400)
+    expect(result[:last_reinforced_at]).to eq(past)
+    expect(result[:last_decay_at]).to eq(past + 86_400)
+  end
+
+  it 'decays working memory once for each elapsed hour even when lex-synapse has no emotional weight' do
+    past = Time.utc(2026, 1, 1)
+    allow(Time).to receive(:now).and_return(past)
+    described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'warm', origin: 'explicit')
+    allow(Time).to receive(:now).and_return(past + 5400)
+    expect(described_class.all_for(identity: 'alice').first[:confidence]).to be_within(0.0001).of(0.7 * 0.998)
+    expect(described_class.for(identity: 'alice', domain: 'tone')[:confidence]).to be_within(0.0001).of(0.7 * 0.998)
+    allow(Time).to receive(:now).and_return(past + 7200)
+    expect(described_class.all_for(identity: 'alice').first[:confidence]).to be_within(0.0001).of(0.7 * (0.998**2))
   end
 
   it 'blocks reads and writes after consent revocation' do
     entry = described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'warm')
-    Legion::Gaia::BondRegistry.set_bond_state('alice', :revoked)
+    Legion::Gaia::BondRegistry.record_bond_state!(identity: 'alice', state: :revoked)
     expect(described_class.for(identity: 'alice', domain: 'tone')).to be_nil
     expect(described_class.all_for(identity: 'alice')).to be_empty
     expect(described_class.crystallize(identity: 'alice', domain: 'other', directive: 'new')).to be_nil
@@ -86,7 +133,16 @@ RSpec.describe Legion::Gaia::BehavioralSynapse do
       { id: 4, content: Legion::JSON.dump(base.merge(confidence: 'invalid')), updated_at: '2026-10-03' },
       { id: 5, content: Legion::JSON.dump(base.merge(identity_key: 'another-owner')), updated_at: '2026-10-04' }
     ]
-    store = double('local store', query_by_tags: { success: true, results: rows })
+    agent = Legion::Gaia::TrackerPersistence.agent_tag
+    domain = Legion::Gaia::TrackerPersistence.domain_tag(domain: 'tone')
+    rows.each do |row|
+      data = Legion::JSON.load(row[:content])
+      key = Legion::Gaia::TrackerPersistence.identity_tag(identity: data[:identity])
+      row[:tags] = Legion::Gaia::BehavioralSynapse::TO_APOLLO_TAGS + [key, agent, domain]
+      row[:content] = Legion::JSON.dump({ identity_key: key, agent_tag: agent }.merge(data))
+      row.merge!(source_channel: 'gaia', access_scope: 'private')
+    end
+    store = double('local store', gaia_entries: { success: true, results: rows })
     expect(described_class.from_apollo(store: store)).to be true
     expect(described_class.for(identity: 'alice', domain: 'tone')).to include(directive: 'current', confidence: 0.7)
     expect(described_class.for(identity: 'bob', domain: 'tone')[:directive]).to eq('other')

@@ -63,7 +63,7 @@ module Legion
         rescue GuardRejected, CheckpointBlocked, UnknownState, InvalidTransition => e
           raise if strict && (e.is_a?(UnknownState) || e.is_a?(InvalidTransition))
 
-          handle_exception(e, level: :debug, operation: 'gaia.workflow.instance.transition',
+          handle_exception(e, level: :warn, operation: 'gaia.workflow.instance.transition',
                               workflow: definition.name, to_state: to_state)
           false
         end

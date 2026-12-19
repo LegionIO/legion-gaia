@@ -1,0 +1,177 @@
+# frozen_string_literal: true
+
+require 'legion/extensions/agentic/defense/epistemic_vigilance'
+require 'legion/extensions/agentic/integration/answer_context'
+require 'legion/extensions/mesh/helpers/preference_profile'
+require 'legion/gaia/settings'
+require 'legion/logging/helper'
+
+module Legion
+  module Gaia
+    class Mind
+      # Fixed directions and untrusted contextual data travel separately.
+      # Only a scoped turn can supply answers, work or human preferences.
+      module Guidance
+        include Legion::Logging::Helper
+
+        PREFERENCE_TYPES = {
+          'verbosity' => :verbosity_adjustment, 'technical_depth' => :verbosity_adjustment,
+          'format' => :format_adjustment, 'tone' => :tone_adjustment
+        }.freeze
+
+        def guidance(identity:, conversation_id:, exchange_id:, **)
+          projection(identity: identity, conversation_id: conversation_id, exchange_id: exchange_id)[:directives]
+        end
+
+        def projection(identity:, conversation_id:, exchange_id:, **)
+          state = @store.read(identity: identity, empty: true)
+          return { preferences: [], directives: [] } unless state
+
+          turn = @turns[turn_key(identity, conversation_id, exchange_id)]
+          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state,
+                                                       key: turn&.dig(:key) || Legion::Gaia::Mind::Experience::GLOBAL)
+          seeds = mesh_preferences(identity)
+          partner = profile.partnership
+          evidence = partner.recalled(turn: turn, conversation: turn&.dig(:conversation))
+          resolved = profile.resolve_preferences(turn: turn, seeds: seeds, recall: evidence[:recall])
+          preferences = resolved[:preferences]
+          items = answer_context(turn, resolved[:recall], evidence[:artifacts])
+          items = [] if turn&.dig(:withdrawal)
+          prompt = optional_question(partner, turn) if items.empty?
+          items << prompt if prompt
+          directions = preferences.filter_map do |domain, preference|
+            preference_direction(domain, preference)
+          end
+          if turn
+            decision = profile.decide(task: turn[:domain], turn: turn)
+            directions.unshift(priority_direction(profile, decision)) if decision[:focus]
+          end
+          { scope: profile.context[:key], preferences: as_slots(preferences, identity), items: items,
+            directives: directions.compact.first(7).map { |direction| direction.merge(scope: profile.context[:key]) } }
+        end
+
+        def preferences(identity:, **)
+          state = @store.read(identity: identity, empty: true)
+          return [] unless state
+
+          as_slots(experience(state, nil).preferences(seeds: mesh_preferences(identity)), identity)
+        end
+
+        # Match the *applied* adjustment in the durable proposal. A correction
+        # or thank-you about one method provides no proof that a check passed.
+        def grade(identity:, receipt:, reaction:, **)
+          return unless reaction && %w[accepted rejected].include?(reaction[:kind])
+
+          applied_ids = Array(receipt[:adjustment_ids])
+          references = Array(receipt.dig(:selected, :adjustments)).select do |source|
+            source[:field].to_s == 'partner_priority' && applied_ids.include?(source[:adjustment_id])
+          end
+          return unless references.one?
+
+          source = references.first
+          return if source[:temporary] || reaction[:temporary]
+          return unless reaction[:focus] == source[:focus] && reaction[:domain] == source[:task]
+
+          event = ['feedback', receipt.fetch(:advisory_id)]
+          @store.update(identity: identity, event: event) do |state, token|
+            apply_reaction(state, source, reaction[:kind], token)
+          end
+        end
+
+        private
+
+        def optional_question(partner, turn)
+          return unless turn
+          if turn[:withdrawal]
+            return { kind: 'withdrawal',
+                     text: 'Paused. Confirm deletion in owner controls. A chat reply cannot erase this record.' }
+          end
+
+          partner.clarification(turn: turn, conversation: turn[:conversation],
+                                enabled: Legion::Gaia.settings[:learning][:ask_for_confirmation])
+        end
+
+        def answer_context(turn, recall, artifacts)
+          return [] unless turn && recall.any?
+
+          result = Legion::Extensions::Agentic::Integration.answer_context(
+            turn: turn, recall: recall, artifacts: artifacts
+          )
+          result[:items].select do |item|
+            Legion::Extensions::Agentic::Defense::EpistemicVigilance.eligible_result?(text: item[:text])
+          end
+        end
+
+        def mesh_preferences(identity)
+          runner = @registry&.runner_instances_for(identity: identity)&.dig(:Memory_Traces)
+          return [] unless runner
+
+          Legion::Extensions::Mesh::Helpers::PreferenceProfile.effective_preferences(
+            owner_id: identity, agent_id: @agent_id, runner: runner
+          )
+        end
+
+        def as_slots(preferences, identity)
+          preferences.values.map do |item|
+            { domain: item[:domain], id: item[:id], identity: identity, content: item[:value],
+              source: item.fetch(:source, 'explicit') }
+          end
+        end
+
+        def apply_reaction(state, source, kind, token)
+          context = state[:contexts].find { |item| item[:key] == source[:scope] }
+          return { recorded: false, reason: :missing_context } unless context
+
+          agenda = Legion::Gaia::Mind::Agenda.new(agent_id: @agent_id, state: state, context: context)
+          current = agenda.review(task: source[:task])[:selected]
+          unless current && current[:id] == source[:goal_id] && current[:revision] == source[:revision]
+            return { recorded: false, reason: :superseded }
+          end
+
+          return { recorded: false, reason: :explicit_priority } if current[:explicit]
+
+          signal = { source: 'human', kind: kind, domain: source[:task], focus: source[:focus],
+                     id: token, at: Time.now.to_f }
+          signal[:goal_id] = current[:id] if kind == 'rejected' && current[:kind] == 'preparation'
+          result = agenda.observe(signal: signal)
+          { recorded: true, changed: result[:changed], outcome: kind }
+        end
+
+        def preference_direction(domain, preference)
+          normalized = Legion::Extensions::Mesh::Helpers::PreferenceProfile.normalize_preference(
+            domain: domain, value: preference[:value]
+          )
+          return unless normalized
+
+          text = Legion::Extensions::Mesh::Helpers::PreferenceProfile::INSTRUCTION_MAP.dig(
+            normalized[:domain].to_sym, normalized[:value].to_sym
+          )
+          return unless text
+
+          preference.slice(:fact_id, :evidence_ids).merge(
+            field: 'working_preference', domain: domain, text: text, advisory_type: PREFERENCE_TYPES.fetch(domain)
+          )
+        end
+
+        def priority_direction(profile, decision)
+          focus = decision[:focus]
+          label = Legion::Extensions::Agentic::Language::PartnerSignals::FOCI[focus]
+          return unless label
+
+          goal = decision[:goal]
+          method = Legion::Gaia::Mind::Preparation::METHODS[decision[:method]]
+          prepared = Legion::Gaia::Mind::Preparation.verified_item(context: profile.context, decision: decision)
+          pieces = ["Prioritize #{label} for this task."]
+          pieces << prepared[:question] if prepared
+          pieces << (prepared ? prepared[:first_check] : Legion::Gaia::Mind::Preparation::STEPS.fetch(focus))
+          pieces << "When appropriate, #{method}." if method
+          pieces << 'Distinguish suggested checks from verified findings.'
+          { field: 'partner_priority', task: decision[:task], focus: focus, text: pieces.join(' '),
+            scope: profile.context[:key], advisory_type: :partner_hint,
+            goal_id: goal&.dig(:id), revision: goal&.dig(:revision),
+            temporary: decision[:reason] == :current_request }.compact
+        end
+      end
+    end
+  end
+end

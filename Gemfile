@@ -4,7 +4,23 @@ source 'https://rubygems.org'
 
 gemspec
 
-gem 'legion-apollo', path: '../legion-apollo' if File.directory?(File.expand_path('../legion-apollo', __dir__))
+# CI checks out pinned companion revisions. A local bundle can use sibling repositories.
+companions = File.expand_path('.ci-dependencies', __dir__)
+{
+  '..' => %w[legion-apollo legion-data legion-llm],
+  '../extensions-ai' => %w[lex-llm],
+  '../extensions' => %w[lex-mesh lex-apollo lex-privatecore lex-knowledge],
+  '../extensions-agentic' => %w[lex-agentic-affect lex-agentic-attention lex-agentic-defense lex-agentic-executive
+                                lex-agentic-homeostasis lex-agentic-inference lex-agentic-integration
+                                lex-agentic-language lex-agentic-learning lex-agentic-memory lex-agentic-self
+                                lex-agentic-social lex-coldstart lex-extinction lex-mind-growth lex-synapse lex-tick]
+}.each do |directory, names|
+  root = File.directory?(companions) ? companions : File.expand_path(directory, __dir__)
+  names.each do |name|
+    path = File.join(root, name)
+    gem name, path: path, require: false if File.directory?(path) && File.file?(File.join(path, "#{name}.gemspec"))
+  end
+end
 
 gem 'rake'
 gem 'rspec'
@@ -12,5 +28,7 @@ gem 'rubocop'
 gem 'rubocop-legion'
 
 group :test do
+  gem 'legionio', '>= 1.9.52', require: false
   gem 'simplecov'
+  gem 'sqlite3', '>= 2.0'
 end

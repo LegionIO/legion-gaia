@@ -5,6 +5,7 @@ require 'sequel'
 require 'sequel/extensions/migration'
 require 'legion/apollo/local'
 require 'legion/gaia/bond_tracker'
+require 'legion/extensions/agentic/inference/prediction'
 
 RSpec.describe Legion::Gaia::DeathProtocol do
   let(:db) { Sequel.sqlite }
@@ -16,23 +17,25 @@ RSpec.describe Legion::Gaia::DeathProtocol do
   before do
     local_db = db
     stub_const('Legion::Data::Local', Module.new do
-      define_singleton_method(:connected?) { true }
-      define_singleton_method(:connection) { local_db }
-      define_singleton_method(:register_migrations) { |**_| nil }
+      define_singleton_method(:connected?) { |**| true }
+      define_singleton_method(:connection) { |**| local_db }
+      define_singleton_method(:register_migrations) do |name:, path:, **|
+        Sequel::TimestampMigrator.new(local_db, path, table: :"schema_migrations_#{name}").run
+      end
     end)
-    Sequel::Migrator.run(db, store::MIGRATION_PATH)
+    trace_root = Gem.loaded_specs.fetch('lex-agentic-memory').gem_dir
+    Legion::Data::Local.register_migrations(
+      name: :memory, path: File.join(trace_root, 'lib/legion/extensions/agentic/memory/trace/local_migrations')
+    )
     store.start
     bonds.reset!
     behavior.reset!
     persistence.reset!
     allow(Legion::Gaia).to receive(:apollo_local_store).and_return(store)
-    Legion::Gaia.boot
-    if defined?(Legion::Extensions::Mesh::Helpers::PreferenceProfile)
-      hide_const('Legion::Extensions::Mesh::Helpers::PreferenceProfile')
-    end
+    Legion::Gaia.boot(agent_id: 'agent-one')
     Legion::Gaia::AuditObserver.instance.reset!
     %w[a a:b].each do |identity|
-      bonds.register(identity, bond: :partner, strength: 0.8)
+      bonds.register(identity: identity, bond: :partner, strength: 0.8)
       behavior.crystallize(identity: identity, domain: 'tone', directive: "private #{identity}", origin: 'explicit')
     end
     persistence.flush_all(store: store)
@@ -48,35 +51,80 @@ RSpec.describe Legion::Gaia::DeathProtocol do
   end
 
   it 'requires explicit confirmation before changing a relationship' do
+    expect { described_class.terminate_bond!(identity: 'a', confirm: false, store: store) }
+      .to raise_error(ArgumentError)
+    expect(bonds.partner?(identity: 'a')).to be true
+  end
+
+  it 'preserves the original public operation and its explicit confirmation gate' do
+    expect(described_class.method(:terminate_bond)).to eq(described_class.method(:terminate_bond!))
     expect { described_class.terminate_bond(identity: 'a', confirm: false, store: store) }.to raise_error(ArgumentError)
-    expect(bonds.partner?('a')).to be true
+    expect(bonds.partner?(identity: 'a')).to be true
   end
 
   it 'does not erase anything when the privacy barrier write fails' do
-    allow(store).to receive(:upsert).and_return(success: false)
-    result = described_class.terminate_bond(identity: 'a', confirm: true, store: store)
+    allow(store).to receive(:write_entry).and_return(success: false)
+    result = described_class.terminate_bond!(identity: 'a', confirm: true, store: store)
     expect(result).to include(terminated: false, durable: false, reason: :barrier_not_persisted)
-    expect(bonds.terminating?('a')).to be true
+    expect(bonds.terminating?(identity: 'a')).to be true
     expect(bonds.entry(identity: 'a')).not_to be_nil
-    expect(persistence.entries_for(store: store, tags: behavior::TO_APOLLO_TAGS).map do |row|
+    expect(persistence.entries_for(store: store, tags: Legion::Gaia::BehavioralSynapse::TO_APOLLO_TAGS).map do |row|
       Legion::JSON.load(row[:content])[:identity]
     end)
       .to contain_exactly('a', 'a:b')
   end
 
   it 'physically erases the exact identity while preserving another identity and its state after restart' do
-    result = described_class.terminate_bond(identity: 'a', confirm: true, store: store)
+    result = described_class.terminate_bond!(identity: 'a', confirm: true, store: store)
     expect(result).to include(terminated: true, durable: true)
     expect(result[:receipt][:local_snapshots]).to include(erased: true, durable: true)
+    expect(result[:receipt][:preferences]).to include(erased: true)
+    expect(db[:local_knowledge].where(expires_at: '9999-12-31T23:59:59.999Z').count).to eq(1)
     bonds.reset!
     behavior.reset!
     expect(persistence.hydrate_all(store: store)).to be true
-    expect(bonds.terminated?('a')).to be true
+    expect(bonds.terminated?(identity: 'a')).to be true
     expect(bonds.entry(identity: 'a')).to be_nil
     expect(behavior.all_for(identity: 'a')).to be_empty
-    expect(bonds.partner?('a:b')).to be true
+    expect(bonds.partner?(identity: 'a:b')).to be true
     expect(behavior.for(identity: 'a:b', domain: 'tone')[:directive]).to eq('private a:b')
-    expect(bonds.register('a', bond: :partner, strength: 1.0)).to be_nil
+    expect(bonds.register(identity: 'a', bond: :partner, strength: 1.0)).to be_nil
+  end
+
+  it 'erases the scoped preference history and preserves the other partner through a full restart' do
+    %w[a a:b].each do |identity|
+      written = Legion::Extensions::Mesh::Helpers::PreferenceProfile.store_preference(
+        owner_id: identity, agent_id: 'agent-one', domain: 'tone', value: 'casual'
+      )
+      expect(written).to include(stored: true)
+    end
+
+    result = described_class.terminate_bond!(identity: 'a', confirm: true)
+    expect(result).to include(terminated: true, durable: true)
+    expect(result.dig(:receipt, :preferences)).to include(erased: true, traces_deleted: 1)
+    Legion::Gaia.shutdown
+    Legion::Gaia.boot(agent_id: 'agent-one')
+
+    expect(bonds.terminated?(identity: 'a')).to be true
+    survivor = Legion::Extensions::Mesh::Helpers::PreferenceProfile.effective_preferences(
+      owner_id: 'a:b', agent_id: 'agent-one'
+    )
+    expect(survivor).to contain_exactly(hash_including(domain: 'tone', value: 'casual'))
+  end
+
+  it 'clears pending predictions only for the terminated agent and partner' do
+    runner = Legion::Gaia.registry.runner_instances_for(identity: 'a').fetch(:Prediction_Prediction)
+    runner.predict(identity: 'a', agent_id: 'agent-one', mode: :functional_mapping)
+    runner.predict(identity: 'a', agent_id: 'agent-two', mode: :functional_mapping)
+    runner.predict(identity: 'a:b', agent_id: 'agent-one', mode: :functional_mapping)
+
+    result = described_class.terminate_bond!(identity: 'a', confirm: true, store: store)
+
+    expect(result).to include(terminated: true)
+    expect(result.dig(:receipt, :Prediction_Prediction)).to include(erased: true, predictions_erased: 1)
+    expect(runner.pending_predictions(identity: 'a', agent_id: 'agent-one')[:count]).to eq(0)
+    expect(runner.pending_predictions(identity: 'a', agent_id: 'agent-two')[:count]).to eq(1)
+    expect(runner.pending_predictions(identity: 'a:b', agent_id: 'agent-one')[:count]).to eq(1)
   end
 
   it 'retains a durable barrier across process loss between journal commit and erasure' do
@@ -84,12 +132,12 @@ RSpec.describe Legion::Gaia::DeathProtocol do
     bonds.reset!
     behavior.reset!
     expect(persistence.hydrate_all(store: store)).to be true
-    expect(bonds.terminating?('a')).to be true
+    expect(bonds.terminating?(identity: 'a')).to be true
     expect(bonds.entry(identity: 'a')).to be_nil
     expect(behavior.all_for(identity: 'a')).to be_empty
     result = described_class.resume_pending(store: store)
     expect(result['a']).to include(terminated: true, durable: true)
-    expect(persistence.entries_for(store: store, tags: behavior::TO_APOLLO_TAGS).map do |row|
+    expect(persistence.entries_for(store: store, tags: Legion::Gaia::BehavioralSynapse::TO_APOLLO_TAGS).map do |row|
       Legion::JSON.load(row[:content])[:identity]
     end)
       .to eq(['a:b'])
@@ -97,13 +145,13 @@ RSpec.describe Legion::Gaia::DeathProtocol do
 
   it 'reports partial erasure honestly and completes it on retry' do
     allow(Legion::Gaia).to receive(:erase_attribution!).and_return(erased: false, durable: false)
-    result = described_class.terminate_bond(identity: 'a', confirm: true, store: store)
+    result = described_class.terminate_bond!(identity: 'a', confirm: true, store: store)
     expect(result).to include(terminated: false, durable: false)
-    expect(bonds.terminating?('a')).to be true
+    expect(bonds.terminating?(identity: 'a')).to be true
     bonds.reset!
     behavior.reset!
     persistence.hydrate_all(store: store)
-    expect(bonds.terminating?('a')).to be true
+    expect(bonds.terminating?(identity: 'a')).to be true
     allow(Legion::Gaia).to receive(:erase_attribution!).and_call_original
     expect(described_class.resume_pending(store: store)['a'][:terminated]).to be true
   end
@@ -115,7 +163,7 @@ RSpec.describe Legion::Gaia::DeathProtocol do
     behavior.reset!
     expect(persistence.hydrate_all(store: store)).to be true
     expect(bonds.blocked?(identity: 'a')).to be true
-    expect(bonds.bond_state('a')).to eq(:revoked)
+    expect(bonds.bond_state(identity: 'a')).to eq(:revoked)
     expect(behavior.all_for(identity: 'a')).to be_empty
     expect(bonds.entry(identity: 'a:b')).not_to be_nil
   end

@@ -1,114 +1,159 @@
 # frozen_string_literal: true
 
-require 'time'
-require 'legion/logging/helper'
+require 'legion/gaia/input_frame'
+require 'legion/gaia/output_frame'
+require 'legion/gaia/router/bridge'
 
 module Legion
   module Gaia
     module Router
-      class AgentBridge
+      class AgentBridge < Legion::Gaia::Router::Bridge
         include Legion::Logging::Helper
 
-        attr_reader :worker_id, :started
+        attr_reader :worker_id
 
-        def initialize(worker_id:)
-          @worker_id = worker_id
-          @started = false
-        end
-
-        def start
-          @started = true
-          subscribe_inbound if transport_available?
-          log.info("AgentBridge started worker_id=#{@worker_id}")
-        end
-
-        def stop
-          @consumer&.cancel if @consumer.respond_to?(:cancel)
-          @started = false
-          log.info("AgentBridge stopped worker_id=#{@worker_id}")
-        end
-
-        def started?
-          @started == true
-        end
-
-        def publish_output(output_frame)
-          return { published: false, reason: :not_started } unless started?
-
-          if transport_available?
-            Transport::Messages::OutputFrameMessage.new(frame: output_frame).publish
-            log.info("AgentBridge published output frame_id=#{output_frame.id} worker_id=#{@worker_id}")
-            { published: true, frame_id: output_frame.id }
-          else
-            log.error(
-              'AgentBridge publish failed ' \
-              "frame_id=#{output_frame.id} worker_id=#{@worker_id} error=no_transport"
-            )
-            { published: false, reason: :no_transport, frame_id: output_frame.id }
+        def initialize(worker_id:, managed: false, **)
+          super(managed: managed)
+          unless Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_worker_id?(worker_id: worker_id)
+            raise ArgumentError, 'invalid GAIA worker ID'
           end
+
+          @worker_id = worker_id.dup.freeze
         end
 
-        def ingest_from_payload(payload)
-          frame = reconstruct_input_frame(payload)
-          return { ingested: false, reason: :invalid_frame } unless frame
+        def publish_output(output_frame:, **)
+          reservation = Object.new
+          session, route = Legion::Gaia::TrackerPersistence.write_lock.synchronize do
+            return unpublished(:not_started) unless current_session?(session: @session)
+            return unpublished(:invalid_frame) unless output_frame.is_a?(Legion::Gaia::OutputFrame)
 
-          if Legion::Gaia.respond_to?(:ingest) && Legion::Gaia.started?
-            log.debug("AgentBridge ingesting frame_id=#{frame.id} worker_id=#{@worker_id}")
-            Legion::Gaia.ingest(frame)
-          else
-            log.error("AgentBridge ingest failed frame_id=#{frame.id} worker_id=#{@worker_id} error=gaia_not_started")
-            { ingested: false, reason: :gaia_not_started }
+            route = @pending[output_frame.in_reply_to]
+            return unpublished(:unmatched_reply) unless route.is_a?(Hash) && matches?(output_frame, route)
+            return unpublished(:identity_blocked) if Legion::Gaia::BondRegistry.blocked?(identity: route[:identity])
+
+            @pending[output_frame.in_reply_to] = reservation
+            [@session, route]
           end
+
+          publish_reply(session, route, reservation, output_frame)
+        end
+
+        def ingest_from_payload(payload:, session: nil, **)
+          return rejected(:gaia_not_started) unless Legion::Gaia.started?
+          return rejected(:stale_session) unless current_session?(session: session)
+          return rejected(:invalid_frame) unless valid_payload?(role: :agent, payload: payload)
+          return rejected(:worker_mismatch) unless payload[:worker_id] == @worker_id
+
+          routed_at = frame_time(payload[:routed_at])
+          return rejected(:stale_session) unless routed_at&.between?(@started_at, Time.now.utc)
+
+          frame = input_frame(payload)
+          return rejected(:invalid_frame) unless frame
+
+          identity = authorized_identity(frame: frame)
+          return rejected(:unauthorized_identity) unless identity
+
+          stage_input(frame, session, identity, payload[:route_token])
+        end
+
+        # Only the exact frame admitted by this attachment may commit. These
+        # checks run inside the same write lock as GAIA's input route and signal.
+        def staged_input?(input_frame:, session:, **)
+          return false unless current_session?(session: session)
+
+          route = @pending[input_frame.id]
+          route.is_a?(Hash) && route[:input].equal?(input_frame)
+        end
+
+        def commit_reply!(input_frame:, session:, accepted:, **)
+          return :not_committed unless accepted == true && Legion::Gaia::TrackerPersistence.write_lock.mon_owned?
+          return :stale_session unless staged_input?(input_frame: input_frame, session: session)
+
+          @pending[input_frame.id] = @pending.fetch(input_frame.id).except(:input)
+          :committed
         end
 
         private
 
-        def subscribe_inbound
-          queue = Transport::Queues::Inbound.new(worker_id: @worker_id)
-          @consumer = queue.subscribe(manual_ack: true, block: false) do |delivery_info, _metadata, payload|
-            message = decode_payload(payload)
-            ingest_from_payload(message) if message
-            queue.acknowledge(delivery_info.delivery_tag)
-          rescue StandardError => e
-            handle_exception(e, level: :error, operation: 'gaia.router.agent_bridge.subscribe_inbound',
-                                worker_id: @worker_id)
-            queue.reject(delivery_info.delivery_tag)
+        def stage_input(frame, session, identity, token)
+          staged = { input: frame, identity: identity, token: token.dup.freeze, channel_id: frame.channel_id,
+                     session_id: frame.session_continuity_id&.dup&.freeze }
+          lock = Legion::Gaia::TrackerPersistence.write_lock
+          lock.synchronize do
+            return rejected(:stale_session) unless current_session?(session: session)
+            return rejected(:duplicate) if @pending.key?(frame.id)
+
+            remember(key: frame.id, route: staged)
+          end
+
+          # Interpretation may use a provider. Leave the lock before entering
+          # GAIA and clean up only this reservation if the input never committed.
+          result = Legion::Gaia.ingest(input_frame: frame, mesh_session: session)
+          result.merge(success: result[:ingested] == true)
+        ensure
+          lock.synchronize { @pending.delete(frame.id) if @pending[frame.id].equal?(staged) }
+        end
+
+        def publish_reply(session, route, reservation, frame)
+          payload = frame.to_h.merge(
+            worker_id: @worker_id, route_token: route[:token], created_at: frame.created_at.iso8601(9),
+            session_continuity_id: route[:session_id], metadata: { identity: route[:identity] }
+          )
+          result = session.publish_output(frame: payload)
+          return unpublished(result[:reason]) unless result[:success] == true
+
+          { success: true, published: true, frame_id: frame.id }
+        ensure
+          # A failed attempt may restore only its own outstanding route. On
+          # success retain the bounded ID history without its private token.
+          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
+            if @session.equal?(session) && @pending[frame.in_reply_to].equal?(reservation)
+              @pending[frame.in_reply_to] = result && result[:success] == true ? nil : route
+            end
           end
         end
 
-        def reconstruct_input_frame(payload)
+        def attach
+          Legion::Extensions::Mesh::Helpers::GaiaRouter.attach(role: :agent, receiver: self, worker_id: @worker_id)
+        end
+
+        def input_frame(payload)
+          return unless payload.values_at(:device_context, :auth_context).compact.all?(Hash)
+
+          capabilities = payload.fetch(:channel_capabilities, [])
+          return unless capabilities.is_a?(Array) && capabilities.all? { |label| label?(label) }
+
+          received_at = frame_time(payload[:received_at])
+          return unless received_at
+
           metadata = (payload[:metadata] || {}).dup
+          return if metadata[:source_type] && !label?(metadata[:source_type])
+
           metadata[:source_type] = metadata[:source_type].to_sym if metadata[:source_type]
-          InputFrame.new(
-            id: payload[:id],
-            content: payload[:content],
-            content_type: payload[:content_type]&.to_sym || :text,
-            channel_id: payload[:channel_id]&.to_sym,
-            channel_capabilities: (payload[:channel_capabilities] || []).map(&:to_sym),
-            device_context: payload[:device_context] || {},
-            session_continuity_id: payload[:session_continuity_id],
-            auth_context: payload[:auth_context] || {},
-            metadata: metadata,
-            received_at: payload[:received_at] ? Time.parse(payload[:received_at].to_s) : Time.now.utc,
+          Legion::Gaia::InputFrame.new(
+            id: payload[:id], content: payload[:content], content_type: payload[:content_type]&.to_sym || :text,
+            channel_id: payload[:channel_id].to_sym, channel_capabilities: capabilities.map(&:to_sym),
+            device_context: payload[:device_context] || {}, session_continuity_id: payload[:session_continuity_id],
+            auth_context: payload[:auth_context] || {}, metadata: metadata, received_at: received_at,
             principal_id: payload[:principal_id]
           )
-        rescue StandardError => e
-          handle_exception(e, level: :warn, operation: 'gaia.router.agent_bridge.reconstruct_input_frame',
-                              worker_id: @worker_id)
-          nil
         end
 
-        def decode_payload(raw)
-          parsed = Legion::JSON.load(raw)
-          parsed.is_a?(Hash) ? parsed : nil
-        rescue StandardError => e
-          handle_exception(e, level: :warn, operation: 'gaia.router.agent_bridge.decode_payload',
-                              worker_id: @worker_id)
-          nil
+        def matches?(frame, route)
+          return false if route.key?(:input)
+          return false unless route[:channel_id] == frame.channel_id && frame.metadata.is_a?(Hash)
+          return false unless frame.metadata[:identity] == route[:identity]
+          return false if frame.metadata[:proactive] || frame.metadata[:target_user]
+
+          frame.session_continuity_id.nil? || frame.session_continuity_id == route[:session_id]
         end
 
-        def transport_available?
-          defined?(Legion::Transport::Connection) && Legion::Transport::Connection.respond_to?(:session)
+        def rejected(reason)
+          { success: false, ingested: false, reason: reason }
+        end
+
+        def unpublished(reason)
+          { success: false, published: false, reason: reason }
         end
       end
     end

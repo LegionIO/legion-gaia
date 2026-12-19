@@ -25,6 +25,28 @@ RSpec.describe Legion::Gaia::Proactive do
       expect(result[:error]).to include('no adapter')
     end
 
+    it 'reports the transport exception while keeping the delivery result minimal' do
+      allow(channel_registry).to receive(:adapter_for).with(:cli).and_return(cli_adapter)
+      allow(channel_registry).to receive(:deliver).and_raise(IOError, 'private payload')
+      expect(described_class).to receive(:handle_exception) do |error, level:, operation:, **context|
+        expect(error).to be_a(IOError)
+        expect(error.cause).to be_nil
+        expect(error.message).to eq('private payload')
+        expect(context).to be_empty
+        expect(level).to eq(:error)
+        expect(operation).to eq('gaia.proactive.send_message')
+      end
+      result = described_class.send_message(channel_id: :cli, content: 'private payload', user_id: 'owner')
+      expect(result).to eq(error: :delivery_failed)
+    end
+
+    it 'propagates programming errors raised during delivery' do
+      allow(channel_registry).to receive(:adapter_for).with(:cli).and_return(cli_adapter)
+      allow(channel_registry).to receive(:deliver).and_raise(FrozenError, 'immutable queue')
+      expect { described_class.send_message(channel_id: :cli, content: 'hello') }
+        .to raise_error(FrozenError, 'immutable queue')
+    end
+
     it 'delivers message through registry' do
       allow(channel_registry).to receive(:adapter_for).with(:cli).and_return(cli_adapter)
       allow(channel_registry).to receive(:deliver).and_return({ delivered: true, channel_id: :cli })
@@ -182,8 +204,8 @@ RSpec.describe Legion::Gaia::Proactive do
       allow(channel_registry).to receive(:adapter_for).with(:cli).and_return(cli_adapter)
 
       captured_frame = nil
-      allow(output_router).to receive(:route) { |f|
-        captured_frame = f
+      allow(output_router).to receive(:route) { |output_frame:, **|
+        captured_frame = output_frame
         { delivered: true }
       }
 

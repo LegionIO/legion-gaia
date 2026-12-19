@@ -1,17 +1,4 @@
 # frozen_string_literal: true
 
-module Legion
-  module Gaia
-    module Router
-      module Transport
-        module Queues
-          class Outbound < Legion::Transport::Queue
-            def queue_name
-              'gaia.outbound'
-            end
-          end
-        end
-      end
-    end
-  end
-end
+# Legacy require path. Mesh owns the frame transport and activation.
+require 'legion/extensions/mesh/transport/queues/gaia_outbound'

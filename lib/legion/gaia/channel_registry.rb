@@ -1,18 +1,20 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   module Gaia
     class ChannelRegistry
+      include Legion::Logging::Helper
+
       def initialize
         @adapters = {}
-        @deliver_signature_cache = {}
         @mutex = Mutex.new
       end
 
-      def register(adapter)
+      def register(adapter:, **)
         @mutex.synchronize do
           @adapters[adapter.channel_id] = adapter
-          @deliver_signature_cache.delete(adapter.class)
         end
       end
 
@@ -40,20 +42,22 @@ module Legion
         @mutex.synchronize { @adapters.size }
       end
 
-      def deliver(output_frame)
+      def deliver(output_frame:, **)
         adapter = adapter_for(output_frame.channel_id)
         return { delivered: false, reason: :no_adapter, channel_id: output_frame.channel_id } unless adapter
         unless adapter.started?
           return { delivered: false, reason: :adapter_stopped, channel_id: output_frame.channel_id }
         end
 
+        # Proactive direct messages are an optional channel plugin capability.
         if output_frame.metadata[:proactive] && adapter.respond_to?(:deliver_proactive)
-          return normalize_delivery_result(adapter.deliver_proactive(output_frame), channel_id: output_frame.channel_id)
+          result = adapter.deliver_proactive(output_frame: output_frame)
+          return normalize_delivery_result(result: result, channel_id: output_frame.channel_id)
         end
 
-        rendered = adapter.translate_outbound(output_frame)
-        normalize_delivery_result(deliver_to_adapter(adapter, rendered, output_frame),
-                                  channel_id: output_frame.channel_id)
+        rendered = adapter.translate_outbound(output_frame: output_frame)
+        result = deliver_to_adapter(adapter, rendered, output_frame)
+        normalize_delivery_result(result: result, channel_id: output_frame.channel_id)
       end
 
       def start_all
@@ -73,44 +77,44 @@ module Legion
           return { error: :no_target_conversation } if conversation_id.to_s.empty?
           return { error: :no_target_tenant } if tenant_id.to_s.empty?
 
-          return adapter.deliver(rendered, conversation_id: conversation_id, tenant_id: tenant_id)
+          return adapter.deliver(rendered_content: rendered, conversation_id: conversation_id, tenant_id: tenant_id)
         end
 
-        if conversation_id && deliver_accepts_conversation_id?(adapter)
-          adapter.deliver(rendered, conversation_id: conversation_id)
-        else
-          adapter.deliver(rendered)
-        end
+        return adapter.deliver(rendered_content: rendered, conversation_id: conversation_id) if conversation_id
+
+        adapter.deliver(rendered_content: rendered)
       end
 
-      def deliver_accepts_conversation_id?(adapter)
-        adapter_class = adapter.class
-        @mutex.synchronize do
-          return @deliver_signature_cache[adapter_class] if @deliver_signature_cache.key?(adapter_class)
+      # A router may consume its single-use reply only after the adapter
+      # confirms delivery. The CLI acknowledges by returning the buffered text.
+      def normalize_delivery_result(result:, channel_id:)
+        if result == true || (channel_id.to_s == 'cli' && result.is_a?(String))
+          return { delivered: true, channel_id: channel_id }
         end
 
-        accepts_conversation_id = deliver_parameters(adapter).any? do |type, name|
-          %i[key keyreq].include?(type) && name == :conversation_id
+        unless result.is_a?(Hash)
+          reason = result == false ? :adapter_returned_false : :unconfirmed_delivery
+          return { delivered: false, reason: reason, channel_id: channel_id }
         end
-        @mutex.synchronize { @deliver_signature_cache[adapter_class] = accepts_conversation_id }
-        accepts_conversation_id
-      end
 
-      def deliver_parameters(adapter)
-        adapter.class.instance_method(:deliver).parameters
-      rescue StandardError
-        adapter.method(:deliver).parameters
-      end
-
-      def normalize_delivery_result(result, channel_id:)
-        return { delivered: false, reason: :adapter_returned_false, channel_id: channel_id } if result == false
-        return { delivered: true, channel_id: channel_id } unless result.is_a?(Hash)
-
-        normalized = result.dup
+        normalized = result.except(:result, :body, :message)
         normalized[:channel_id] ||= channel_id
-        normalized[:delivered] = false if normalized[:error] && !normalized.key?(:delivered)
-        normalized[:delivered] = true unless normalized.key?(:delivered)
+        normalized[:delivered] = delivery_confirmed?(result: result)
+        unless normalized[:delivered]
+          normalized[:success] = false if normalized.key?(:success)
+          normalized[:reason] ||= :unconfirmed_delivery unless normalized[:error]
+        end
         normalized
+      end
+
+      def delivery_confirmed?(result:)
+        return false if result[:error]
+
+        flags = result.slice(:delivered, :success, :ok, :sent)
+        return false unless flags.values.all?(true)
+        return /\A2\d{2}\z/.match?(result[:status].to_s) if result.key?(:status)
+
+        !flags.empty?
       end
     end
   end

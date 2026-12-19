@@ -1,37 +1,38 @@
 # frozen_string_literal: true
 
+require 'socket'
+require 'timeout'
 require 'legion/logging/helper'
-require_relative 'proactive_delivery'
+require 'legion/gaia/proactive_delivery'
 
 module Legion
   module Gaia
     module Proactive
-      extend Legion::Logging::Helper
-
       class << self
-        include ProactiveDelivery
+        include Legion::Logging::Helper
+        include Legion::Gaia::ProactiveDelivery
 
-        def send_message(channel_id:, content:, user_id: nil, content_type: :text)
+        def send_message(channel_id:, content:, user_id: nil, content_type: :text, **)
           registry = Legion::Gaia.channel_registry
           unless registry
-            log.error("Proactive.send_message failed channel=#{channel_id} error=channel_registry_not_available")
+            log.error('Proactive.send_message failed error=channel_registry_not_available')
             return { error: 'channel registry not available' }
           end
 
           adapter = registry.adapter_for(channel_id)
           unless adapter
-            log.error("Proactive.send_message failed channel=#{channel_id} error=no_adapter")
+            log.error('Proactive.send_message failed error=no_adapter')
             return { error: "no adapter for channel: #{channel_id}" }
           end
 
-          output = OutputFrame.new(
+          output = Legion::Gaia::OutputFrame.new(
             content: content,
             content_type: content_type,
             channel_id: channel_id,
             metadata: { proactive: true, target_user: user_id }
           )
 
-          result = registry.deliver(output)
+          result = registry.deliver(output_frame: output)
           outcome = normalize_delivery_outcome(
             result,
             status_key: :sent,
@@ -40,22 +41,21 @@ module Legion
             user_id: user_id
           )
           unless delivery_success?(outcome)
-            log.error("Proactive.send_message failed channel=#{channel_id} error=#{delivery_failure_label(outcome)}")
+            log.error("Proactive.send_message failed error=#{delivery_failure_label(outcome)}")
             return outcome
           end
 
-          log.info("Proactive.send_message sent frame_id=#{output.id} channel=#{channel_id} user_id=#{user_id}")
+          log.info('Proactive.send_message sent')
           outcome
-        rescue StandardError => e
-          handle_exception(e, level: :error, operation: 'gaia.proactive.send_message',
-                              channel_id: channel_id, user_id: user_id)
-          { error: e.message }
+        rescue IOError, SystemCallError, SocketError, Timeout::Error => e
+          handle_exception(e, level: :error, operation: 'gaia.proactive.send_message')
+          { error: :delivery_failed }
         end
 
-        def send_to_user(user_id:, content:, channel_id: nil, content_type: :text)
+        def send_to_user(user_id:, content:, channel_id: nil, content_type: :text, **)
           registry = Legion::Gaia.channel_registry
           unless registry
-            log.error("Proactive.send_to_user failed user_id=#{user_id} error=channel_registry_not_available")
+            log.error('Proactive.send_to_user failed error=channel_registry_not_available')
             return { error: 'channel registry not available' }
           end
 
@@ -76,21 +76,17 @@ module Legion
                      )
                    end
           if delivery_success?(result)
-            log.info("Proactive.send_to_user completed user_id=#{user_id} channel_id=#{channel_id || 'all'}")
+            log.info('Proactive.send_to_user completed')
           else
-            log.error(
-              'Proactive.send_to_user failed ' \
-              "user_id=#{user_id} channel_id=#{channel_id || 'all'} error=#{delivery_failure_label(result)}"
-            )
+            log.error("Proactive.send_to_user failed error=#{delivery_failure_label(result)}")
           end
           result
-        rescue StandardError => e
-          handle_exception(e, level: :error, operation: 'gaia.proactive.send_to_user',
-                              user_id: user_id, channel_id: channel_id)
-          { error: e.message }
+        rescue IOError, SystemCallError, SocketError, Timeout::Error => e
+          handle_exception(e, level: :error, operation: 'gaia.proactive.send_to_user')
+          { error: :delivery_failed }
         end
 
-        def send_notification(content:, priority: :normal, channel_id: nil, user_id: nil)
+        def send_notification(content:, priority: :normal, channel_id: nil, user_id: nil, **)
           registry = Legion::Gaia.channel_registry
           unless registry
             log.error('Proactive.send_notification failed error=channel_registry_not_available')
@@ -113,51 +109,45 @@ module Legion
               next
             end
 
-            frame = OutputFrame.new(
+            frame = Legion::Gaia::OutputFrame.new(
               content: content,
               channel_id: ch,
               metadata: { proactive: true, priority: priority, target_user: user_id }
             )
-            results[ch] = output_router.route(frame)
+            results[ch] = output_router.route(output_frame: frame)
           end
 
-          log.info(
-            'Proactive.send_notification routed ' \
-            "channels=#{channels.size} priority=#{priority} user_id=#{user_id}"
-          )
+          log.info("Proactive.send_notification routed channels=#{channels.size}")
           results
-        rescue StandardError => e
-          handle_exception(e, level: :error, operation: 'gaia.proactive.send_notification',
-                              priority: priority, channel_id: channel_id, user_id: user_id)
-          { error: e.message }
+        rescue IOError, SystemCallError, SocketError, Timeout::Error => e
+          handle_exception(e, level: :error, operation: 'gaia.proactive.send_notification')
+          { error: :delivery_failed }
         end
 
-        def start_conversation(channel_id:, user_id:, content:)
+        def start_conversation(channel_id:, user_id:, content:, **)
           registry = Legion::Gaia.channel_registry
           unless registry
-            log.error(
-              'Proactive.start_conversation failed ' \
-              "channel=#{channel_id} user_id=#{user_id} error=channel_registry_not_available"
-            )
+            log.error('Proactive.start_conversation failed error=channel_registry_not_available')
             return { error: 'channel registry not available' }
           end
 
           adapter = registry.adapter_for(channel_id)
           unless adapter
-            log.error("Proactive.start_conversation failed channel=#{channel_id} user_id=#{user_id} error=no_adapter")
+            log.error('Proactive.start_conversation failed error=no_adapter')
             return { error: "no adapter for channel: #{channel_id}" }
           end
 
-          frame = OutputFrame.new(
+          frame = Legion::Gaia::OutputFrame.new(
             content: content,
             channel_id: channel_id,
             metadata: { proactive: true, target_user: user_id, start_conversation: true }
           )
 
+          # Direct messages are an optional capability of channel plugins.
           result = if adapter.respond_to?(:deliver_proactive)
-                     adapter.deliver_proactive(frame)
+                     adapter.deliver_proactive(output_frame: frame)
                    else
-                     registry.deliver(frame)
+                     registry.deliver(output_frame: frame)
                    end
           outcome = normalize_delivery_outcome(
             result,
@@ -167,18 +157,14 @@ module Legion
             user_id: user_id
           )
           unless delivery_success?(outcome)
-            log.error(
-              'Proactive.start_conversation failed ' \
-              "channel=#{channel_id} user_id=#{user_id} error=#{delivery_failure_label(outcome)}"
-            )
+            log.error("Proactive.start_conversation failed error=#{delivery_failure_label(outcome)}")
             return outcome
           end
-          log.info("Proactive.start_conversation started channel=#{channel_id} user_id=#{user_id} frame_id=#{frame.id}")
+          log.info('Proactive.start_conversation started')
           outcome
-        rescue StandardError => e
-          handle_exception(e, level: :error, operation: 'gaia.proactive.start_conversation',
-                              channel_id: channel_id, user_id: user_id)
-          { error: e.message }
+        rescue IOError, SystemCallError, SocketError, Timeout::Error => e
+          handle_exception(e, level: :error, operation: 'gaia.proactive.start_conversation')
+          { error: :delivery_failed }
         end
 
         def broadcast(content:, channels: nil)

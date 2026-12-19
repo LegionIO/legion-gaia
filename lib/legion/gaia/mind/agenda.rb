@@ -1,0 +1,196 @@
+# frozen_string_literal: true
+
+require 'legion/extensions/agentic/executive/goal_management'
+require 'legion/extensions/agentic/learning/preference_learning'
+require 'legion/extensions/agentic/language/partner_signals'
+require 'legion/extensions/agentic/self/session'
+require 'legion/extensions/mind_growth/runners/analyzer'
+require 'legion/gaia/mind/reasons'
+require 'legion/logging/helper'
+
+module Legion
+  module Gaia
+    class Mind
+      # A view over one stored context. Executive owns goal transitions; it
+      # never sees a prompt, a task dispatcher or the person's real identifier.
+      class Agenda
+        include Legion::Logging::Helper
+
+        OPEN = %w[active proposed blocked].freeze
+        LIMIT = 128
+
+        def initialize(agent_id:, state:, context:, **)
+          @agent = agent_id
+          @state = state
+          @context = context
+        end
+
+        def review(signals: [], task: nil, **selection)
+          result = deliberate(signals: signals, task: task, **selection.slice(:preferred_focus))
+          if result[:changed]
+            @context[:agenda] = result[:snapshot]
+            invalidate_preparations(result[:goals])
+          end
+          result
+        end
+
+        def observe(signal:, **)
+          if signal[:veto]
+            forget_choices(signal)
+            return review(signals: [signal])
+          end
+          if %w[accepted rejected].include?(signal[:kind])
+            remember_choice(signal)
+            ranked = Legion::Extensions::Agentic::Learning::PreferenceLearning.choose_strategy(
+              task: signal[:domain], options: Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.keys,
+              evidence: @context[:choices]
+            )
+            return review(signals: [signal], preferred_focus: ranked[:choice])
+          end
+          forget_choices(signal) if %w[revoked preference].include?(signal[:kind])
+          review(signals: [signal])
+        end
+
+        def conclude(goal_id:, kind:, token:, **)
+          goal = review[:goals].find { |g| g[:id] == goal_id && OPEN.include?(g[:status]) }
+          return { recorded: false, reason: :unknown_goal } unless goal
+
+          closing = { kind: kind, goal_id: goal_id, id: token, source: 'human', at: Time.now.to_f }
+          result = review(signals: [closing])
+          closed = result[:goals].find { |g| g[:id] == goal_id && g[:closed_by] == token }
+          return { recorded: false, reason: :unchanged } unless result[:changed] && closed
+
+          forget_choices(goal) if goal[:kind] == 'preparation'
+          { recorded: true, goal: closed }
+        end
+
+        def record_outcome(event:, **)
+          outcomes = @context[:outcomes]
+          outcomes << event
+          outcomes.shift(outcomes.size - LIMIT) if outcomes.size > LIMIT
+          candidate = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_practice(
+            task: event[:task], outcomes: outcomes, now: Time.now.to_f, consumed_ids: @context[:consumed]
+          )[:candidate]
+
+          signals = practice_signals(candidate)
+          if event[:success]
+            signals << event.slice(:id, :focus, :method, :at).merge(
+              kind: 'success', domain: event[:task], source: 'verified'
+            )
+          end
+
+          result = review(signals: signals, task: event[:task])
+          @context[:prepared].reject! do |item|
+            item[:task] == event[:task] && item[:focus] == event[:focus]
+          end
+          @context[:pending] = true if result.dig(:selected, :focus) == event[:focus]
+          { recorded: true, selected_goal: result[:selected], practice: candidate }
+        end
+
+        def decide(task:, options: nil, methods: nil, immediate: nil, **)
+          available = Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.keys
+          choices = options ? options.map(&:to_s) & available : available
+          agenda = review(task: task)
+          choices -= agenda[:vetoes].filter_map { |veto| veto[:focus] if veto[:domain] == task }
+          goal = agenda[:selected]
+          learned = Legion::Extensions::Agentic::Learning::PreferenceLearning.choose_strategy(
+            task: task, options: choices, evidence: @context[:choices]
+          )
+          focus, reason, ids = priority(immediate, goal, learned, choices)
+          method, scores, evidence_ids = method_choice(task, focus, methods)
+          decision = {
+            task: task, focus: focus, method: method, reason: reason, evidence_ids: ids,
+            method_evidence_ids: evidence_ids, status: focus ? :chosen : :abstained, scores: scores,
+            choice: learned.slice(:reason, :confidence), goal: goal && goal[:focus] == focus ? goal : nil
+          }.compact
+          decision.merge(reasons: Legion::Gaia::Mind::Reasons.explain(decision: decision))
+        end
+
+        def capabilities(**)
+          @context[:outcomes].group_by { |event| event[:task] }.transform_values do |events|
+            Legion::Extensions::Agentic::Self.method_competence(outcomes: events)
+          end
+        end
+
+        private
+
+        def deliberate(signals:, task:, **selection)
+          Legion::Extensions::Agentic::Executive::GoalManagement.deliberate(
+            agent_id: @agent, identity: @state.fetch(:owner), domain: task, signals: signals,
+            generation: "#{@state.fetch(:generation)}:#{@context.fetch(:key)}", snapshot: @context[:agenda], **selection
+          )
+        rescue Legion::Extensions::Agentic::Executive::GoalManagement::InvalidSnapshot
+          raise Legion::Gaia::Mind::Store::InvalidSnapshot, 'invalid goal state', cause: nil
+        end
+
+        def practice_signals(candidate)
+          return [] unless candidate
+
+          ids = candidate[:evidence_ids]
+          @context[:consumed] = (@context[:consumed] + ids).uniq.last(LIMIT)
+          ids.map do |id|
+            { id: id, kind: 'skill_gap', domain: candidate[:task], focus: candidate[:focus],
+              method: candidate[:target], source: 'verified', at: candidate[:latest_at] }
+          end
+        end
+
+        def priority(immediate, goal, learned, choices)
+          return [immediate, :current_request, []] if immediate && choices.include?(immediate)
+
+          if goal && choices.include?(goal[:focus])
+            return [goal[:focus], :explicit_priority, goal[:evidence_ids]] if goal[:explicit]
+            return [goal[:focus], goal[:kind].to_sym, goal[:evidence_ids]] if goal[:kind] != 'preparation'
+          end
+          if learned[:choice] && goal && goal[:focus] == learned[:choice]
+            return [learned[:choice], :observed_choices, learned[:evidence_ids]]
+          end
+
+          [nil, :insufficient_evidence, []]
+        end
+
+        def method_choice(task, focus, methods)
+          return [nil, {}, []] unless focus
+
+          events = @context[:outcomes].select do |row|
+            row[:task] == task && row[:focus] == focus && (!methods || methods.include?(row[:method]))
+          end
+          scores = Legion::Extensions::Agentic::Self.method_competence(outcomes: events)
+          candidates = scores.select { |_, score| score[:attempts] >= 2 && score[:competence] > 0.5 }
+          best = candidates.values.map { |score| score[:competence] }.max
+          leaders = candidates.select { |_, score| score[:competence] == best }
+          [leaders.one? ? leaders.keys.first : nil, scores, events.map { |event| event[:id] }]
+        end
+
+        def remember_choice(signal)
+          row = { id: signal[:id], task: signal[:domain], source: 'human' }
+          if signal[:alternative] && signal[:kind] == 'accepted'
+            row.merge!(winner: signal[:focus], loser: signal[:alternative])
+          else
+            row.merge!(action: signal[:focus], outcome: signal[:kind])
+          end
+          choices = @context[:choices]
+          choices << row
+          choices.shift(choices.size - LIMIT) if choices.size > LIMIT
+        end
+
+        def forget_choices(signal)
+          @context[:choices].reject! do |row|
+            next false unless row[:task] == signal[:domain]
+
+            !signal[:focus] || row.values_at(:action, :winner).include?(signal[:focus])
+          end
+        end
+
+        def invalidate_preparations(goals)
+          active = goals.select { |goal| goal[:status] == 'active' }
+          @context[:prepared].select! do |item|
+            active.any? { |goal| goal[:id] == item[:goal_id] && goal[:revision] == item[:revision] }
+          end
+          @context[:pending] = active.any? do |goal|
+            @context[:prepared].none? { |item| item[:goal_id] == goal[:id] }
+          end
+        end
+      end
+    end
+  end
+end

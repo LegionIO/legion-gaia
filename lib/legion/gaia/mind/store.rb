@@ -1,0 +1,342 @@
+# frozen_string_literal: true
+
+require 'digest/sha2'
+require 'securerandom'
+require 'sequel'
+require 'legion/json'
+require 'legion/data/local'
+require 'legion/logging/helper'
+require 'legion/extensions/agentic/language/partner_signals'
+require 'legion/extensions/agentic/memory/work_repository'
+require 'legion/gaia/mind/preparation'
+require 'legion/gaia/mind/partnership'
+
+module Legion
+  module Gaia
+    class Mind
+      # Validate the private envelope before yielding it to a consumer. The Self
+      # and Executive providers validate their own versioned payloads on restore.
+      module StoredState
+        include Legion::Logging::Helper
+
+        DIGEST = /\A[0-9a-f]{64}\z/
+        CHOICE_ID = /\A[0-9a-f]{64}(?:\.\d+)?\z/
+        FLAGS = [true, false].freeze
+        MAX_PROJECTS = 32
+        MAX_RECORDS = 128
+
+        private
+
+        def valid_state?(state, key)
+          return false unless state.is_a?(Hash) && state[:schema].eql?(Legion::Gaia::Mind::Store::SCHEMA)
+          return false unless digest_key?(key) && state[:owner] == key && state[:generation] == generation(key)
+          return false unless count?(state[:observations]) && count?(state[:created_at])
+          return false if state.key?(:self) && !state[:self].is_a?(Hash)
+          return false if state.key?(:history_epoch) && !digest_key?(state[:history_epoch])
+
+          valid_contexts?(state[:contexts]) && state[:contexts].all? do |context|
+            Legion::Gaia::Mind::Partnership.new(store: self, state: state, context: context).valid?
+          end
+        end
+
+        def valid_contexts?(contexts)
+          return false unless contexts.is_a?(Array) && contexts.size <= MAX_PROJECTS + 1
+          return false unless contexts.all? { |context| valid_context?(context) }
+
+          keys = contexts.map { |ctx| ctx[:key] }
+          keys.uniq == keys && keys.count { |item| item != 'global' } <= MAX_PROJECTS
+        end
+
+        def valid_context?(context)
+          return false unless context.is_a?(Hash) && FLAGS.include?(context[:pending])
+          return false unless context[:key] == 'global' || digest_key?(context[:key])
+          return false if context.key?(:work_due) && !count?(context[:work_due])
+          return false if context.key?(:agenda) && !context[:agenda].is_a?(Hash)
+          return false unless follow_up_data?(context)
+
+          records?(context[:preferences]) { |entry| valid_preference?(entry) } &&
+            records?(context[:choices]) { |entry| valid_choice?(entry) } &&
+            records?(context[:outcomes]) { |entry| valid_outcome?(entry) } &&
+            records?(context[:consumed]) { |id| digest_key?(id) } &&
+            records?(context[:prepared]) { |entry| valid_preparation?(entry) }
+        end
+
+        def follow_up_data?(context)
+          threads = context.fetch(:threads, [])
+          episodes = context.fetch(:episodes, [])
+          return false unless records?(threads) { |row| valid_topic?(row) && count?(row[:at]) && valid_forecast?(row) }
+
+          records?(episodes) do |row|
+            valid_topic?(row) && row[:source] == 'human' && digest_key?(row[:id]) && valid_focus?(row[:follow_up]) &&
+              valid_forecast?(row)
+          end
+        end
+
+        def valid_forecast?(row)
+          return true unless row.key?(:forecast_id)
+          return false unless digest_key?(row[:forecast_id]) && count?(row[:at])
+          return false unless row.values_at(:baseline, :candidate).all? { |focus| focus.nil? || valid_focus?(focus) }
+          return false unless records?(row[:evidence_ids]) { |id| digest_key?(id) } && row[:evidence_ids].size <= 4
+          return true unless row[:follow_up]
+
+          count?(row[:observed_at]) && (row[:observed_at] - row[:at]).between?(0, 3600)
+        end
+
+        def valid_topic?(row)
+          row.is_a?(Hash) && valid_domain?(row[:task]) && digest_key?(row[:conversation]) &&
+            (row[:predicted].nil? || valid_focus?(row[:predicted]))
+        end
+
+        def valid_domain?(domain)
+          Legion::Extensions::Agentic::Language::PartnerSignals::DOMAINS.include?(domain)
+        end
+
+        def valid_focus?(focus)
+          Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.key?(focus)
+        end
+
+        def records?(entries, &)
+          entries.is_a?(Array) && entries.size <= MAX_RECORDS && entries.all?(&)
+        end
+
+        def count?(value)
+          value.is_a?(Integer) && value.between?(0, (2**63) - 1)
+        end
+
+        def digest_key?(value)
+          value.is_a?(String) && value.ascii_only? && DIGEST.match?(value)
+        end
+
+        def valid_preference?(item)
+          return false unless item.is_a?(Hash) && digest_key?(item[:id])
+
+          values = Legion::Extensions::Agentic::Language::PartnerSignals::STYLE[item[:domain]]
+          return false unless values
+          return false unless %w[standing project].include?(item[:scope])
+          return false if item[:task] && !valid_domain?(item[:task])
+          return item[:value].nil? if item[:operation] == 'revoke'
+
+          item[:operation] == 'set' && values.key?(item[:value])
+        end
+
+        def valid_choice?(item)
+          return false unless item.is_a?(Hash) && item[:source] == 'human' && valid_domain?(item[:task])
+          return false unless item[:id].is_a?(String) && item[:id].ascii_only? && CHOICE_ID.match?(item[:id])
+          return valid_focus?(item[:action]) && %w[accepted rejected].include?(item[:outcome]) if item.key?(:action)
+
+          valid_focus?(item[:winner]) && valid_focus?(item[:loser]) && item[:winner] != item[:loser]
+        end
+
+        def valid_outcome?(item)
+          return false unless item.is_a?(Hash) && item[:source] == 'verified' && digest_key?(item[:id])
+
+          time = item[:at]
+          time.is_a?(Numeric) && time.finite? && time >= 0 && FLAGS.include?(item[:success]) &&
+            valid_domain?(item[:task]) && valid_focus?(item[:focus]) &&
+            Legion::Gaia::Mind::Preparation::METHODS.key?(item[:method])
+        end
+
+        def valid_preparation?(item)
+          return false unless item.is_a?(Hash) && item[:status] == 'prepared' && digest_key?(item[:goal_id])
+          return false unless valid_domain?(item[:task]) && valid_focus?(item[:focus])
+          return false if item[:method] && !Legion::Gaia::Mind::Preparation::METHODS.key?(item[:method])
+          return false if item[:method_evidence] && !digest_key?(item[:method_evidence])
+          return false unless item.values_at(:question, :first_check).all?(String)
+
+          counts = item.values_at(:revision, :evidence_count, :attempts, :successes)
+          counts.all? { |count| count?(count) } && item[:successes] <= item[:attempts]
+        end
+      end
+
+      # The transaction owns both the deduplication marker and the state change.
+      # A process dying during either leaves no accepted-but-unlearned turn.
+      class Store
+        include Legion::Logging::Helper
+        include Legion::Gaia::Mind::StoredState
+        include Legion::Extensions::Agentic::Memory::WorkRepository
+
+        class InvalidSnapshot < Legion::Extensions::Agentic::Memory::WorkRepository::InvalidSnapshot; end
+        class InvalidUpdate < IOError; end
+
+        SCHEMA = 1
+
+        class << self
+          include Legion::Logging::Helper
+
+          def migrations_path(**)
+            File.expand_path('local_migrations', __dir__)
+          end
+
+          def open(agent_id: nil, **)
+            return unless Legion::Data::Local.connected?
+
+            Legion::Data::Local.register_migrations(name: :gaia_mind, path: migrations_path)
+            database = Legion::Data::Local.connection
+            return unless database && %i[gaia_minds gaia_observations gaia_installation].all? do |name|
+              database.table_exists?(name)
+            end
+
+            new(database: database, agent_id: agent_id)
+          end
+
+          def valid_id?(value:, **)
+            value.is_a?(String) && value.bytesize.between?(1, 512) && value.valid_encoding? &&
+              (value.encoding == Encoding::UTF_8 || value.ascii_only?) &&
+              !value.strip.empty? && !%w[default anonymous unknown].include?(value.downcase.strip)
+          end
+        end
+
+        def initialize(database:, agent_id: nil, **)
+          raise ArgumentError, 'invalid agent identity' unless agent_id.nil? || self.class.valid_id?(value: agent_id)
+
+          @db = database
+          @installation = installation_id
+          @agent_id = (agent_id || @installation).dup.freeze
+          @agent_key = digest(parts: ['agent', @agent_id])
+        end
+
+        def agent_id(**)
+          @agent_id
+        end
+
+        def work_due?(prepare_only:, now: Time.now.to_i, **)
+          !work_rows.where(pending: true).empty? || (!prepare_only && !work_rows.where(Sequel[:work_due] <= now).empty?)
+        end
+
+        def owner_key(identity:, **)
+          raise ArgumentError, 'invalid partner identity' unless self.class.valid_id?(value: identity)
+
+          digest(parts: ['person', @agent_key, identity]).freeze
+        end
+
+        def digest(parts:, **)
+          Digest::SHA256.hexdigest(Legion::JSON.dump(parts))
+        end
+
+        def read(identity:, empty: false, **)
+          key = owner_key(identity: identity)
+          row = rows(key).first
+          return initial_state(key) if !row && empty == true
+          return unless row && !row[:blocked]
+
+          decode_snapshot(row: row)
+        end
+
+        # Stable even when the adapter asks before the first turn. A fresh
+        # installation or an explicit new relationship gets a different key.
+        def partner_scope(identity:, **)
+          read(identity: identity, empty: true)&.fetch(:generation)
+        end
+
+        def dialogue_scope(identity:, **)
+          state = read(identity: identity, empty: true)
+          state && (state[:history_epoch] || state[:generation])
+        end
+
+        # Avoid even asking a provider about retried input. update performs
+        # the definitive replay check again in its commit transaction.
+        def observed?(identity:, event:, replay_key: nil, **)
+          keys = [digest(parts: event), replay_key && digest(parts: ['replay', replay_key])].compact
+          marks(owner_key(identity: identity)).where(event_key: keys).any?
+        end
+
+        def update(identity:, event: nil, replay_key: nil, **)
+          key = owner_key(identity: identity)
+          write_transaction(savepoint: true) do
+            row = rows(key).first
+            next { recorded: false, reason: :identity_blocked } if row && row[:blocked]
+
+            token = event && digest(parts: event)
+            keys = [token, replay_key && digest(parts: ['replay', replay_key])].compact
+            next { recorded: false, reason: :duplicate } if keys.any? && marks(key).where(event_key: keys).any?
+
+            state = row ? decode_snapshot(row: row) : initial_state(key)
+            result = yield(state, token)
+            next result unless result[:recorded] == true
+
+            keys.each { |id| marks(key).insert(agent_key: @agent_key, owner_key: key, event_key: id) }
+            persist_state!(state: state, row: row, owner: key)
+            result
+          end
+        end
+
+        def erase!(identity:, **)
+          key = owner_key(identity: identity)
+          write_transaction do
+            count = marks(key).delete
+            values = { blocked: true, pending: false, work_due: nil,
+                       snapshot: Legion::JSON.dump({}), updated_at: Time.now.to_i }
+            @db[:gaia_minds].insert_conflict(target: %i[agent_key owner_key], update: values)
+                            .insert(values.merge(agent_key: @agent_key, owner_key: key))
+            { erased: true, durable: true, observations: count }
+          end
+        end
+
+        private
+
+        # SQLite treats ArgumentError as a driver error. Preserve errors from
+        # the transaction body after rollback without unwrapping errors from
+        # opening, closing or rolling back the database itself.
+        def write_transaction(**)
+          failure = nil
+          @db.transaction(mode: :immediate, **) do
+            yield
+          rescue ArgumentError => e
+            failure = e
+            raise
+          end
+        rescue Sequel::DatabaseError => e
+          raise unless failure && e.wrapped_exception.equal?(failure)
+
+          raise failure, cause: failure.cause
+        end
+
+        def installation_id
+          id = write_transaction do
+            table = @db[:gaia_installation]
+            table.insert_conflict.insert(slot: 1, agent_id: SecureRandom.uuid)
+            table.where(slot: 1).get(:agent_id)
+          end
+          raise IOError, 'invalid private GAIA installation' unless self.class.valid_id?(value: id)
+
+          id.freeze
+        end
+
+        def rows(key)
+          @db[:gaia_minds].where(agent_key: @agent_key, owner_key: key)
+        end
+
+        def marks(key)
+          @db[:gaia_observations].where(agent_key: @agent_key, owner_key: key)
+        end
+
+        def generation(key)
+          digest(parts: ['relationship', @installation, key])
+        end
+
+        def initial_state(key)
+          { schema: SCHEMA, owner: key, generation: generation(key), observations: 0,
+            contexts: [], created_at: Time.now.to_i }
+        end
+
+        def decode_snapshot(row:)
+          state = Legion::JSON.load(row[:snapshot])
+          return state if valid_state?(state, row[:owner_key])
+
+          raise Legion::Gaia::Mind::Store::InvalidSnapshot, 'invalid private GAIA snapshot'
+        rescue Legion::JSON::ParseError
+          raise Legion::Gaia::Mind::Store::InvalidSnapshot, 'unreadable private GAIA snapshot', cause: nil
+        end
+
+        def encode_snapshot(state:, owner:)
+          unless valid_state?(state, owner)
+            raise Legion::Gaia::Mind::Store::InvalidUpdate, 'invalid private GAIA update'
+          end
+
+          Legion::JSON.dump(state)
+        end
+      end
+      private_constant :StoredState
+    end
+  end
+end

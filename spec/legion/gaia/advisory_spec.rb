@@ -60,7 +60,7 @@ RSpec.describe Legion::Gaia::Advisory do
   end
 
   it 'returns selected provenance without claiming those adjustments were applied' do
-    Legion::Gaia::BondRegistry.register('alice', bond: :partner, strength: 0.8)
+    Legion::Gaia::BondRegistry.register(identity: 'alice', bond: :partner, strength: 0.8)
     Legion::Gaia::BehavioralSynapse.crystallize(identity: 'alice', domain: 'brevity', directive: 'Keep it concise',
                                                 origin: 'explicit')
     Legion::Gaia::BehavioralSynapse.crystallize(identity: 'bob', domain: 'tone', directive: 'Bob private phrase',
@@ -79,7 +79,7 @@ RSpec.describe Legion::Gaia::Advisory do
   end
 
   it 'drains growth only for the requesting human and conversation' do
-    Legion::Gaia::BondRegistry.register('alice', bond: :partner, strength: 0.8)
+    Legion::Gaia::BondRegistry.register(identity: 'alice', bond: :partner, strength: 0.8)
     allow(Legion::Gaia).to receive(:drain_growth_frames)
       .with(identity: 'alice', conversation_id: 'c1').and_return(['Alice learned brevity'])
     allow(Legion::Gaia).to receive(:drain_growth_frames)
@@ -90,7 +90,7 @@ RSpec.describe Legion::Gaia::Advisory do
   end
 
   it 'bounds selected content even when stored directives or prediction lists are large' do
-    Legion::Gaia::BondRegistry.register('alice', bond: :partner, strength: 0.8)
+    Legion::Gaia::BondRegistry.register(identity: 'alice', bond: :partner, strength: 0.8)
     Legion::Gaia::BehavioralSynapse.crystallize(identity: 'alice', domain: 'tone', directive: 'x' * 100_000,
                                                 origin: 'explicit')
     allow(Legion::Gaia).to receive(:tick_result_for).and_return(
@@ -105,9 +105,10 @@ RSpec.describe Legion::Gaia::Advisory do
 
   it 'keeps learned routing identity-scoped when no current tick exists' do
     Legion::Gaia::AuditObserver.instance.process_event(
-      caller: { requested_by: { principal_id: 'alice', identity: 'display-name', type: :human } },
-      routing: { provider: :claude, model: 'opus' },
-      tokens: {}, tools_used: [], timestamp: Time.now
+      event: {
+        caller: { requested_by: { principal_id: 'alice', identity: 'display-name', type: :human } },
+        routing: { provider: :claude, model: 'opus' }, tokens: {}, tools_used: [], timestamp: Time.now
+      }
     )
     expect(advise[:routing_hint]).to include(provider: 'claude')
     expect(advise(identity: 'bob')).to eq({})

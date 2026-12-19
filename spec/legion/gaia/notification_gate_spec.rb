@@ -23,11 +23,11 @@ RSpec.describe Legion::Gaia::NotificationGate do
     before { allow(gate.schedule_evaluator).to receive(:quiet?).and_return(false) }
 
     it 'returns :deliver for normal priority' do
-      expect(gate.evaluate(frame_normal)).to eq(:deliver)
+      expect(gate.evaluate(frame: frame_normal)).to eq(:deliver)
     end
 
     it 'returns :deliver for urgent priority' do
-      expect(gate.evaluate(frame_urgent)).to eq(:deliver)
+      expect(gate.evaluate(frame: frame_urgent)).to eq(:deliver)
     end
   end
 
@@ -37,19 +37,19 @@ RSpec.describe Legion::Gaia::NotificationGate do
     before { allow(gate.schedule_evaluator).to receive(:quiet?).and_return(true) }
 
     it 'returns :delay for normal priority' do
-      expect(gate.evaluate(frame_normal)).to eq(:delay)
+      expect(gate.evaluate(frame: frame_normal)).to eq(:delay)
     end
 
     it 'returns :delay for low priority' do
-      expect(gate.evaluate(frame_low)).to eq(:delay)
+      expect(gate.evaluate(frame: frame_low)).to eq(:delay)
     end
 
     it 'returns :deliver for urgent priority (priority override)' do
-      expect(gate.evaluate(frame_urgent)).to eq(:deliver)
+      expect(gate.evaluate(frame: frame_urgent)).to eq(:deliver)
     end
 
     it 'returns :deliver for critical priority (always overrides)' do
-      expect(gate.evaluate(frame_critical)).to eq(:deliver)
+      expect(gate.evaluate(frame: frame_critical)).to eq(:deliver)
     end
   end
 
@@ -57,12 +57,12 @@ RSpec.describe Legion::Gaia::NotificationGate do
     subject(:gate) { described_class.new }
 
     it 'increases pending_count after enqueue' do
-      expect { gate.enqueue(frame_normal) }.to change(gate, :pending_count).from(0).to(1)
+      expect { gate.enqueue(frame: frame_normal) }.to change(gate, :pending_count).from(0).to(1)
     end
 
     it 'tracks multiple enqueued frames' do
-      gate.enqueue(frame_normal)
-      gate.enqueue(frame_urgent)
+      gate.enqueue(frame: frame_normal)
+      gate.enqueue(frame: frame_urgent)
       expect(gate.pending_count).to eq(2)
     end
   end
@@ -73,8 +73,8 @@ RSpec.describe Legion::Gaia::NotificationGate do
     context 'when quiet hours end' do
       before do
         allow(gate.schedule_evaluator).to receive(:quiet?).and_return(false)
-        gate.enqueue(frame_normal)
-        gate.enqueue(frame_urgent)
+        gate.enqueue(frame: frame_normal)
+        gate.enqueue(frame: frame_urgent)
       end
 
       it 'returns all pending frames' do
@@ -91,7 +91,7 @@ RSpec.describe Legion::Gaia::NotificationGate do
     context 'while still quiet' do
       before do
         allow(gate.schedule_evaluator).to receive(:quiet?).and_return(true)
-        gate.enqueue(frame_normal)
+        gate.enqueue(frame: frame_normal)
       end
 
       it 'returns empty array' do
@@ -107,7 +107,7 @@ RSpec.describe Legion::Gaia::NotificationGate do
       before do
         allow(gate.schedule_evaluator).to receive(:quiet?).and_return(false)
         gate.update_presence(availability: 'DoNotDisturb')
-        gate.enqueue(frame_normal)
+        gate.enqueue(frame: frame_normal)
       end
 
       it 'requeues the frame instead of flushing it' do
@@ -122,8 +122,8 @@ RSpec.describe Legion::Gaia::NotificationGate do
     subject(:gate) { described_class.new }
 
     it 'returns all enqueued frames and clears the queue' do
-      gate.enqueue(frame_normal)
-      gate.enqueue(frame_urgent)
+      gate.enqueue(frame: frame_normal)
+      gate.enqueue(frame: frame_urgent)
       result = gate.flush
       expect(result).to contain_exactly(frame_normal, frame_urgent)
       expect(gate.pending_count).to eq(0)
@@ -139,19 +139,29 @@ RSpec.describe Legion::Gaia::NotificationGate do
     it 'erases only the requested owner while preserving other pending work' do
       alice = frame_normal.with(metadata: { identity: 'Alice' })
       bob = frame_normal.with(metadata: { identity: 'alice' })
-      gate.enqueue(alice)
-      gate.enqueue(bob)
-      gate.enqueue(frame_normal)
-      expect(gate.erase_identity(identity: 'Alice')).to eq(1)
+      gate.enqueue(frame: alice)
+      gate.enqueue(frame: bob)
+      gate.enqueue(frame: frame_normal)
+      expect(gate.erase_identity!(identity: 'Alice')).to eq(1)
       expect(gate.flush).to contain_exactly(bob, frame_normal)
     end
 
+    it 'retains the original owner even if the caller edits the metadata or its strings' do
+      owner = +'alice'
+      metadata = { identity: owner }
+      gate.enqueue(frame: frame_normal.with(metadata: metadata))
+      owner.replace('bob')
+      metadata.clear
+      expect(gate.erase_identity!(identity: 'alice')).to eq(1)
+      expect(gate.pending_count).to eq(0)
+    end
+
     it 'does not let priority or disabled notifications bypass a terminated owner' do
-      Legion::Gaia::BondRegistry.set_bond_state('alice', :terminated)
+      Legion::Gaia::BondRegistry.record_bond_state!(identity: 'alice', state: :terminated)
       blocked = frame_critical.with(metadata: { identity: 'alice', priority: :critical })
-      gate.enqueue(blocked)
+      gate.enqueue(frame: blocked)
       allow(gate.schedule_evaluator).to receive(:quiet?).and_return(false)
-      expect(gate.evaluate(blocked)).to eq(:discard)
+      expect(gate.evaluate(frame: blocked)).to eq(:discard)
       expect(gate.process_delayed).to be_empty
       expect(gate.pending_count).to eq(0)
     end
@@ -179,11 +189,11 @@ RSpec.describe Legion::Gaia::NotificationGate do
     before { allow(gate.schedule_evaluator).to receive(:quiet?).and_return(true) }
 
     it 'always returns :deliver regardless of schedule' do
-      expect(gate.evaluate(frame_normal)).to eq(:deliver)
+      expect(gate.evaluate(frame: frame_normal)).to eq(:deliver)
     end
 
     it 'always returns :deliver for low priority' do
-      expect(gate.evaluate(frame_low)).to eq(:deliver)
+      expect(gate.evaluate(frame: frame_low)).to eq(:deliver)
     end
   end
 end

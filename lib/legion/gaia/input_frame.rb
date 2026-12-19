@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'legion/apollo/helpers/gaia_state'
+require 'legion/logging/helper'
 
 module Legion
   module Gaia
@@ -19,6 +21,8 @@ module Legion
       :received_at,
       :principal_id
     ) do
+      include Legion::Logging::Helper
+
       def initialize( # rubocop:disable Metrics/ParameterLists
         content:,
         channel_id:,
@@ -51,9 +55,10 @@ module Legion
         principal_id || auth_context&.dig(:principal_id)
       end
 
-      def authenticated_identity
+      def authenticated_identity(**)
         context = auth_context || {}
-        explicit = resolved_principal_id || context[:identity]
+        native = %w[teams slack].include?(channel_id.to_s)
+        explicit = resolved_principal_id || (context[:identity] unless native)
         return explicit unless explicit.to_s.strip.empty?
 
         case channel_id.to_s
@@ -69,7 +74,7 @@ module Legion
         "#{channel_id}:#{scope}:#{user}"
       end
 
-      def to_signal
+      def to_signal(**)
         identity = authenticated_identity
         prediction = metadata[:prediction_request]
         signal_metadata = if prediction.is_a?(Hash) && identity
@@ -80,6 +85,7 @@ module Legion
         {
           value: content,
           source_type: metadata[:source_type] || :ambient,
+          private: private_input?,
           salience: salience,
           channel_id: channel_id,
           frame_id: id,
@@ -91,6 +97,14 @@ module Legion
           session_continuity_id: session_continuity_id,
           metadata: signal_metadata
         }
+      end
+
+      private
+
+      def private_input?
+        metadata[:private] == true || metadata[:incognito] == true ||
+          %w[team private local].include?(metadata[:access_scope].to_s.downcase) ||
+          Legion::Apollo::Helpers::GaiaState.restricted?(payload: metadata)
       end
     end
   end

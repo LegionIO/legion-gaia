@@ -7,74 +7,335 @@
 # LegionIO/lib/legion/api/gaia.rb is preserved for backward compatibility but guards
 # its registration with defined?(Legion::Gaia::Routes) so double-registration is avoided.
 
+require 'legion/json'
+require 'legion/logging/helper'
+require 'legion/extensions/agentic/memory/partner_knowledge'
+
 module Legion
   module Gaia
     module RouteInput
-      def authenticated_identity(env:)
-        claims = env['legion.auth']
-        return nil unless claims.is_a?(Hash)
+      include Legion::Logging::Helper
 
-        identity = claims[:principal_id] || claims[:identity] || claims[:sub] || claims[:owner_msid]
-        identity unless identity.to_s.strip.empty?
+      GOAL_OUTCOMES = %w[abandoned resolved disconfirmed helpful unhelpful cancelled kept forgotten retry].freeze
+      CONCEPT_OUTCOMES = %w[confirmed rejected corrected kept].freeze
+      CONCEPT_ID = /\A[0-9a-f]{64}\z/
+      REFERENCE = /\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z/
+      CORRELATION_FIELDS = %i[conversation_id exchange_id advisory_id in_reply_to response_exchange_id].freeze
+      LOCAL_RECEIPT_FIELDS = %i[ingested buffer_depth session_id exchange_id cognitive_outcome learned task
+                                interpreted history_changed].freeze
+      INGEST_FAILURE_CODES = {
+        unauthorized: 403, unauthorized_identity: 403, not_allowed: 403, worker_mismatch: 403,
+        duplicate: 409, identity_blocked: 409, contained: 409, learning_paused: 409, policy_changed: 409,
+        stale_interpretation: 409, invalid_frame: 422, excluded: 422, invalid_scope: 422, invalid_event_key: 422,
+        no_transport: 503, publish_failed: 503, untrusted_sender: 503, delivery_failed: 503, worker_not_found: 503,
+        not_started: 503, stale_session: 503,
+        router_only: 503, storage_unavailable: 503, unavailable: 503
+      }.freeze
+
+      def channel_info(channel_id:, adapter:, **)
+        info = { id: channel_id, started: adapter&.started? || false }
+        info[:capabilities] = adapter.capabilities if adapter
+        info[:type] = adapter.class.name.split('::').last if adapter
+        info
       end
 
-      def ingest_metadata(body:, identity:)
-        supplied = body[:metadata].is_a?(Hash) ? body[:metadata] : {}
-        metadata = {
-          source_type: :human_direct, salience: 0.8,
-          conversation_id: body[:conversation_id] || supplied[:conversation_id],
-          exchange_id: body[:exchange_id] || supplied[:exchange_id]
-        }
-        return metadata unless identity
+      # A legacy host may expose claims without a verified human principal. An
+      # alias, request parameter, worker's owner, or process ID cannot replace it.
+      def authenticated_identity(env:, **)
+        principal = env['legion.principal']
+        # The API host is optional. Fail closed when its principal does not
+        # implement the verified-human contract.
+        return unless principal.respond_to?(:verified_human?) && principal.verified_human? == true
 
-        %i[advisory_id in_reply_to response_exchange_id corrected_constraint domain].each do |key|
-          metadata[key] = body.fetch(key) { supplied[key] } if body.key?(key) || supplied.key?(key)
+        owner = principal.to_caller_hash[:requested_by]
+        return unless owner.is_a?(Hash) && owner[:type].to_s == 'human'
+
+        identity = owner[:principal_id]
+        identity if identity.is_a?(String) && !identity.strip.empty?
+      end
+
+      def json_object(request:, **)
+        body = Legion::JSON.load(request.body.read)
+        body if body.is_a?(Hash)
+      rescue Legion::JSON::ParseError => e
+        # Parser messages can include private fragments from the submitted turn.
+        handle_exception(e, level: :warn, operation: 'gaia.route_input')
+        nil
+      end
+
+      # A router can confirm a Mesh handoff, never the worker's ingestion.
+      # Offline retention alone has no consumer and cannot acknowledge a turn.
+      def ingest_receipt(result:, frame_id:, **)
+        return rejected_receipt(reason: :unavailable) unless result.is_a?(Hash)
+        return rejected_receipt(reason: result[:reason]) if result[:reason] || result[:error] || result[:queued]
+
+        if result[:ingested] == true && !result[:routed] && result.fetch(:success, true) == true
+          { status: 200, type: :message_ingested, frame_id: frame_id }
+        elsif result[:ingested] == false && result[:routed] == true && result[:success] == true
+          { status: 202, type: :message_routed, routed: true, ingested: false }
+        else
+          rejected_receipt(reason: :unavailable)
         end
-        prediction = body[:prediction_request] || supplied[:prediction_request]
-        if prediction.is_a?(Hash)
-          metadata[:prediction_request] = prediction.slice(:domain, :description, :expected_outcome)
+      end
+
+      def ingest_data(receipt:, local_result: nil, **)
+        case receipt[:status]
+        when 200
+          details = local_result ? local_result.slice(*LOCAL_RECEIPT_FIELDS) : {}
+          details.merge(status: 'accepted', frame_id: receipt[:frame_id])
+        when 202
+          { status: 'routed', routed: true, ingested: false }
+        else
+          { status: receipt[:status] == 503 ? 'unavailable' : 'rejected',
+            reason: receipt[:reason], routed: false, ingested: false }
         end
-        outcome = body[:cognitive_outcome] || supplied[:cognitive_outcome]
-        if outcome.is_a?(Hash)
-          metadata[:cognitive_outcome] = outcome.slice(:prediction_id, :intention_id, :source_exchange_id,
-                                                       :outcome, :actual, :confirmation)
+      end
+
+      def goal_feedback?(body:, goal_id:, **)
+        return false unless body && direct_turn?(body: body) && GOAL_OUTCOMES.include?(body[:outcome])
+
+        return false unless [goal_id, body[:evidence_id]].all? { |id| valid_reference?(value: id) }
+
+        case body[:outcome]
+        when 'forgotten' then body[:confirm] == true && (body.keys - %i[confirm outcome evidence_id]).empty?
+        when 'kept', 'retry' then (body.keys - %i[outcome evidence_id]).empty?
+        else true
         end
+      end
+
+      # Only the path supplies the concept ID. The owner comes from verified
+      # middleware. This endpoint cannot move a concept between projects.
+      def concept_feedback(body:, concept_id:, forgetting:, **)
+        return unless body && direct_turn?(body: body) && valid_reference?(value: body[:evidence_id])
+        return unless concept_id.is_a?(String) && CONCEPT_ID.match?(concept_id)
+
+        evidence = { concept_id: concept_id, evidence_id: body[:evidence_id] }
+        if forgetting
+          return unless body[:confirm] == true && (body.keys - %i[confirm evidence_id]).empty?
+
+          return evidence.merge(outcome: 'forgotten', confirm: true)
+        end
+
+        return unless CONCEPT_OUTCOMES.include?(body[:outcome])
+        return unless (body.keys - %i[outcome evidence_id replacement]).empty?
+
+        evidence[:outcome] = body[:outcome]
+        if body[:outcome] == 'corrected'
+          return unless Legion::Extensions::Agentic::Memory::PartnerKnowledge.valid_value?(value: body[:replacement])
+
+          evidence[:replacement] = body[:replacement]
+        elsif body.key?(:replacement)
+          return
+        end
+        evidence
+      end
+
+      # Inspect both layers before merging. An outer false must never turn an
+      # incognito or replayed observation into a new authenticated human turn.
+      def direct_turn?(body:, **)
+        [body, body.fetch(:metadata, {})].all? do |layer|
+          layer.is_a?(Hash) && %w[user human].include?(layer.fetch(:role, 'user').to_s) &&
+            layer.fetch(:source_type, 'human_direct').to_s == 'human_direct' &&
+            %w[user human human_direct].include?(layer.fetch(:source, 'human').to_s) &&
+            layer.fetch(:content_type, 'text').to_s == 'text' &&
+            layer.values_at(*Legion::Gaia::Mind::Interface::EXCLUDED).none?
+        end
+      end
+
+      def human_outcome(report:, **)
+        return unless report.is_a?(Hash) && report[:confirmation] == 'human_observed'
+        return unless Legion::Gaia::PhaseWiring.comparable_outcome?(value: report[:actual])
+        return unless report.values_at(:prediction_id, :intention_id).compact.size == 1
+
+        identifiers = [report[:source_exchange_id], report[:prediction_id] || report[:intention_id]]
+        return unless identifiers.all? { |id| valid_correlation?(value: id) }
+
+        supported = report[:prediction_id] ? %w[correct incorrect partial] : %w[completed]
+        return unless supported.include?(report[:outcome])
+
+        report.slice(:prediction_id, :intention_id, :source_exchange_id, :outcome, :actual, :confirmation)
+      end
+
+      # Gut may consume structured corrections. Never merge caller-supplied keys
+      # into the trusted receipt, its owner, its source IDs, or its authority.
+      def correction_constraint(value:, **)
+        return unless value.is_a?(String) || value.is_a?(Hash)
+        return if value.empty? || Legion::JSON.dump(value).bytesize > 2048
+        return value if value.is_a?(String)
+
+        limits = value.slice(:budget_tokens, :max_tokens).select { |_, n| n.is_a?(Integer) && n.positive? }
+        labels = value.slice(:format, :rejected_format, :tone, :verbosity, :technical_depth)
+                      .select { |_, label| valid_reference?(value: label) }
+        flags = value[:rejected_content_flags]
+        if flags.is_a?(Array) && flags.all? { |flag| valid_reference?(value: flag) }
+          labels[:rejected_content_flags] = flags
+        end
+        result = limits.merge(labels)
+        result unless result.empty?
+      end
+
+      def ingest_metadata(body:, **)
+        return if !body[:session_continuity_id].nil? && !valid_correlation?(value: body[:session_continuity_id])
+
+        input = body[:metadata].is_a?(Hash) ? body[:metadata].merge(body) : body
+        metadata = input.slice(*CORRELATION_FIELDS)
+        return unless metadata.values.all? { |id| valid_correlation?(value: id) }
+
+        metadata.merge!(source_type: :human_direct, salience: 0.8)
+        metadata[:domain] = input[:domain] if valid_reference?(value: input[:domain])
+        correction = correction_constraint(value: input[:corrected_constraint])
+        metadata[:corrected_constraint] = correction if correction
+        prediction = Legion::Gaia::PhaseWiring.prediction_claim(request: input[:prediction_request])
+        metadata[:prediction_request] = prediction if prediction
+        outcome = human_outcome(report: input[:cognitive_outcome])
+        metadata[:cognitive_outcome] = outcome if outcome
         metadata
       end
+
+      private
+
+      def rejected_receipt(reason:)
+        reason = :unavailable unless INGEST_FAILURE_CODES.key?(reason)
+        { status: INGEST_FAILURE_CODES.fetch(reason), type: :message_rejected,
+          reason: reason, ingested: false, routed: false }
+      end
+
+      def valid_reference?(value:)
+        value.is_a?(String) && REFERENCE.match?(value)
+      end
+
+      def valid_correlation?(value:)
+        value.is_a?(String) && !value.strip.empty? && value.bytesize <= 256
+      end
     end
-    private_constant :RouteInput
+
+    module OwnerRoutes
+      include Legion::Logging::Helper
+
+      def register_owner_route(app:, verb:, path:, **, &handler)
+        app.public_send(verb, path) do
+          cache_control :private, :no_store
+          halt 503, json_error('gaia_unavailable', 'gaia is not started') unless gaia_available?
+          identity = Legion::Gaia::Routes.authenticated_identity(env: request.env)
+          halt 401, json_error('authentication_required', 'verified human is required') unless identity
+          if verb == :get && !Legion::Gaia.private_capability?(capability: :read)
+            halt 409, json_error('contained', 'private state is unavailable')
+          end
+
+          instance_exec(identity, &handler)
+        end
+      end
+
+      def register_mind_route(app:, **)
+        register_owner_route(app: app, verb: :get, path: '/api/gaia/mind') do |identity|
+          report = Legion::Gaia::Disclosure.mind_summary(identity: identity)
+          json_response(report, status_code: report[:available] ? 200 : 409)
+        end
+      end
+
+      def register_concepts_route(app:, **)
+        register_owner_route(app: app, verb: :get, path: '/api/gaia/concepts') do |identity|
+          report = Legion::Gaia::Disclosure.mind_summary(identity: identity)
+          halt 409, json_response(report, status_code: 409) unless report[:available]
+
+          limit = (Integer(params[:limit], exception: false) || 20).clamp(1, 100)
+          concepts = Array(report[:concepts]) + Array(report[:hypotheses])
+          page = concepts.first(limit)
+          json_response({ concepts: page, count: page.size, total: concepts.size })
+        end
+      end
+
+      def register_detail_route(app:, **)
+        { concept: %i[concepts hypotheses], goal: %i[pursuits goals] }.each do |kind, fields|
+          register_owner_route(app: app, verb: :get, path: "/api/gaia/#{kind}s/:#{kind}_id") do |identity|
+            report = Legion::Gaia::Disclosure.mind_summary(identity: identity)
+            halt 409, json_response(report, status_code: 409) unless report[:available]
+
+            id = params[:"#{kind}_id"]
+            records = fields.flat_map { |field| Array(report[field]) }
+            matches = records.select { |entry| entry[:id] == id }
+            halt 404, json_error('not_found', 'unavailable record') unless matches.one?
+
+            json_response({ kind => matches.first })
+          end
+        end
+      end
+
+      def register_concept_feedback_route(app:, **)
+        routes = { post: '/api/gaia/concepts/:concept_id/feedback', delete: '/api/gaia/concepts/:concept_id' }
+        routes.each do |verb, path|
+          register_owner_route(app: app, verb: verb, path: path) do |identity|
+            body = Legion::Gaia::Routes.json_object(request: request)
+            evidence = Legion::Gaia::Routes.concept_feedback(
+              body: body, concept_id: params[:concept_id], forgetting: verb == :delete
+            )
+            halt 400, json_error('invalid_feedback', 'invalid concept feedback or confirmation') unless evidence
+
+            result = Legion::Gaia.record_concept_feedback(identity: identity, **evidence)
+            view = Legion::Gaia::Disclosure.feedback_view(result: result, outcome: evidence[:outcome])
+            json_response(view, status_code: view[:recorded] ? 200 : 409)
+          end
+        end
+      end
+
+      def register_goal_feedback_route(app:, **)
+        register_owner_route(app: app, verb: :post, path: '/api/gaia/goals/:goal_id/feedback') do |identity|
+          body = Legion::Gaia::Routes.json_object(request: request)
+          goal_id = params[:goal_id]
+          unless Legion::Gaia::Routes.goal_feedback?(body: body, goal_id: goal_id)
+            halt 400, json_error('invalid_feedback', 'Provide a goal ID, evidence ID and a valid goal outcome')
+          end
+
+          evidence = body.slice(:outcome, :evidence_id)
+          evidence[:confirm] = true if body[:outcome] == 'forgotten'
+          result = Legion::Gaia.record_goal_feedback(identity: identity, goal_id: goal_id, **evidence)
+          view = Legion::Gaia::Disclosure.feedback_view(result: result, outcome: body[:outcome])
+          json_response(view, status_code: view[:recorded] ? 200 : 409)
+        end
+      end
+
+      def register_mind_routes(app:, **)
+        register_mind_route(app: app)
+        register_concepts_route(app: app)
+        register_detail_route(app: app)
+        register_concept_feedback_route(app: app)
+        register_goal_feedback_route(app: app)
+      end
+    end
 
     module Routes
-      extend RouteInput
+      extend Legion::Gaia::RouteInput
+      extend Legion::Gaia::OwnerRoutes
 
-      def self.registered(app) # rubocop:disable Metrics/AbcSize
-        app.helpers do # rubocop:disable Metrics/BlockLength
+      class << self
+        include Legion::Logging::Helper
+      end
+
+      # Sinatra supplies its application as a positional registration callback.
+      def self.registered(app, **)
+        # Hosts can load just this route file before loading the GAIA facade.
+        require 'legion/gaia'
+        register_helpers(app: app)
+        register_endpoints(app: app)
+      end
+
+      def self.register_helpers(app:, **)
+        app.helpers Legion::Logging::Helper
+        app.helpers do
           unless method_defined?(:gaia_available?)
             define_method(:gaia_available?) do
-              defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
+              Legion::Gaia.started?
             end
           end
 
           unless method_defined?(:gaia_buffer_max_size)
             define_method(:gaia_buffer_max_size) do
-              return nil unless defined?(Legion::Gaia::SensoryBuffer)
-
               Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE
-            rescue NameError => e
-              Legion::Logging.debug "[gaia] route helpers failed #{e.class}: #{e.message}"
-              nil
             end
           end
+        end
 
-          unless method_defined?(:build_channel_info)
-            define_method(:build_channel_info) do |channel_id, adapter|
-              info = { id: channel_id, started: adapter&.started? || false }
-              info[:capabilities] = adapter.capabilities if adapter.respond_to?(:capabilities)
-              info[:type] = adapter.class.name.split('::').last if adapter
-              info
-            end
-          end
-
+        app.helpers do
           unless method_defined?(:json_response)
             define_method(:json_response) do |data, status_code: 200|
               content_type :json
@@ -91,22 +352,28 @@ module Legion
             end
           end
         end
-
-        register_status_route(app)
-        register_ticks_route(app)
-        register_channels_route(app)
-        register_buffer_route(app)
-        register_sessions_route(app)
-        register_teams_webhook_route(app)
-        register_ingest_route(app)
-        register_bond_terminate_route(app)
-        register_partner_report_route(app)
       end
 
-      def self.register_status_route(app)
+      def self.register_endpoints(app:, **)
+        register_status_route(app: app)
+        register_ticks_route(app: app)
+        register_channels_route(app: app)
+        register_buffer_route(app: app)
+        register_sessions_route(app: app)
+        register_teams_webhook_route(app: app)
+        register_ingest_route(app: app)
+        register_bond_terminate_route(app: app)
+        register_partner_report_route(app: app)
+        register_mind_routes(app: app)
+      end
+
+      def self.register_status_route(app:, **)
         app.get '/api/gaia/status' do
           if gaia_available?
-            identity = Routes.authenticated_identity(env: request.env)
+            cache_control :private, :no_store
+            if Legion::Gaia.private_capability?(capability: :read)
+              identity = Legion::Gaia::Routes.authenticated_identity(env: request.env)
+            end
             json_response(Legion::Gaia.status(identity: identity))
           else
             json_response({ started: false }, status_code: 503)
@@ -114,27 +381,20 @@ module Legion
         end
       end
 
-      def self.register_ticks_route(app)
-        app.get '/api/gaia/ticks' do
-          halt 503, json_error('gaia_unavailable', 'gaia is not started') unless gaia_available?
-          identity = Routes.authenticated_identity(env: request.env)
-          halt 401, json_error('authentication_required', 'authenticated owner is required') unless identity
+      def self.register_ticks_route(app:, **)
+        register_owner_route(app: app, verb: :get, path: '/api/gaia/ticks') do |identity|
+          if Legion::Gaia::BondRegistry.blocked?(identity: identity)
+            halt 409, json_error('identity_blocked', 'private history is unavailable')
+          end
 
-          max_limit =
-            if defined?(Legion::Gaia::TickHistory) && Legion::Gaia::TickHistory.const_defined?(:MAX_ENTRIES)
-              Legion::Gaia::TickHistory::MAX_ENTRIES
-            else
-              200
-            end
-
-          limit = (params[:limit] || 50).to_i.clamp(1, max_limit)
+          limit = (params[:limit] || 50).to_i.clamp(1, Legion::Gaia::TickHistory::MAX_ENTRIES)
           events = Legion::Gaia.tick_history&.recent(limit: limit, identity: identity,
                                                      conversation_id: params[:conversation_id]) || []
           json_response({ events: events })
         end
       end
 
-      def self.register_channels_route(app)
+      def self.register_channels_route(app:, **)
         app.get '/api/gaia/channels' do
           halt 503, json_error('gaia_unavailable', 'gaia is not started') unless gaia_available?
 
@@ -143,14 +403,14 @@ module Legion
 
           channels = registry.active_channels.map do |ch_id|
             adapter = registry.adapter_for(ch_id)
-            build_channel_info(ch_id, adapter)
+            Legion::Gaia::Routes.channel_info(channel_id: ch_id, adapter: adapter)
           end
 
           json_response({ channels: channels, count: channels.size })
         end
       end
 
-      def self.register_buffer_route(app)
+      def self.register_buffer_route(app:, **)
         app.get '/api/gaia/buffer' do
           halt 503, json_error('gaia_unavailable', 'gaia is not started') unless gaia_available?
 
@@ -163,7 +423,7 @@ module Legion
         end
       end
 
-      def self.register_sessions_route(app)
+      def self.register_sessions_route(app:, **)
         app.get '/api/gaia/sessions' do
           halt 503, json_error('gaia_unavailable', 'gaia is not started') unless gaia_available?
 
@@ -175,101 +435,108 @@ module Legion
         end
       end
 
-      def self.register_teams_webhook_route(app)
+      def self.register_teams_webhook_route(app:, **)
         app.post '/api/channels/teams/webhook' do
-          Legion::Logging.debug "API: POST /api/channels/teams/webhook params=#{params.keys}"
+          cache_control :private, :no_store
           body = request.body.read
 
-          adapter = Routes.teams_adapter
+          adapter = Legion::Gaia::Routes.teams_adapter
           unless adapter
-            Legion::Logging.warn 'API POST /api/channels/teams/webhook returned 503: teams adapter not available'
+            log.warn 'API POST /api/channels/teams/webhook returned 503: teams adapter not available'
             halt 503, json_response({ error: 'teams adapter not available' }, status_code: 503)
           end
 
-          result = Legion::Gaia::Channels::Teams::WebhookHandler.new(adapter).handle(
+          result = Legion::Gaia::Channels::Teams::WebhookHandler.new(adapter: adapter).handle(
             request_body: body,
             auth_header: request.env['HTTP_AUTHORIZATION']
           )
-          unless result[:status].to_i == 200
-            Legion::Logging.warn "API POST /api/channels/teams/webhook returned #{result[:status]}: #{result[:type]}"
+          if result[:status] != 200 && !%i[message_routed message_rejected].include?(result[:type])
+            log.warn "Teams webhook rejected status=#{result[:status]}"
             halt result[:status], json_response({ error: result[:type], detail: result[:detail] },
                                                 status_code: result[:status])
           end
 
-          Legion::Logging.info "API: accepted Teams webhook frame_id=#{result[:frame_id]}"
-          json_response({ status: 'accepted', frame_id: result[:frame_id] })
+          log.info "Teams webhook status=#{result[:status]}"
+          json_response(Legion::Gaia::Routes.ingest_data(receipt: result), status_code: result[:status])
         end
       end
 
-      def self.teams_adapter
-        return nil unless defined?(Legion::Gaia) && Legion::Gaia.respond_to?(:channel_registry)
-        return nil unless Legion::Gaia.channel_registry
-
-        Legion::Gaia.channel_registry.adapter_for(:teams)
-      rescue StandardError => e
-        Legion::Logging.warn "Gaia#teams_adapter failed: #{e.message}"
-        nil
+      # The host may delegate only the exact Teams webhook. WebhookHandler
+      # still requires and validates the Bot Framework bearer on every POST.
+      def self.authenticates_teams_webhook?(**)
+        adapter = teams_adapter
+        adapter.is_a?(Legion::Gaia::Channels::TeamsAdapter) && !adapter.app_id.to_s.strip.empty?
       end
 
-      def self.register_ingest_route(app)
-        app.post '/api/gaia/ingest' do
-          halt 503, json_error('gaia_unavailable', 'gaia is not started') unless gaia_available?
+      def self.teams_adapter(**)
+        # Middleware can ask about webhook authentication before registration.
+        require 'legion/gaia'
+        Legion::Gaia.channel_registry&.adapter_for(:teams)
+      end
 
-          body = Legion::JSON.load(request.body.read)
-          content  = body[:content] || body['content']
-          identity = Routes.authenticated_identity(env: request.env)
-          channel  = (body[:channel_id] || body['channel_id'] || 'cli').to_sym
-
-          halt 400, json_error('missing_content', 'content is required') if content.to_s.empty?
+      def self.register_ingest_route(app:, **)
+        register_owner_route(app: app, verb: :post, path: '/api/gaia/ingest') do |identity|
+          body = Legion::Gaia::Routes.json_object(request: request)
+          halt 400, json_error('invalid_input', 'expected a JSON object') unless body
+          unless Legion::Gaia::Routes.direct_turn?(body: body)
+            halt 422, json_error('ineligible_turn', 'expected an original human text turn with learning enabled')
+          end
+          content = body[:content]
+          unless content.is_a?(String) && !content.strip.empty?
+            halt 400, json_error('missing_content', 'text content is required')
+          end
+          metadata = Legion::Gaia::Routes.ingest_metadata(body: body)
+          halt 400, json_error('invalid_input', 'invalid turn identifiers') unless metadata
 
           frame = Legion::Gaia::InputFrame.new(
             content: content,
-            channel_id: channel,
+            channel_id: :api,
             content_type: :text,
-            auth_context: { identity: identity },
-            principal_id: request.env['legion.auth']&.dig(:principal_id),
+            auth_context: { principal_id: identity },
+            principal_id: identity,
             session_continuity_id: body[:session_continuity_id],
-            metadata: Routes.ingest_metadata(body: body, identity: identity)
+            metadata: metadata
           )
 
-          result = Legion::Gaia.ingest(frame)
-          Legion::Logging.info "API: gaia ingest frame_id=#{frame.id} ingested=#{result[:ingested]}"
-          status = result[:ingested] ? 'accepted' : 'rejected'
-          json_response(result.merge(status: status, frame_id: frame.id), status_code: result[:ingested] ? 200 : 409)
+          result = Legion::Gaia.ingest(input_frame: frame)
+          receipt = Legion::Gaia::Routes.ingest_receipt(result: result, frame_id: frame.id)
+          log.info "GAIA ingest status=#{receipt[:status]}"
+          data = Legion::Gaia::Routes.ingest_data(receipt: receipt, local_result: result)
+          json_response(data, status_code: receipt[:status])
         end
       end
 
-      def self.register_bond_terminate_route(app)
-        app.delete '/api/gaia/bond/:identity' do
-          identity = params[:identity]
-          halt 400, json_error('missing_identity', 'identity is required') if identity.to_s.empty?
-          unless Routes.authenticated_identity(env: request.env).to_s == identity.to_s
+      def self.register_bond_terminate_route(app:, **)
+        register_owner_route(app: app, verb: :delete, path: '/api/gaia/bond/:identity') do |identity|
+          unless params[:identity] == identity
             halt 403, json_error('identity_mismatch', 'authenticated owner is required')
           end
 
-          result = Legion::Gaia::DeathProtocol.terminate_bond(identity: identity, confirm: true)
+          result = Legion::Gaia::DeathProtocol.terminate_bond!(identity: identity, confirm: true)
           json_response(result)
         end
       end
 
-      def self.register_partner_report_route(app)
-        app.get '/api/gaia/partner/:identity/report' do
-          identity = params[:identity]
-          halt 400, json_error('missing_identity', 'identity is required') if identity.to_s.empty?
-          unless Routes.authenticated_identity(env: request.env).to_s == identity.to_s
+      def self.register_partner_report_route(app:, **)
+        register_owner_route(app: app, verb: :get, path: '/api/gaia/partner/:identity/report') do |identity|
+          unless [identity, 'me'].include?(params[:identity])
             halt 403, json_error('identity_mismatch', 'authenticated owner is required')
           end
 
           result = Legion::Gaia::Disclosure.report(identity: identity)
-          json_response(result)
+          json_response(result, status_code: result[:available] == false ? 409 : 200)
         end
       end
 
       class << self
-        private :register_status_route, :register_ticks_route, :register_channels_route,
+        private :register_helpers, :register_endpoints,
+                :register_owner_route, :register_mind_route, :register_goal_feedback_route, :register_mind_routes,
+                :register_concepts_route, :register_detail_route, :register_concept_feedback_route,
+                :register_status_route, :register_ticks_route, :register_channels_route,
                 :register_buffer_route, :register_sessions_route, :register_teams_webhook_route,
                 :register_ingest_route, :register_bond_terminate_route, :register_partner_report_route
       end
     end
+    private_constant :RouteInput, :OwnerRoutes
   end
 end

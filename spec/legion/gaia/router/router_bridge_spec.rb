@@ -1,183 +1,226 @@
 # frozen_string_literal: true
 
+require 'spec_helper'
+
 RSpec.describe Legion::Gaia::Router::RouterBridge do
+  subject(:bridge) do
+    described_class.new(channel_registry: channel_registry, allowed_worker_ids: %w[worker-a worker-b])
+  end
+
   let(:channel_registry) { Legion::Gaia::ChannelRegistry.new }
   let(:cli_adapter) do
     adapter = Legion::Gaia::Channels::CliAdapter.new
     adapter.start
     adapter
   end
-
-  subject(:bridge) { described_class.new(channel_registry: channel_registry) }
+  let(:session) { Legion::Extensions::Mesh::Helpers::GaiaRouter.session(role: :router) }
+  let(:input_frame) do
+    Legion::Gaia::InputFrame.new(
+      content: 'hello', channel_id: :teams,
+      auth_context: { aad_object_id: 'oid-1', tenant_id: 'tenant-1', identity: 'untrusted-alias' },
+      metadata: { conversation_id: 'conv-1' }
+    )
+  end
+  let(:cli_frame) do
+    Legion::Gaia::InputFrame.new(
+      content: 'private', channel_id: :cli, principal_id: 'principal-a',
+      session_continuity_id: 'session-a', auth_context: { identity: 'alias', token: 'do not forward' }
+    )
+  end
 
   before do
-    channel_registry.register(cli_adapter)
+    Legion::Gaia::BondRegistry.reset!
+    channel_registry.register(adapter: cli_adapter)
   end
 
-  describe '#start / #stop' do
-    it 'tracks started state' do
-      expect(bridge.started?).to be false
-      bridge.start
-      expect(bridge.started?).to be true
+  after do
+    bridge.stop
+    Legion::Gaia.shutdown if Legion::Gaia.started?
+    Legion::Gaia::BondRegistry.reset!
+  end
+
+  def send_request(frame:, **)
+    owner = frame.authenticated_identity
+    bridge.worker_routing.register(identity: owner, worker_id: 'worker-a')
+    sent = nil
+    expect(session).to receive(:publish_input) do |frame:, worker_id:, **|
+      expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
+      expect(worker_id).to eq('worker-a')
+      expect(Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_frame?(role: :agent, payload: frame)).to be(true)
+      sent = Legion::JSON.load(Legion::JSON.dump(frame))
+      { success: true }
+    end
+    result = bridge.route_inbound(input_frame: frame)
+    expect(result).to include(success: true, routed: true, worker_id: 'worker-a', frame_id: frame.id)
+    expect(result).not_to have_key(:delivered)
+    expect(sent[:auth_context]).not_to have_key(:token)
+    {
+      id: 'answer', in_reply_to: frame.id, content: 'response text', content_type: :text,
+      channel_id: frame.channel_id, worker_id: 'worker-a', route_token: sent.fetch(:route_token),
+      session_continuity_id: frame.session_continuity_id, metadata: { identity: owner }
+    }
+  end
+
+  it 'owns only a Mesh attachment for its lifetime' do
+    expect(bridge.started?).to be(false)
+    bridge.start
+    expect(bridge.started?).to be(true)
+    expect(session.active?).to be(true)
+    bridge.stop
+    expect(bridge.started?).to be(false)
+    expect(session.active?).to be(false)
+  end
+
+  it 'returns not_started before activation' do
+    expect(bridge.route_inbound(input_frame: input_frame)).to include(routed: false, reason: :not_started)
+    expect(bridge.route_outbound(payload: {})).to include(delivered: false, reason: :not_started)
+  end
+
+  context 'with an attached router' do
+    before { bridge.start }
+
+    it 'rejects an unassigned route without retaining the frame or promising later delivery' do
+      expect(Legion::Gaia::OfflineHandler).not_to receive(:handle_offline_delivery)
+      expect(channel_registry).not_to receive(:deliver)
+      expect(session).not_to receive(:publish_input)
+      expect(bridge.route_inbound(input_frame: input_frame))
+        .to include(success: false, routed: false, reason: :worker_not_found, queued: false)
+      expect(Legion::Gaia::OfflineHandler.pending_count(worker_id: 'teams:tenant-1:oid-1')).to eq(0)
       bridge.stop
-      expect(bridge.started?).to be false
-    end
-  end
-
-  describe '#route_inbound' do
-    let(:input_frame) do
-      Legion::Gaia::InputFrame.new(
-        content: 'hello',
-        channel_id: :teams,
-        auth_context: { aad_object_id: 'oid-1', identity: 'oid-1' }
-      )
+      expect(Legion::Gaia::OfflineHandler.pending_count(worker_id: 'teams:tenant-1:oid-1')).to eq(0)
     end
 
-    it 'returns not_started when bridge not started' do
-      result = bridge.route_inbound(input_frame)
-      expect(result[:routed]).to be false
-      expect(result[:reason]).to eq(:not_started)
+    it 'routes the native tenant identity to the registered worker only' do
+      bridge.worker_routing.register(identity: 'untrusted-alias', worker_id: 'worker-b')
+      result = send_request(frame: input_frame)
+      expect(result[:metadata]).to eq(identity: 'teams:tenant-1:oid-1')
     end
 
-    context 'when started' do
-      before { bridge.start }
-
-      it 'returns worker_not_found when no route exists' do
-        result = bridge.route_inbound(input_frame)
-        expect(result[:routed]).to be false
-        expect(result[:reason]).to eq(:worker_not_found)
-        expect(result[:queued]).to be true
-        expect(Legion::Gaia::OfflineHandler.pending_count('oid-1')).to eq(1)
+    it 'reports a failed handoff without claiming a route or creating a usable reply token' do
+      bridge.worker_routing.register(identity: 'principal-a', worker_id: 'worker-a')
+      sent = nil
+      expect(session).to receive(:publish_input) do |frame:, **|
+        sent = frame
+        { success: false, reason: :no_transport }
       end
-
-      it 'routes to registered worker' do
-        bridge.worker_routing.register(identity: 'oid-1', worker_id: 'worker-a')
-        result = bridge.route_inbound(input_frame)
-        expect(result[:routed]).to be true
-        expect(result[:worker_id]).to eq('worker-a')
-        expect(result[:transport]).to eq(:mock)
-      end
-
-      it 'routes by explicit principal rather than a conflicting alias' do
-        bridge.worker_routing.register(identity: 'principal-a', worker_id: 'worker-a')
-        bridge.worker_routing.register(identity: 'alias', worker_id: 'worker-b')
-        frame = Legion::Gaia::InputFrame.new(content: 'private', channel_id: :cli,
-                                             principal_id: 'principal-a', auth_context: { identity: 'alias' })
-        expect(bridge.route_inbound(frame)[:worker_id]).to eq('worker-a')
-      end
-    end
-  end
-
-  describe '#route_outbound' do
-    let(:payload) do
-      {
-        id: 'frame-1',
-        content: 'response text',
-        content_type: :text,
-        channel_id: :cli,
-        metadata: {}
-      }
+      expect(bridge.route_inbound(input_frame: cli_frame)).to include(routed: false, reason: :no_transport)
+      forged = { id: 'reply', content: 'private', channel_id: :cli, in_reply_to: cli_frame.id,
+                 route_token: sent[:route_token], worker_id: 'worker-a', metadata: { identity: 'principal-a' },
+                 session_continuity_id: 'session-a' }
+      expect(bridge.route_outbound(payload: forged, session: session)).to include(delivered: false)
+      expect(cli_adapter.last_output).to be_nil
     end
 
-    it 'returns not_started when bridge not started' do
-      result = bridge.route_outbound(payload)
-      expect(result[:delivered]).to be false
+    it 'refuses missing, conflicting and revoked identities before routing' do
+      expect(session).not_to receive(:publish_input)
+      missing = Legion::Gaia::InputFrame.new(channel_id: :teams, content: 'hello', auth_context: { identity: 'alias' })
+      expect(bridge.route_inbound(input_frame: missing)).to include(routed: false, reason: :unauthorized_identity)
+      inconsistent = input_frame.with(metadata: { tenant_id: 'different' })
+      expect(bridge.route_inbound(input_frame: inconsistent)).to include(routed: false, reason: :invalid_frame)
+      Legion::Gaia::BondRegistry.record_bond_state!(identity: 'principal-a', state: :revoked)
+      expect(bridge.route_inbound(input_frame: cli_frame)).to include(routed: false, reason: :unauthorized_identity)
     end
 
-    context 'when started' do
-      before { bridge.start }
-
-      it 'delivers through channel adapter' do
-        result = bridge.route_outbound(payload)
-        expect(result[:delivered]).to be true
-        expect(result[:channel_id]).to eq(:cli)
-      end
-
-      it 'marks adapter error hashes as undelivered' do
-        failing_adapter = instance_double(Legion::Gaia::Channels::TeamsAdapter,
-                                          channel_id: :teams,
-                                          started?: true)
-        channel_registry.register(failing_adapter)
-        failing_payload = payload.merge(channel_id: :teams,
-                                        metadata: { conversation_id: 'conv-1',
-                                                    tenant_id: 'tenant' })
-
-        allow(failing_adapter).to receive(:translate_outbound).and_return({ type: 'text', text: 'response text' })
-        allow(failing_adapter).to receive(:deliver).with({ type: 'text', text: 'response text' },
-                                                         conversation_id: 'conv-1', tenant_id: 'tenant').and_return(
-                                                           { error: :no_conversation_reference }
-                                                         )
-
-        result = bridge.route_outbound(failing_payload)
-        expect(result[:delivered]).to be false
-        expect(result[:error]).to eq(:no_conversation_reference)
-        expect(result[:channel_id]).to eq(:teams)
-        expect(result[:frame_id]).to eq('frame-1')
-      end
-
-      it 'returns no_adapter for unknown channel' do
-        result = bridge.route_outbound(payload.merge(channel_id: :unknown))
-        expect(result[:delivered]).to be false
-        expect(result[:reason]).to eq(:no_adapter)
-      end
-
-      it 'returns no_adapter for channel without adapter' do
-        result = bridge.route_outbound({ content: 'x', channel_id: :nonexistent, content_type: :text })
-        expect(result[:delivered]).to be false
-        expect(result[:reason]).to eq(:no_adapter)
-      end
+    it 'delivers a reply through its original channel once, keyed by principal and not an alias' do
+      bridge.worker_routing.register(identity: 'alias', worker_id: 'worker-b')
+      payload = send_request(frame: cli_frame)
+      expect(bridge.route_outbound(payload: payload, session: session))
+        .to include(success: true, delivered: true, channel_id: :cli, frame_id: 'answer')
+      expect(bridge.route_outbound(payload: payload, session: session))
+        .to include(delivered: false, reason: :unmatched_reply)
+      expect(cli_adapter.drain_output).to eq(['response text'])
     end
-  end
 
-  describe '#start with transport available' do
-    it 'subscribes the outbound queue and routes delivered payloads' do
-      outbound_queue = double('OutboundQueue')
-      outbound_class = double('OutboundClass', new: outbound_queue)
-      delivery_info = double('delivery_info', delivery_tag: 'tag-1')
-      payload = Legion::JSON.dump({ id: 'frame-2', content: 'hello', content_type: :text, channel_id: :cli })
-
-      stub_const('Legion::Gaia::Router::Transport', Module.new)
-      stub_const('Legion::Gaia::Router::Transport::Queues', Module.new)
-      stub_const('Legion::Gaia::Router::Transport::Queues::Outbound', outbound_class)
-      allow(bridge).to receive(:transport_available?).and_return(true)
-      allow(outbound_queue).to receive(:subscribe) do |manual_ack:, block:, &handler|
-        expect(manual_ack).to be true
-        expect(block).to be false
-        handler.call(delivery_info, nil, payload)
-        double('consumer', cancel: true)
+    it 'prevents a worker from replacing the owner or selecting another destination' do
+      payload = send_request(frame: cli_frame)
+      invalid = [{ worker_id: 'worker-b' }, { worker_id: 'unlisted' }, { in_reply_to: 'other' },
+                 { route_token: 'b' * 64 }, { session_continuity_id: 'other' }, { channel_id: :teams },
+                 { metadata: { identity: 'other' } }, { metadata: { identity: 'principal-a', proactive: true } },
+                 { metadata: { identity: 'principal-a', conversation_id: 'other' } }]
+      invalid.each do |changes|
+        expect(bridge.route_outbound(payload: payload.merge(changes), session: session))
+          .to include(success: false, delivered: false, reason: :unmatched_reply)
       end
-      allow(outbound_queue).to receive(:acknowledge)
-      allow(outbound_queue).to receive(:reject)
+      expect(cli_adapter.last_output).to be_nil
+      expect(bridge.route_outbound(payload: payload, session: session)).to include(delivered: true)
+    end
 
+    it 'rejects late replies after removal even when the same worker is registered again' do
+      payload = send_request(frame: cli_frame)
+      bridge.worker_routing.unregister(identity: 'principal-a')
+      bridge.worker_routing.register(identity: 'principal-a', worker_id: 'worker-a')
+      expect(bridge.route_outbound(payload: payload, session: session)).to include(delivered: false)
+      expect(cli_adapter.last_output).to be_nil
+    end
+
+    it 'rechecks lifecycle policy at delivery' do
+      payload = send_request(frame: cli_frame)
+      Legion::Gaia::BondRegistry.record_bond_state!(identity: 'principal-a', state: :terminating)
+      expect(bridge.route_outbound(payload: payload, session: session)).to include(delivered: false)
+      expect(cli_adapter.last_output).to be_nil
+    end
+
+    it 'does not let an old attachment or a prior reply token cross a restart' do
+      payload = send_request(frame: cli_frame)
+      old_session = session
+      bridge.stop
       bridge.start
-
-      expect(cli_adapter.last_output).to eq('hello')
-      expect(outbound_queue).to have_received(:acknowledge).with('tag-1')
+      current = Legion::Extensions::Mesh::Helpers::GaiaRouter.session(role: :router)
+      expect(current).not_to equal(old_session)
+      expect(bridge.route_outbound(payload: payload, session: old_session))
+        .to include(delivered: false, reason: :stale_session)
+      expect(bridge.route_outbound(payload: payload, session: current)).to include(delivered: false)
+      expect(cli_adapter.last_output).to be_nil
     end
 
-    it 'requeues outbound payloads when delivery fails' do
-      outbound_queue = double('OutboundQueue')
-      outbound_class = double('OutboundClass', new: outbound_queue)
-      delivery_info = double('delivery_info', delivery_tag: 'tag-2')
-      payload = Legion::JSON.dump({ id: 'frame-3', content: 'hello', content_type: :text, channel_id: :missing })
+    it 'reports an adapter error and retains authorization for an explicit retry' do
+      adapter = instance_double(Legion::Gaia::Channels::TeamsAdapter, channel_id: :teams, started?: true)
+      channel_registry.register(adapter: adapter)
+      payload = send_request(frame: input_frame)
+      allow(adapter).to receive(:translate_outbound).and_return({ type: 'text', text: 'response text' })
+      expect(adapter).to receive(:deliver).twice.with(
+        rendered_content: { type: 'text', text: 'response text' }, conversation_id: 'conv-1', tenant_id: 'tenant-1'
+      ).and_return({ error: :no_conversation_reference }, { delivered: true })
 
-      stub_const('Legion::Gaia::Router::Transport', Module.new)
-      stub_const('Legion::Gaia::Router::Transport::Queues', Module.new)
-      stub_const('Legion::Gaia::Router::Transport::Queues::Outbound', outbound_class)
-      allow(bridge).to receive(:transport_available?).and_return(true)
-      allow(outbound_queue).to receive(:subscribe) do |manual_ack:, block:, &handler|
-        expect(manual_ack).to be true
-        expect(block).to be false
-        handler.call(delivery_info, nil, payload)
-        double('consumer', cancel: true)
-      end
-      allow(outbound_queue).to receive(:acknowledge)
-      allow(outbound_queue).to receive(:reject)
-
-      bridge.start
-
-      expect(outbound_queue).not_to have_received(:acknowledge)
-      expect(outbound_queue).to have_received(:reject).with('tag-2', requeue: true)
+      result = bridge.route_outbound(payload: payload, session: session)
+      expect(result).to include(success: false, delivered: false, error: :no_conversation_reference,
+                                channel_id: :teams, frame_id: 'answer')
+      expect(bridge.route_outbound(payload: payload, session: session)).to include(delivered: true)
     end
+
+    it 'consumes the reply token only when the Teams request has a successful status' do
+      adapter = instance_double(Legion::Gaia::Channels::TeamsAdapter, channel_id: :teams, started?: true)
+      channel_registry.register(adapter: adapter)
+      payload = send_request(frame: input_frame)
+      allow(adapter).to receive(:translate_outbound).and_return({ type: 'text', text: 'response text' })
+      expect(adapter).to receive(:deliver).twice.with(
+        rendered_content: { type: 'text', text: 'response text' }, conversation_id: 'conv-1', tenant_id: 'tenant-1'
+      ).and_return({ status: 401, result: {} }, { status: 200, result: { id: 'sent' } })
+
+      expect(bridge.route_outbound(payload: payload, session: session)).to include(success: false, delivered: false)
+      expect(bridge.route_outbound(payload: payload, session: session)).to include(success: true, delivered: true)
+      expect(bridge.route_outbound(payload: payload, session: session))
+        .to include(delivered: false, reason: :unmatched_reply)
+    end
+
+    it 'reports an unavailable adapter to the Mesh consumer' do
+      payload = send_request(frame: cli_frame.with(channel_id: :unknown))
+      expect(bridge.route_outbound(payload: payload, session: session))
+        .to include(delivered: false, reason: :no_adapter)
+    end
+  end
+
+  it 'relays authenticated router input before local interpretation and rejects recursive Mesh calls' do
+    Legion::Gaia.boot(mode: :router)
+    router = Legion::Gaia.router_bridge
+    router.worker_routing.register(identity: 'principal-a', worker_id: 'worker-a')
+    expect(Legion::Gaia).not_to receive(:understand_frame)
+    expect(session).to receive(:publish_input).once.and_return(success: true)
+    expect(Legion::Gaia.ingest(input_frame: cli_frame)).to include(routed: true, ingested: false)
+    expect(Legion::Gaia.ingest(input_frame: cli_frame, mesh_session: session))
+      .to include(ingested: false, reason: :stale_session)
+    Legion::Gaia.shutdown
+    expect(session.active?).to be(false)
+    expect(router.worker_routing.size).to eq(0)
   end
 end

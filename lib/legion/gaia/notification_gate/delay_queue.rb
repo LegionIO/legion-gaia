@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   module Gaia
     class NotificationGate
       class DelayQueue
+        include Legion::Logging::Helper
+
         attr_reader :max_size, :max_delay
 
         def initialize(max_size: 100, max_delay: 14_400)
@@ -39,7 +43,7 @@ module Legion
           @mutex.synchronize { @entries.dup }
         end
 
-        def erase_identity(identity:)
+        def erase_identity!(identity:, **)
           return 0 if identity.to_s.empty?
 
           @mutex.synchronize do
