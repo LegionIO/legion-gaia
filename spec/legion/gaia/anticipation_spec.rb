@@ -109,6 +109,15 @@ RSpec.describe Legion::Gaia::Anticipation do
       .to include(resolved: false, reason: :not_found)
   end
 
+  it 'does not grade a stale prediction on a miss or an empty hit' do
+    allow(alice_runner).to receive(:prediction).and_return({ found: false, prediction: prediction }, { found: true })
+    expect(alice_runner).not_to receive(:resolve_prediction)
+    2.times do
+      expect(described_class.resolve(identity: 'alice', prediction_id: 'p1', actual: 'yes', conversation_id: 'c1'))
+        .to include(resolved: false, reason: :not_found)
+    end
+  end
+
   it 'defers negative anticipations using this humans live empathy state' do
     prediction[:emotional_context] = { valence: -0.6 }
     empathy = double('live empathy', perspective_take: { model: { emotional_state: :stressed } })

@@ -1,6 +1,13 @@
 # frozen_string_literal: true
 
 RSpec.describe Legion::Gaia::Settings do
+  describe '.effective' do
+    it 'uses both shutdown defaults when the configured value is not a hash' do
+      settings = described_class.effective(configured: { shutdown: false }, connected: true)
+      expect(settings[:shutdown]).to eq(described_class.default[:shutdown])
+    end
+  end
+
   describe '.default' do
     subject(:settings) { described_class.default }
 

@@ -14,6 +14,7 @@
 - Preserve original exceptions in framework reporting. Use the public structured model interface with standard routing, auditing and metering.
 
 ### Fixed
+- Clean up a routed input only after its reservation succeeds. Preserve the original error and let an uncommitted delivery retry.
 - Keep feedback replay protection and ambiguous delivery detection after receipt eviction and restart. Erasure removes the retained owner-scoped digests.
 - Reject stale results after cancellation, corrections, revoked access, shutdown and lease expiry. Keep model calls outside database transactions.
 

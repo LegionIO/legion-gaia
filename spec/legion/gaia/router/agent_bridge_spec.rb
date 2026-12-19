@@ -138,6 +138,24 @@ RSpec.describe Legion::Gaia::Router::AgentBridge do
         .to include(published: false, reason: :unmatched_reply)
     end
 
+    it 'preserves the original error if a route cannot be prepared' do
+      token = payload.fetch(:route_token)
+      allow(token).to receive(:dup).and_raise(IOError, 'route token copy failed')
+      expect { bridge.ingest_from_payload(payload: payload, session: session) }
+        .to raise_error(IOError, 'route token copy failed')
+      expect(Legion::Gaia.sensory_buffer).to be_empty
+      expect(bridge.ingest_from_payload(payload: payload.merge(route_token: 'b' * 64), session: session))
+        .to include(ingested: true)
+    end
+
+    it 'releases an uncommitted route and preserves the ingestion error for the caller' do
+      allow(Legion::Gaia).to receive(:ingest).and_raise(IOError, 'ingestion failed')
+      expect { bridge.ingest_from_payload(payload: payload, session: session) }
+        .to raise_error(IOError, 'ingestion failed')
+      allow(Legion::Gaia).to receive(:ingest).and_call_original
+      expect(bridge.ingest_from_payload(payload: payload, session: session)).to include(ingested: true)
+    end
+
     it 'does not install routes from caller arguments and releases rejected reservations' do
       forged = Legion::Gaia::InputFrame.new(id: 'frame-1', content: 'example', channel_id: :teams,
                                             principal_id: 'principal-a')

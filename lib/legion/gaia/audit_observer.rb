@@ -23,7 +23,9 @@ module Legion
       def process_event(payload = nil, event: payload, **)
         return unless event.is_a?(Hash)
 
-        requested_by = event[:caller][:requested_by] if event[:caller].is_a?(Hash)
+        caller = event[:caller]
+        requested_by = caller.is_a?(Hash) ? caller[:requested_by] : nil
+        identity = nil
         if requested_by.is_a?(Hash) && requested_by[:type].to_s == 'human'
           identity = requested_by[:principal_id]
           unless Legion::Gaia::Mind::Store.valid_id?(value: identity)

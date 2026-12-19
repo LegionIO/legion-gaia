@@ -66,8 +66,9 @@ module Legion
         values[:connected] = connected
         cadence = Float(values[:heartbeat_interval], exception: false)
         values[:heartbeat_interval] = cadence&.finite? && cadence.positive? ? cadence : defaults[:heartbeat_interval]
+        shutdown = values[:shutdown].is_a?(Hash) ? values[:shutdown] : {}
         values[:shutdown] = defaults[:shutdown].to_h do |key, fallback|
-          candidate = Float(values[:shutdown][key], exception: false) if values[:shutdown].is_a?(Hash)
+          candidate = Float(shutdown[key], exception: false)
           [key, candidate&.finite? && candidate.positive? ? candidate : fallback]
         end
         limit = values[:pipeline_observation]

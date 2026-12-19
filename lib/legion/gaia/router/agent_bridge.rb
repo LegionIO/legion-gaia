@@ -88,10 +88,12 @@ module Legion
 
           # Interpretation may use a provider. Leave the lock before entering
           # GAIA and clean up only this reservation if the input never committed.
-          result = Legion::Gaia.ingest(input_frame: frame, mesh_session: session)
-          result.merge(success: result[:ingested] == true)
-        ensure
-          lock.synchronize { @pending.delete(frame.id) if @pending[frame.id].equal?(staged) }
+          begin
+            result = Legion::Gaia.ingest(input_frame: frame, mesh_session: session)
+            result.merge(success: result[:ingested] == true)
+          ensure
+            lock.synchronize { @pending.delete(frame.id) if @pending[frame.id].equal?(staged) }
+          end
         end
 
         def publish_reply(session, route, reservation, frame)

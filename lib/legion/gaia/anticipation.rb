@@ -98,7 +98,9 @@ module Legion
         end
 
         found = runner.prediction(prediction_id: prediction_id, identity: scope[:identity], agent_id: scope[:agent_id])
-        prediction = found[:prediction] if found[:found]
+        return { resolved: false, reason: :not_found } unless found[:found]
+
+        prediction = found[:prediction]
         unless prediction_matches?(prediction: prediction, scope: scope, conversation_id: conversation_id,
                                    context_key: context_key) && prediction[:prediction_id] == prediction_id
           return { resolved: false, reason: :not_found }

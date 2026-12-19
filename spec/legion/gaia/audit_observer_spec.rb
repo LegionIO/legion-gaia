@@ -96,6 +96,17 @@ RSpec.describe Legion::Gaia::AuditObserver do
     expect(observer.user_preferences(identity: 'B')).to eq({})
   end
 
+  it 'never attributes a missing or malformed caller to the previous human' do
+    event = audit_event(identity: 'owner', tool: 'lookup')
+    observer.process_event(event)
+    observer.process_event(event.except(:caller))
+    observer.process_event(event.merge(caller: 'owner'))
+    observer.process_event(event.merge(caller: { requested_by: 'owner' }))
+    expect(observer.user_preferences(identity: 'owner')).to include(count: 1)
+    expect(observer.tool_patterns_for(identity: 'owner')['lookup']).to include(count: 1)
+    expect(observer.tool_patterns['lookup']).to include(count: 3)
+  end
+
   it 'ignores malformed event fields without exposing an identity in the log' do
     expect(observer.log).to receive(:debug).with('[gaia:audit_observer] action=observe tools=1')
     event = audit_event(identity: 'private-owner', tool: 'private')
