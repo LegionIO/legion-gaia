@@ -84,16 +84,17 @@ RSpec.describe Legion::Gaia::PartnerModel do
     end
     result = described_class.build(identity: identity, synapses: candidates)
     expect(result.map { |slot| slot[:source_id] }).to eq(%w[s9 s8 s7 s6 s5 s4 s3])
-    allow(Legion::Gaia).to receive(:settings).and_return(partner_model: { max_slots: 3 })
-    expect(described_class.build(identity: identity, synapses: candidates).map do |slot|
-      slot[:source_id]
-    end).to eq(%w[s9 s8 s7])
+    Legion::Settings.with_overlay(gaia: { partner_model: { max_slots: 3 } }) do
+      result = described_class.build(identity: identity, synapses: candidates)
+      expect(result.map { |slot| slot[:source_id] }).to eq(%w[s9 s8 s7])
+    end
   end
 
   it 'does not let a setting bypass the working-memory hard bound' do
-    allow(Legion::Gaia).to receive(:settings).and_return(partner_model: { max_slots: 1000 })
     candidates = 20.times.map { |index| synapse(id: "s#{index}", domain: "d#{index}") }
-    expect(described_class.build(identity: identity, synapses: candidates).size).to eq(7)
+    Legion::Settings.with_overlay(gaia: { partner_model: { max_slots: 1000 } }) do
+      expect(described_class.build(identity: identity, synapses: candidates).size).to eq(7)
+    end
   end
 
   it 'discloses observe-only evidence without injecting it into working memory' do

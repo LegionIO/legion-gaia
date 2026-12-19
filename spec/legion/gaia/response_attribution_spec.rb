@@ -57,6 +57,10 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
                                    observation: { feedback_id: 'f1', advisory_id: 'a1' }.merge(observation))
   end
 
+  def with_attribution(**policy, &)
+    Legion::Settings.with_overlay(gaia: { learning: { attribution: policy } }, &)
+  end
+
   it 'does not grade a proposal, missing applied IDs, or IDs not selected for this human' do
     propose
     expect(feedback).to include(claimed: false, reason: :unmatched)
@@ -151,34 +155,108 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     expect(described_class.status_for(identity: 'alice')).to include(uncertain: 1, completed: 0)
   end
 
-  it 'bounds ordinary receipts per owner without losing a correction or reopening a stale claim' do
-    stub_const('Legion::Gaia::ResponseAttribution::MAX_RECENT_RECEIPTS', 2)
+  it 'applies a smaller proposal limit at the next registration for that owner only' do
+    propose(identity: 'bob')
+    %w[a1 a2 a3].each { |id| propose(advisory_id: id) }
+    with_attribution(max_proposals: 1) do
+      expect(propose(advisory_id: 'a4')).to include(registered: true)
+      %w[a1 a2 a3].each do |id|
+        expect(deliver(advisory_id: id)).to include(recorded: false, reason: :unknown_advisory)
+      end
+      expect(deliver(advisory_id: 'a4')).to include(recorded: true)
+      expect(deliver(identity: 'bob')).to include(recorded: true)
+    end
+  end
+
+  it 'validates the index limit before claiming or persisting feedback' do
     propose
     deliver
-    feedback(corrected_constraint: 'Use plain text')
-    described_class.complete_feedback(identity: 'alice', advisory_id: 'a1', feedback_id: 'f1', store: store)
-    propose(advisory_id: 'a2', exchange_id: 'e2')
-    deliver(advisory_id: 'a2')
-    feedback(advisory_id: 'a2', feedback_id: 'f2')
-    3.upto(8) do |index|
-      propose(advisory_id: "a#{index}", exchange_id: "e#{index}")
-      deliver(advisory_id: "a#{index}")
+    before_claim = store.rows.values.first[:content]
+    with_attribution(max_corrections: 0) do
+      expect { feedback(explicit_feedback: :negative) }.to raise_error(ArgumentError, /max_corrections/)
     end
-    propose(advisory_id: 'pending')
+    expect(store.rows.values.first[:content]).to eq(before_claim)
+    expect(described_class.status_for(identity: 'alice')).to include(pending: 1, uncertain: 0)
+    expect(feedback(explicit_feedback: :negative)).to include(claimed: true)
+  end
+
+  it 'narrows indexed corrections on read and preserves retired identifiers after restart' do
+    corrections = lambda do
+      described_class.corrections_for(identity: 'alice', conversation_id: 'c1').map { |item| item[:trace_id] }
+    end
+    1.upto(3) do |i|
+      propose(advisory_id: "a#{i}", exchange_id: "e#{i}")
+      deliver(advisory_id: "a#{i}")
+      feedback(advisory_id: "a#{i}", feedback_id: "f#{i}", corrected_constraint: "correction #{i}")
+      described_class.complete_feedback(identity: 'alice', advisory_id: "a#{i}", feedback_id: "f#{i}", store: store)
+    end
+    expect(corrections.call).to eq(%w[feedback:f3 feedback:f2 feedback:f1])
+    with_attribution(max_corrections: 1) { expect(corrections.call).to eq(['feedback:f3']) }
+    expect(corrections.call).to eq(%w[feedback:f3 feedback:f2 feedback:f1])
+
+    with_attribution(max_recent_receipts: 1, max_corrections: 1) do
+      propose(advisory_id: 'a4', exchange_id: 'e4')
+      expect(deliver(advisory_id: 'a4')).to include(recorded: true)
+    end
+    expect(corrections.call).to eq(['feedback:f3'])
     described_class.reset!
     expect(described_class.from_apollo(store: store)).to be(true)
-    expect(described_class.status_for(identity: 'alice')).to include(pending: 2, uncertain: 1, completed: 1)
-    expect(feedback(advisory_id: 'a2', feedback_id: 'f3')).to include(reason: :uncertain)
-    expect(feedback(advisory_id: 'a4', feedback_id: 'f4')).to include(reason: :unmatched)
-    expect(feedback(advisory_id: nil, conversation_id: 'c1',
-                    feedback_id: 'f5')).to include(reason: :missing_correlation)
-    expect(deliver(advisory_id: 'pending')).to include(reason: :unknown_advisory)
-    expect(described_class.corrections_for(identity: 'alice', conversation_id: 'c1').first
-                          .dig(:content_payload, :corrected_constraint)).to eq('Use plain text')
+    expect(corrections.call).to eq(['feedback:f3'])
+    expect(propose).to include(reason: :duplicate_advisory)
+    expect(feedback(advisory_id: 'a4', feedback_id: 'f2')).to include(reason: :duplicate_feedback)
+    expect(feedback(advisory_id: 'a4', feedback_id: 'f4')).to include(claimed: true)
+  end
+
+  it 'bounds explicit corrections on new claims and on hydration independently from receipt retention' do
+    with_attribution(max_corrections: 1) do
+      1.upto(3) do |i|
+        propose(advisory_id: "a#{i}", exchange_id: "e#{i}")
+        deliver(advisory_id: "a#{i}")
+        expect(feedback(advisory_id: "a#{i}", feedback_id: "f#{i}", explicit_feedback: :negative))
+          .to include(claimed: true)
+      end
+    end
+    expect(described_class.corrections_for(identity: 'alice', conversation_id: 'c1').map { |row| row[:trace_id] })
+      .to eq(['feedback:f3'])
+    described_class.reset!
+    with_attribution(max_recent_receipts: 1, max_corrections: 2) do
+      expect(described_class.from_apollo(store: store)).to be(true)
+    end
+    expect(described_class.corrections_for(identity: 'alice', conversation_id: 'c1').map { |row| row[:trace_id] })
+      .to eq(%w[feedback:f3 feedback:f2])
+    expect(described_class.status_for(identity: 'alice')).to include(uncertain: 3)
+    expect(feedback(feedback_id: 'retry')).to include(reason: :uncertain)
+  end
+
+  it 'bounds ordinary receipts per owner without losing a correction or reopening a stale claim' do
+    with_attribution(max_recent_receipts: 2) do
+      propose
+      deliver
+      feedback(corrected_constraint: 'Use plain text')
+      described_class.complete_feedback(identity: 'alice', advisory_id: 'a1', feedback_id: 'f1', store: store)
+      propose(advisory_id: 'a2', exchange_id: 'e2')
+      deliver(advisory_id: 'a2')
+      feedback(advisory_id: 'a2', feedback_id: 'f2')
+      3.upto(8) do |index|
+        propose(advisory_id: "a#{index}", exchange_id: "e#{index}")
+        deliver(advisory_id: "a#{index}")
+      end
+      propose(advisory_id: 'pending')
+      described_class.reset!
+      expect(described_class.from_apollo(store: store)).to be(true)
+      expect(described_class.status_for(identity: 'alice')).to include(pending: 2, uncertain: 1, completed: 1)
+      expect(feedback(advisory_id: 'a2', feedback_id: 'f3')).to include(reason: :uncertain)
+      expect(feedback(advisory_id: 'a4', feedback_id: 'f4')).to include(reason: :unmatched)
+      expect(feedback(advisory_id: nil, conversation_id: 'c1',
+                      feedback_id: 'f5')).to include(reason: :missing_correlation)
+      expect(deliver(advisory_id: 'pending')).to include(reason: :unknown_advisory)
+      expect(described_class.corrections_for(identity: 'alice', conversation_id: 'c1').first
+                            .dig(:content_payload, :corrected_constraint)).to eq('Use plain text')
+    end
   end
 
   context 'when a receipt leaves the live window' do
-    before { stub_const('Legion::Gaia::ResponseAttribution::MAX_RECENT_RECEIPTS', 1) }
+    around { |example| with_attribution(max_recent_receipts: 1) { example.run } }
 
     def reload_receipts(**)
       Legion::Gaia::ResponseAttribution.reset!

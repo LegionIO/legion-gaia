@@ -2,6 +2,7 @@
 
 require 'legion/json'
 require 'legion/logging/helper'
+require 'legion/gaia/settings'
 require 'legion/gaia/bond_registry'
 require 'legion/gaia/tracker_persistence'
 require 'legion/gaia/response_attribution/journal'
@@ -19,9 +20,6 @@ module Legion
       TAGS = %w[gaia response-attribution].freeze
       ID_FIELDS = %i[behavioral_synapse_ids trace_ids adjustment_ids].freeze
       DELIVERED_OUTCOMES = %w[returned sent acknowledged].freeze
-      MAX_PROPOSALS_PER_IDENTITY = 128
-      MAX_RECENT_RECEIPTS = 128
-      MAX_CORRECTIONS = 128
 
       @mutex = Mutex.new
       @states = {}
@@ -42,6 +40,7 @@ module Legion
                    reason: :identity_blocked }
         end
 
+        limit = Legion::Gaia.settings[:learning][:attribution][:max_proposals]
         @mutex.synchronize do
           state = state_for(identity: identity)
           return { registered: false, reason: :identity_erased } if state[:erased]
@@ -51,7 +50,7 @@ module Legion
           end
 
           proposals = state[:proposals]
-          proposals.shift if proposals.size >= MAX_PROPOSALS_PER_IDENTITY
+          proposals.shift while proposals.size >= limit
           proposals[advisory_id.to_s] = {
             advisory_id: advisory_id.to_s, identity: identity.to_s,
             conversation_id: identifier(value: conversation_id), exchange_id: identifier(value: exchange_id),
@@ -73,8 +72,9 @@ module Legion
                      reason: :identity_blocked }
           end
 
+          policy = Legion::Gaia.settings[:learning][:attribution]
           result = @mutex.synchronize do
-            prepare_receipt(advisory_id: advisory_id, identity: identity, applied: applied)
+            prepare_receipt(advisory_id: advisory_id, identity: identity, applied: applied, policy: policy)
           end
           return result unless result[:recorded]
 
@@ -93,6 +93,7 @@ module Legion
                      reason: :identity_blocked }
           end
 
+          limit = Legion::Gaia.settings[:learning][:attribution][:max_corrections]
           result = @mutex.synchronize { prepare_claim(identity: identity, observation: observation) }
           return result unless result[:claimed]
 
@@ -105,7 +106,7 @@ module Legion
             if receipt[:feedback_evidence][:source] == 'explicit'
               index = (@correction_receipts[identity.to_s] ||= [])
               index << receipt
-              index.shift if index.size > MAX_CORRECTIONS
+              index.shift(index.size - limit) if index.size > limit
             end
           end
 
@@ -199,10 +200,13 @@ module Legion
       def corrections_for(identity:, conversation_id: nil, context_key: nil, **)
         return [] if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
+        limit = Legion::Gaia.settings[:learning][:attribution][:max_corrections]
         @mutex.synchronize do
           next [] if @hydration_failed
 
-          Array(@correction_receipts[identity.to_s]).reverse_each.filter_map do |receipt|
+          index = Array(@correction_receipts[identity.to_s])
+          index = index.last(limit) if index.size > limit
+          index.reverse_each.filter_map do |receipt|
             next if receipt.fetch(:context_key, 'global') != (context_key || 'global')
 
             evidence = receipt[:feedback_evidence]

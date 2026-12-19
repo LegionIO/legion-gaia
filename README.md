@@ -360,6 +360,10 @@ gaia:
     follow_up:
       max_threads: 32
       max_episodes: 96
+    attribution:
+      max_proposals: 128
+      max_recent_receipts: 128
+      max_corrections: 128
     evidence:
       max_choices: 128
       max_outcomes: 128
@@ -458,7 +462,8 @@ Under `gaia.learning`, use the following controls.
 | Setting | Effect |
 |---|---|
 | `turn_salience`, `route_salience` | Salience from 0 to 1 for trusted `observe_turn` input and human messages received over HTTP, respectively. |
-| `follow_up` | Consider the latest 1–32 pending threads and 1–96 completed episodes per task. A smaller working window leaves stored evidence intact. |
+| `follow_up` | Consider up to 32 pending threads and 96 completed episodes by default. Each list supports 1–128 entries. Narrowing the working window leaves older evidence intact. |
+| `attribution` | Bound proposals, recent receipts and explicit corrections per owner. Each count is a positive integer. Unfinished claims and replay protection survive compaction. |
 | `evidence` | Use the latest 1–128 choices and 1–128 verified outcomes. A method needs at least `min_attempts` trials (1–128) and a score above `min_competence` (0–1). |
 | `context.max_projects`, `context.max_grants` | Admit up to 1–32 projects per owner and 1–16 in-memory grants per agent. Lower limits preserve existing projects and grants. A new project over quota returns `project_capacity` and the same turn may be retried. |
 | `context.max_prior_goals`, `context.max_recalled`, `context.max_directives` | Include 0–4 goals in the prior context, recall up to 1–6 records for answers and supply up to 1–7 directions. |

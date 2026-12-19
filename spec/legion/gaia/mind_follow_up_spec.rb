@@ -107,6 +107,38 @@ RSpec.describe Legion::Gaia::Mind::FollowUp do
     end
   end
 
+  it 'lets a larger window use more of the stored history and retain it across a narrower restart' do
+    pair(index: 0, focus: 'sources')
+    store.update(identity: owner) do |state, _token|
+      episodes = state.fetch(:contexts).first.fetch(:episodes)
+      template = episodes.first
+      95.times do |index|
+        episodes << template.merge(id: Digest::SHA256.hexdigest("pair-#{index}"),
+                                   conversation: Digest::SHA256.hexdigest("thread-#{index}"),
+                                   forecast_id: Digest::SHA256.hexdigest("forecast-#{index}"))
+      end
+      { recorded: true }
+    end
+
+    expanded = { gaia: { learning: { follow_up: { max_episodes: 97 } } } }
+    Legion::Settings.with_overlay(expanded) do
+      pair(index: 'extra', focus: 'sources')
+      expect(report.dig(:evaluation, :samples)).to eq(97)
+    end
+    expect(report.dig(:evaluation, :samples)).to eq(96)
+    pair(index: 'later', focus: 'sources')
+    Legion::Settings.with_overlay(expanded) { expect(report.dig(:evaluation, :samples)).to eq(97) }
+  end
+
+  it 'matches the oldest of 33 independent pending threads when the configured window includes it' do
+    Legion::Settings.with_overlay(gaia: { learning: { follow_up: { max_threads: 33 } } }) do
+      33.times { |index| anchor(index: index) }
+      expect(store.read(identity: owner)[:contexts].first[:threads].size).to eq(33)
+      answer(index: 0, focus: 'sources')
+      expect(report.dig(:evaluation, :samples)).to eq(1)
+    end
+  end
+
   it 'sends a recent bounded sample to Inference and preserves the full history for a policy rollback' do
     5.times { |index| pair(index: index, focus: 'sources') }
     with_forecast(max_episodes: 3) do

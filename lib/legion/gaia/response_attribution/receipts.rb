@@ -12,7 +12,7 @@ module Legion
 
         private
 
-        def prepare_receipt(advisory_id:, identity:, applied:)
+        def prepare_receipt(advisory_id:, identity:, applied:, policy:, **)
           state = @states[identity.to_s]
           id = advisory_id.to_s
           reason = receipt_rejection(identity: identity, state: state, advisory_id: id, applied: applied)
@@ -28,20 +28,20 @@ module Legion
           receipt = delivered_receipt(proposal: proposal, applied: applied, ids: ids)
           state[:receipts][id] = receipt
           state[:proposals].delete(id)
-          compact_receipts(identity: identity, state: state)
+          compact_receipts(identity: identity, state: state, policy: policy)
           changed!(state: state)
           { recorded: true, advisory_id: id, receipt: copy(value: receipt) }
         end
 
         # Never turn an interrupted claim back into a creditable response.
         # Retain corrections separately from the ordinary response window.
-        def compact_receipts(identity:, state:)
+        def compact_receipts(identity:, state:, policy:, **)
           records = state[:receipts]
-          return if records.size <= Legion::Gaia::ResponseAttribution::MAX_RECENT_RECEIPTS
+          return if records.size <= policy[:max_recent_receipts]
 
           corrections = records.select { |_, row| row.dig(:feedback_evidence, :source).to_s == 'explicit' }
-          keep = records.keys.last(Legion::Gaia::ResponseAttribution::MAX_RECENT_RECEIPTS) |
-                 corrections.keys.last(Legion::Gaia::ResponseAttribution::MAX_CORRECTIONS)
+          count = [policy[:max_corrections], corrections.size].min
+          keep = records.keys.last(policy[:max_recent_receipts]) | corrections.keys.last(count)
           return if keep.size == records.size
 
           state[:compacted] = true
@@ -52,6 +52,8 @@ module Legion
             retire_receipt!(identity: identity, state: state, receipt: row)
             true
           end
+          # A smaller window can retire a correction previously indexed under a larger one.
+          @correction_receipts[identity.to_s]&.select! { |row| records.key?(row[:advisory_id]) }
         end
 
         def receipt_rejection(identity:, state:, advisory_id:, applied:)

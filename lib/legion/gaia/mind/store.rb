@@ -25,7 +25,6 @@ module Legion
         CHOICE_ID = /\A[0-9a-f]{64}(?:\.\d+)?\z/
         FLAGS = [true, false].freeze
         MAX_PROJECTS = 32
-        MAX_RECORDS = 128
 
         private
 
@@ -103,7 +102,7 @@ module Legion
         end
 
         def records?(entries, &)
-          entries.is_a?(Array) && entries.size <= MAX_RECORDS && entries.all?(&)
+          entries.is_a?(Array) && entries.size <= Legion::Gaia::Settings::MIND_RECORD_LIMIT && entries.all?(&)
         end
 
         def count?(value)

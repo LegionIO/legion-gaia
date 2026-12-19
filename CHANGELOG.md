@@ -9,6 +9,7 @@
 - Include a disposable offline restart example, recorded multilingual fixtures and a decision explorer.
 
 ### Changed
+- Allow follow-up windows up to the 128-record snapshot limit. Configure per-owner proposal, receipt and correction limits while retaining replay checks and interrupted claims.
 - Apply the configured history, signal and pending outcome capacities, per-source workspace limits, route salience, concept page size and memory matching limits. Use Coldstart 0.1.7 to honor the observation window.
 - Withhold an unsupported forecast inquiry and its preparation when the evidence window changes. Preserve the original grades and cite only the trials Self scored.
 - Apply live GAIA settings for follow-up history, method evidence, context limits and behavior thresholds. Honor the Inference deadline and the Attention and Language limits on prior context without invalidating older snapshots.

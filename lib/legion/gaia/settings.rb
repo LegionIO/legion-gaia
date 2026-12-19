@@ -25,6 +25,8 @@ module Legion
 
       # The legacy host's buffer endpoint uses the same upper bound.
       SIGNAL_CAPACITY_CEILING = 1000
+      # Each record list in the version 1 mind snapshot has the same wire limit.
+      MIND_RECORD_LIMIT = 128
 
       module_function
 
@@ -97,13 +99,18 @@ module Legion
         {
           enabled: true, prepare_on_idle: true, understand_conversations: true,
           pursue_goals: true, ask_for_confirmation: false, turn_salience: 0.9, route_salience: 0.8,
-          follow_up: { max_threads: 32, max_episodes: 96 },
+          follow_up: default_follow_up,
+          attribution: { max_proposals: 128, max_recent_receipts: 128, max_corrections: 128 },
           evidence: { max_choices: 128, max_outcomes: 128, min_attempts: 2, min_competence: 0.5 },
           context: {
             max_projects: 32, max_grants: 16, max_prior_goals: 4, max_recalled: 6,
             max_directives: 7, observation_characters: 2048
           }
         }
+      end
+
+      def default_follow_up(**)
+        { max_threads: 32, max_episodes: 96 }
       end
 
       def default_behavior(**)
@@ -116,7 +123,7 @@ module Legion
       # Snapshot formats keep their hard bounds. Operators can narrow how much
       # evidence a decision uses without rewriting an existing relationship.
       def validate_learning!(policy)
-        unless policy.is_a?(Hash) && %i[follow_up evidence context].all? { |key| policy[key].is_a?(Hash) }
+        unless policy.is_a?(Hash) && %i[follow_up evidence context attribution].all? { |key| policy[key].is_a?(Hash) }
           raise ArgumentError, 'invalid gaia.learning settings'
         end
 
@@ -125,11 +132,13 @@ module Legion
         end
         fraction!(policy, :turn_salience)
         fraction!(policy, :route_salience)
-        limits!(policy[:follow_up], max_threads: 1..32, max_episodes: 1..96)
+        limits!(policy[:follow_up], max_threads: 1..MIND_RECORD_LIMIT, max_episodes: 1..MIND_RECORD_LIMIT)
+        limits!(policy[:attribution], max_proposals: 1.., max_recent_receipts: 1.., max_corrections: 1..)
         limits!(policy[:context], max_projects: 1..32, max_grants: 1..16, max_prior_goals: 0..4,
                                   max_recalled: 1..6, max_directives: 1..7, observation_characters: 1..2048)
         evidence = policy[:evidence]
-        limits!(evidence, max_choices: 1..128, max_outcomes: 1..128, min_attempts: 1..128)
+        limits!(evidence, max_choices: 1..MIND_RECORD_LIMIT, max_outcomes: 1..MIND_RECORD_LIMIT,
+                          min_attempts: 1..MIND_RECORD_LIMIT)
         fraction!(evidence, :min_competence)
       end
       private_class_method :validate_learning!

@@ -18,10 +18,6 @@ module Legion
       class FollowUp
         include Legion::Logging::Helper
 
-        # Storage ceilings are independent of the live working windows.
-        MAX_THREADS = 32
-        MAX_EPISODES = 96
-
         def initialize(context:, agenda:, **)
           @agenda = agenda
           @forecaster = Legion::Gaia::RunnerHost.new(runner_module: Legion::Extensions::Agentic::Learning::Runners::Forecast)
@@ -39,9 +35,9 @@ module Legion
           return if turn[:reaction] || turn[:preferences].any?
 
           if prior && (now - prior[:at]).between?(0, limits[:horizon_seconds]) && qualifies?(prior, turn)
-            append(prior, turn[:signals].first[:focus], token, now)
+            append(prior, turn[:signals].first[:focus], token, now, window)
           elsif turn[:signals].empty? && turn[:domain] != 'general' && !turn[:routing_only]
-            start(conversation, turn[:domain], now, token, limits[:horizon_seconds])
+            start(conversation, turn[:domain], now, token, limits[:horizon_seconds], window)
           end
         end
 
@@ -80,13 +76,20 @@ module Legion
           end
         end
 
-        def start(conversation, task, now, token, horizon)
+        # A smaller working window hides old evidence. Reserve one slot at a
+        # time so a temporary policy change cannot truncate an existing list.
+        def make_room(records, window, key)
+          capacity = [Legion::Gaia::Settings.default_follow_up[key], window[key]].max
+          records.shift if records.size >= capacity
+        end
+
+        def start(conversation, task, now, token, horizon, window)
           return if @episodes.any? { |row| row[:conversation] == conversation && row[:task] == task }
 
           # Freeze both hypotheses before the next human question. Other threads
           # may finish in between or the process may restart before the answer.
           result = forecast(task)
-          @threads.shift(@threads.size - MAX_THREADS + 1) if @threads.size >= MAX_THREADS
+          make_room(@threads, window, :max_threads)
           @threads << { conversation: conversation, task: task, at: now, forecast_id: token, horizon_seconds: horizon,
                         predicted: result[:focus], candidate: result[:candidate],
                         evidence_ids: result[:evidence_ids], baseline: result[:baseline] }
@@ -106,9 +109,9 @@ module Legion
             [prior[:task], 'general'].include?(signal[:domain])
         end
 
-        def append(anchor, actual, token, now)
+        def append(anchor, actual, token, now, window)
           task = anchor[:task]
-          @episodes.shift(@episodes.size - MAX_EPISODES + 1) if @episodes.size >= MAX_EPISODES
+          make_room(@episodes, window, :max_episodes)
           # Preserve old pending conversations without inventing a baseline.
           frozen = if anchor[:forecast_id]
                      anchor.merge(observed_at: now)

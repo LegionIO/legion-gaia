@@ -3,6 +3,7 @@
 require 'digest/sha2'
 require 'legion/json'
 require 'legion/logging/helper'
+require 'legion/gaia/settings'
 require 'legion/gaia/bond_registry'
 require 'legion/gaia/tracker_persistence'
 
@@ -45,6 +46,7 @@ module Legion
           Legion::Gaia::TrackerPersistence.write_lock.synchronize do
             # Refuse claims and writes until every tombstone has been checked.
             @mutex.synchronize { @hydration_failed = true }
+            policy = Legion::Gaia.settings[:learning][:attribution]
             entries = Legion::Gaia::TrackerPersistence.entries_for(
               store: store, tags: Legion::Gaia::ResponseAttribution::TAGS
             )
@@ -54,7 +56,7 @@ module Legion
                 snapshot = candidates.max_by do |data, updated_at, id|
                   [data[:erased] ? 1 : 0, data[:revision].to_i, updated_at, id]
                 end.first
-                restore_snapshot(identity: identity, snapshot: snapshot)
+                restore_snapshot(identity: identity, snapshot: snapshot, policy: policy)
               end
               @hydration_failed = false
             end
@@ -149,7 +151,7 @@ module Legion
             end
         end
 
-        def restore_snapshot(identity:, snapshot:)
+        def restore_snapshot(identity:, snapshot:, policy:, **)
           current = @states[identity]
           return if current && current[:erased]
           return if current && !snapshot[:erased] && current[:revision].to_i > snapshot[:revision].to_i
@@ -160,10 +162,11 @@ module Legion
             tombstones: restore_tombstones(rows: snapshot.fetch(:tombstones, [])),
             receipts: snapshot[:receipts].to_h { |key, value| [key.to_s, value] }
           }
-          compact_receipts(identity: identity, state: @states[identity])
-          @correction_receipts[identity] = @states[identity][:receipts].values.select do |receipt|
+          compact_receipts(identity: identity, state: @states[identity], policy: policy)
+          corrections = @states[identity][:receipts].values.select do |receipt|
             receipt[:feedback_evidence]&.dig(:source).to_s == 'explicit'
-          end.last(Legion::Gaia::ResponseAttribution::MAX_CORRECTIONS)
+          end
+          @correction_receipts[identity] = corrections.last([policy[:max_corrections], corrections.size].min)
         end
 
         def state_for(identity:)

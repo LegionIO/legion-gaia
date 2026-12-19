@@ -300,8 +300,9 @@ cannot assert a project or choose an owner by supplying a body field.
   a new measurement. The raw text of a user request still belongs to the serving client
   and its configured inference policy.
 - Apollo Local owns agent-scoped bonds, response journals, calibration and lifecycle
-  barriers. The journal keeps the latest 128 ordinary receipts, the latest 128 explicit
-  corrections and interrupted claims. After receipt eviction, it retains owner-scoped
+  barriers. By default the journal keeps the latest 128 ordinary receipts, the latest
+  128 explicit corrections and interrupted claims. Set `gaia.learning.attribution` to
+  change the working limits. Interrupted claims stay protected. After receipt eviction, it retains owner-scoped
   digests until erasure to detect reused identifiers and reject duplicate feedback.
   A missing or ambiguous reference is never assigned to the last response. Private tracker rows are
   excluded from general retrieval, embedding and promotion.

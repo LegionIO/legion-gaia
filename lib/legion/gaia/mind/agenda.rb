@@ -19,7 +19,6 @@ module Legion
         include Legion::Logging::Helper
 
         OPEN = %w[active proposed blocked].freeze
-        MAX_RECORDS = 128
 
         def initialize(agent_id:, state:, context:, **)
           @agent = agent_id
@@ -69,7 +68,7 @@ module Legion
         def record_outcome(event:, **)
           outcomes = @context[:outcomes]
           outcomes << event
-          outcomes.shift(outcomes.size - MAX_RECORDS) if outcomes.size > MAX_RECORDS
+          outcomes.shift if outcomes.size > Legion::Gaia::Settings::MIND_RECORD_LIMIT
           recent = outcomes.last(Legion::Gaia.settings[:learning][:evidence][:max_outcomes])
           candidate = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_practice(
             task: event[:task], outcomes: recent, now: Time.now.to_f, consumed_ids: @context[:consumed]
@@ -153,7 +152,7 @@ module Legion
           return [] unless candidate
 
           ids = candidate[:evidence_ids]
-          @context[:consumed] = (@context[:consumed] + ids).uniq.last(MAX_RECORDS)
+          @context[:consumed] = (@context[:consumed] + ids).uniq.last(Legion::Gaia::Settings::MIND_RECORD_LIMIT)
           ids.map do |id|
             { id: id, kind: 'skill_gap', domain: candidate[:task], focus: candidate[:focus],
               method: candidate[:target], source: 'verified', at: candidate[:latest_at] }
@@ -201,7 +200,7 @@ module Legion
           end
           choices = @context[:choices]
           choices << row
-          choices.shift(choices.size - MAX_RECORDS) if choices.size > MAX_RECORDS
+          choices.shift if choices.size > Legion::Gaia::Settings::MIND_RECORD_LIMIT
         end
 
         def forget_choices(signal)
