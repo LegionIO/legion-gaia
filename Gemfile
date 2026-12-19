@@ -28,7 +28,6 @@ gem 'rubocop'
 gem 'rubocop-legion'
 
 group :test do
-  gem 'legionio', '>= 1.9.52', require: false
   gem 'simplecov'
   gem 'sqlite3', '>= 2.0'
 end

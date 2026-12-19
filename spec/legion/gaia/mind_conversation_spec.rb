@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'legion/extensions'
-require 'legion/extensions/tick/runners/tick'
 
 RSpec.describe Legion::Gaia::Mind::Conversation do
   include_context 'a verified GAIA partnership'
@@ -262,7 +260,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
   end
 
   describe 'scheduled work' do
-    let(:goals) { Legion::Extensions::Agentic::Executive::Runners::Goals }
+    let(:goals) { Legion::Gaia::RunnerHost.new(runner_module: Legion::Extensions::Agentic::Executive::Runners::Goals) }
     let(:jobs) { [] }
 
     def scheduled_tick(**)
@@ -272,30 +270,15 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     let(:entered) { Queue.new }
     let(:release) { Queue.new }
 
-    it 'submits one Executive task through Ingress and Runner without passing the conversation' do
+    it 'hands one job to the scheduler without passing the conversation or starting inference' do
       teach
-      queued = []
-      allow(Legion::Dispatch).to receive(:submit) do |&operation|
-        queued << operation
-        true
-      end
-      expect(Legion::Runner::Status).to receive(:generate_task_id)
-        .with(hash_including(runner_class: goals, function: 'advance', source: 'lex-tick')).once.and_return(task_id: 42)
-      expect(Legion::Runner::Status).to receive(:update).with(task_id: 42, status: 'task.completed').once
-      check = instance_double(Legion::Transport::Messages::CheckSubtask, publish: nil)
-      expect(Legion::Transport::Messages::CheckSubtask).to receive(:new).once do |**message|
-        expect(message).to include(runner_class: goals, function: 'advance', task_id: 42)
-        expect(message.fetch(:original_args).keys).to contain_exactly(:tick, :started_at, :prepare_only, :task_id)
-        expect(message.fetch(:result)).to eq(success: true, status: :planned,
-                                             initiative: { status: :planned, stage: 'plan' })
-        check
-      end
-
-      expect(Legion::Extensions::Tick::Runners::Tick.heartbeat).to eq(success: true, status: :queued)
-      expect(queued.size).to eq(1)
+      scheduled_tick
+      expect(jobs.size).to eq(1)
+      expect(jobs.first.keys).to contain_exactly(:tick, :started_at, :prepare_only)
+      expect(jobs.first).to include(tick: be_a(Integer), started_at: be_a(String), prepare_only: false)
       expect(requests.filter_map { |input| input[:stage] }).to be_empty
-      expect(queued.first.call).to include(status: 'task.completed', task_id: 42)
-      expect(check).to have_received(:publish).once
+      expect(goals.advance(**jobs.first)).to eq(success: true, status: :planned,
+                                                initiative: { status: :planned, stage: 'plan' })
       expect(requests.filter_map { |input| input[:stage] }).to eq(['plan'])
     end
 

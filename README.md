@@ -149,8 +149,9 @@ time and a preparation-only flag. Tick submits the job through the host dispatch
 and Ingress. Executive runs `Goals.advance` through LegionIO Runner. Only Executive
 selects, reserves and completes a step. The heartbeat can continue during model I/O.
 
-A bare `Legion::Gaia.heartbeat` only runs the tick. The offline example drives the
-Executive runner explicitly with the development host. Use `gaia.heartbeat_interval`
+A bare `Legion::Gaia.heartbeat` only runs the tick. The offline example invokes
+the same Executive runner synchronously through `Legion::Gaia::RunnerHost` without
+starting a service or dispatching a task. Use `gaia.heartbeat_interval`
 to set the agent cadence. Read completion from the Executive task or the owner's
 report. The job does not put partner data, prompts or model responses in its arguments.
 
@@ -270,13 +271,13 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-memory 0.2.4`, `lex-mesh 0.4.12` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.21`, `lex-agentic-attention 0.1.10` | Executive job submission and relevant context selection |
 | `lex-agentic-language 0.1.15`, `lex-agentic-integration 0.1.8` | Multilingual interpretation, semantic review and answer context |
-| `lex-agentic-learning 0.1.15`, `lex-synapse 0.4.41` | Attempt, check and benefit attribution |
+| `lex-agentic-learning 0.1.15`, `lex-synapse 0.4.41` | Local follow-up forecasts, attempt verification and benefit attribution |
 | `lex-agentic-executive 0.2.7`, `lex-agentic-homeostasis 0.1.11` | Goal selection, execution, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.5` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.3`, `lex-agentic-self 0.1.19` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.15`, `lex-coldstart 0.1.6` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.13`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.14` | Input boundaries and durable containment |
-| `legionio 1.9.52`, `legion-llm 0.16.41`, `lex-llm 0.8.12` | Test host, structured inference and provider routing |
+| `legion-llm 0.16.41`, `lex-llm 0.8.12` | Structured inference and provider routing |
 
 Until the companion gems are released, keep the matching development branches in
 adjacent directories for local testing. PR checks use the same revisions under

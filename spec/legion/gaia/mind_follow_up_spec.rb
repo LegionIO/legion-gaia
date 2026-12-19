@@ -35,6 +35,15 @@ RSpec.describe Legion::Gaia::Mind::FollowUp do
     brain.report(identity: owner).fetch(:anticipations).first
   end
 
+  it 'keeps runner metadata and evidence identifiers out of both abstentions and predictions' do
+    pair(index: 0, focus: 'sources')
+    expect(report).to include(status: :abstained, support: 1)
+    expect(report.keys).not_to include(:success, :candidate, :evidence_ids, :baseline)
+    2.times { |index| pair(index: index + 1, focus: 'sources') }
+    expect(report).to include(status: :predicted, focus: 'sources', support: 3)
+    expect(report.keys).not_to include(:success, :candidate, :evidence_ids, :baseline)
+  end
+
   it 'freezes the forecast when a thread opens, even if another thread finishes first' do
     3.times { |index| pair(index: index, focus: 'sources') }
     anchor(index: 'held')

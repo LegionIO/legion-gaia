@@ -9,6 +9,8 @@
 - Include a disposable offline restart example, recorded multilingual fixtures and a decision explorer.
 
 ### Changed
+- Run the standalone restart example and GAIA tests without a host dependency. The service continues to schedule Executive jobs through Tick and Ingress.
+- Use Learning’s forecast runner for follow-up predictions and keep runner metadata out of partner reports.
 - Require `lex-apollo >= 0.4.55` for the local reference evidence helper that GAIA loads at startup.
 - Let Tick trigger due work after leaving the heartbeat lock. Executive runs each step through LegionIO Runner. A bare heartbeat no longer executes a goal.
 - Give Mesh ownership of transport subscriptions and correlate deliveries with the current worker, request and owner.

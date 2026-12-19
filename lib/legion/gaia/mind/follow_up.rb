@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/inference/forecast_evaluation'
-require 'legion/extensions/agentic/learning/habit/forecast'
+require 'legion/extensions/agentic/learning/runners/forecast'
 require 'legion/extensions/mind_growth/runners/analyzer'
+require 'legion/gaia/runner_host'
 require 'legion/logging/helper'
 
 module Legion
@@ -20,6 +21,7 @@ module Legion
 
         def initialize(context:, agenda:, **)
           @agenda = agenda
+          @forecaster = Legion::Gaia::RunnerHost.new(runner_module: Legion::Extensions::Agentic::Learning::Runners::Forecast)
           @threads = context[:threads] ||= []
           @episodes = context[:episodes] ||= []
         end
@@ -131,7 +133,8 @@ module Legion
           sequences = grades.map do |row|
             row.slice(:id, :conversation, :follow_up, :predicted).merge(task: task, source: 'human')
           end
-          result = Legion::Extensions::Agentic::Learning::Habit.forecast_follow_up(task: task, episodes: sequences)
+          forecast = @forecaster.forecast_follow_up(task: task, episodes: sequences)
+          result = forecast.slice(:status, :reason, :focus, :evidence_ids, :support, :opportunities)
           result = result.merge(candidate: result[:focus], baseline: baseline(grades),
                                 evaluated: evaluation[:evaluated], correct: evaluation[:hits],
                                 evaluation: evaluation.except(:grades).merge(baseline: :prior_mode))
