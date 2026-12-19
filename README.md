@@ -266,7 +266,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | Provider | Supported behavior |
 |----------|--------------------|
 | `legion-data 1.11.10` | Concurrent first start and local migration registration |
-| `legion-apollo 0.5.15`, `lex-apollo 0.4.53`, `lex-knowledge 0.6.17` | Local recovery, approved document revisions and passage selection |
+| `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.17` | Local recovery, approved document revisions and passage selection |
 | `lex-agentic-memory 0.2.4`, `lex-mesh 0.4.12` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.21`, `lex-agentic-attention 0.1.10` | Executive job submission and relevant context selection |
 | `lex-agentic-language 0.1.15`, `lex-agentic-integration 0.1.8` | Multilingual interpretation, semantic review and answer context |

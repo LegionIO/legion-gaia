@@ -9,6 +9,7 @@
 - Include a disposable offline restart example, recorded multilingual fixtures and a decision explorer.
 
 ### Changed
+- Require `lex-apollo >= 0.4.55` for the local reference evidence helper that GAIA loads at startup.
 - Let Tick trigger due work after leaving the heartbeat lock. Executive runs each step through LegionIO Runner. A bare heartbeat no longer executes a goal.
 - Give Mesh ownership of transport subscriptions and correlate deliveries with the current worker, request and owner.
 - Preserve original exceptions in framework reporting. Use the public structured model interface with standard routing, auditing and metering.
