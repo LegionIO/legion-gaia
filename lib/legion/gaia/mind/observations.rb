@@ -9,6 +9,27 @@ module Legion
       module Observations
         include Legion::Logging::Helper
 
+        # Read the accepted model of this partnership again at dream time.
+        # Corrections, holds and erasure supersede the original human turn.
+        def dream_context(identity:, context_key:, **)
+          state = @store.read(identity: identity)
+          return unless state && state[:contexts].any? { |row| row[:key] == context_key }
+
+          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: context_key)
+          partner = profile.partnership
+          report = partner.report
+          facts = report[:concepts].reject { |row| row[:forget_pending] }
+          plan = profile.agenda.review
+          evidence = dream_agenda(profile: profile, goal: plan[:selected])
+          add_dream_observations!(facts: facts, report: report, evidence: evidence)
+          preferences = profile.preferences.map { |domain, row| "#{domain} preference is #{row[:value]}" }
+          evidence[:preferences] = preferences unless preferences.empty?
+          return if evidence.empty?
+
+          scope = @store.digest(parts: [partner.scope, state[:history_epoch], plan[:vetoes], preferences])
+          { identity: identity, scope: scope, evidence: evidence }
+        end
+
         # The phase is a preview. A failed or interrupted tick must not leave
         # an entropy sample behind without its corresponding baseline update.
         def identity_check(identity:, signals:, prior_results:, **)
@@ -45,6 +66,55 @@ module Legion
         end
 
         private
+
+        def add_dream_observations!(facts:, report:, evidence:, **)
+          return if facts.empty?
+
+          # Memory returns newest first. Keep the source of the live goal in
+          # view even if there is only space for one observation.
+          pursuit = report[:selected_pursuit] || report[:pursuits].reverse.find do |goal|
+            goal[:status] == 'ready' && goal[:verified] && !goal[:paused] && !goal[:forget_pending]
+          end
+          need = facts.find { |row| row[:id] == pursuit[:need_id] } if pursuit
+          ordered = need ? [need] | facts : facts
+          evidence[:observations] = ordered.map do |row|
+            "#{row[:topic]} (#{row[:source]} #{row[:kind]}) #{row[:value]}"
+          end
+          add_dream_progress!(pursuit: pursuit, evidence: evidence) if need
+        end
+
+        def add_dream_progress!(pursuit:, evidence:, **)
+          if pursuit[:status] == 'ready'
+            evidence[:outcomes] ||= []
+            evidence[:outcomes] << "Reviewed and awaiting feedback on #{pursuit[:objective]}"
+          else
+            evidence[:open_goals] ||= []
+            evidence[:open_goals].unshift("#{pursuit[:objective]} (#{pursuit[:stage]})")
+            checks = Array(pursuit[:criteria]) + Array(pursuit[:steps])
+            evidence[:next_checks] = checks | Array(evidence[:next_checks]) if checks.any?
+          end
+        end
+
+        def dream_agenda(profile:, goal:, **)
+          return {} unless goal && goal[:status] == 'active'
+
+          decision = profile.agenda.decide(task: goal[:domain])
+          return {} unless decision.dig(:goal, :id) == goal[:id]
+
+          preparation = Legion::Gaia::Mind::Preparation.build(goal: goal, decision: decision)
+          task = goal[:domain].tr('_', ' ')
+          focus = goal[:focus].tr('_', ' ')
+          evidence = { open_goals: ["#{focus} during #{task} (#{goal[:kind].tr('_', ' ')})"],
+                       questions: [preparation[:question]], next_checks: [preparation[:first_check]] }
+          recent = profile.context[:outcomes].last(Legion::Gaia.settings[:learning][:evidence][:max_outcomes])
+          last = recent.reverse.find { |item| item[:task] == goal[:domain] && item[:focus] == goal[:focus] }
+          if last
+            method = Legion::Gaia::Mind::Preparation::METHODS.fetch(last[:method])
+            result = last[:success] ? 'matched' : 'missed'
+            evidence[:outcomes] = ["The last attempt to #{method} #{result} the observed outcome for #{focus}."]
+          end
+          evidence
+        end
 
         def observed_turn(identity, signals, results)
           return unless results.is_a?(Hash) && signals.is_a?(Array) && signals.size == 1

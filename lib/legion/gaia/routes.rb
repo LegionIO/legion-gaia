@@ -40,19 +40,16 @@ module Legion
         info
       end
 
-      # A legacy host may expose claims without a verified human principal. An
-      # alias, request parameter, worker's owner, or process ID cannot replace it.
+      # Identity middleware owns attribution. Read the same host-issued owner
+      # as native inference, without inspecting credentials or request fields.
       def authenticated_identity(env:, **)
         principal = env['legion.principal']
-        # The API host is optional. Fail closed when its principal does not
-        # implement the verified-human contract.
-        return unless principal.respond_to?(:verified_human?) && principal.verified_human? == true
+        return unless principal.respond_to?(:to_caller_hash)
 
-        owner = principal.to_caller_hash[:requested_by]
-        return unless owner.is_a?(Hash) && owner[:type].to_s == 'human'
+        caller = principal.to_caller_hash
+        return unless caller.is_a?(Hash)
 
-        identity = owner[:principal_id]
-        identity if identity.is_a?(String) && !identity.strip.empty?
+        Legion::Gaia::Advisory.human_identity(caller: caller)
       end
 
       def json_object(request:, **)
@@ -218,7 +215,7 @@ module Legion
           cache_control :private, :no_store
           halt 503, json_error('gaia_unavailable', 'gaia is not started') unless gaia_available?
           identity = Legion::Gaia::Routes.authenticated_identity(env: request.env)
-          halt 401, json_error('authentication_required', 'verified human is required') unless identity
+          halt 401, json_error('authentication_required', 'a human principal is required') unless identity
           if verb == :get && !Legion::Gaia.private_capability?(capability: :read)
             halt 409, json_error('contained', 'private state is unavailable')
           end

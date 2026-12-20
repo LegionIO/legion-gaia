@@ -383,6 +383,20 @@ RSpec.describe Legion::Gaia do
       expect(described_class.partner_observations.map { |observation| observation[:identity] }).to eq(['A'])
     end
 
+    it 'uses the request principal when the pipeline also supplies the display name' do
+      caller = { requested_by: { type: :human, principal_id: 'system:reader', identity: 'reader' } }
+      result = described_class.observe_from_pipeline(identity: 'reader', caller: caller, exchange_id: 'e1')
+      expect(result).to include(observed: true, identity: 'system:reader')
+      replay = described_class.observe_from_pipeline(identity: 'other', caller: caller, exchange_id: 'e1')
+      expect(replay).to include(observed: false, reason: :duplicate)
+    end
+
+    it 'never learns a pipeline owner from a display name alone' do
+      caller = { requested_by: { type: :human, identity: 'reader' } }
+      result = described_class.observe_from_pipeline(identity: 'reader', caller: caller, exchange_id: 'e1')
+      expect(result).to include(observed: false, reason: :unattributed_identity)
+    end
+
     it 'observes an actual input even when its pipeline notification arrived first' do
       described_class.observe_from_pipeline(identity: 'A', exchange_id: 'a1',
                                             caller: { requested_by: { type: :human, principal_id: 'A' } })

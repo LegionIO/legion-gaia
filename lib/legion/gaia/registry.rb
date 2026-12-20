@@ -185,6 +185,7 @@ module Legion
         @phase_state = { signals: {} }
         @discovery = {}
         @scopes = {}
+        @idle_contexts = {}
         @capabilities = {}
         @pending_outcomes = {}
         @tick_results = {}
@@ -273,7 +274,21 @@ module Legion
         capabilities
       end
 
-      def record_tick_result(result:, identity:, conversation_id: nil, exchange_id: nil, **)
+      # Probe one learned scope per empty heartbeat. Tick owns all timing and
+      # backoff decisions. No signal, transcript or previous result is replayed.
+      def next_idle_context(**)
+        identity, key = @mutex.synchronize do
+          return if @idle_contexts.empty?
+
+          @idle_contexts.shift.tap { |owner, context| @idle_contexts[owner] = context }
+        end
+        transition = tick_host_for(identity: identity).idle_transition
+        return unless transition[:due]
+
+        { identity: identity, context_key: key, mode: transition[:mode] }
+      end
+
+      def record_tick_result(result:, identity:, conversation_id: nil, exchange_id: nil, context_key: nil, **)
         return unless result.is_a?(Hash) && result[:results].is_a?(Hash)
 
         results = Legion::Gaia::PhaseWiring.normalize_prior_results(results: result[:results])
@@ -283,6 +298,7 @@ module Legion
         snapshot = ::Marshal.load(::Marshal.dump(result))
         @mutex.synchronize do
           @tick_results[[identity, conversation_id]] = snapshot
+          remember_idle_context!(identity: identity, context_key: context_key) if result.dig(:individuality, :recorded)
           capabilities = (@capabilities[identity] ||= {})
           results.each do |phase, data|
             record_phase_capability!(capabilities: capabilities, phase: phase, data: data, now: now)
@@ -315,6 +331,7 @@ module Legion
         prediction = erase_predictions!(identity: identity, runner: runner)
         @mutex.synchronize do
           @scopes.delete(identity)
+          @idle_contexts.delete(identity)
           @capabilities.delete(identity)
           @pending_outcomes.delete(identity)
           @tick_results.delete_if { |(owner, _), _| owner == identity }
@@ -341,6 +358,15 @@ module Legion
       end
 
       private
+
+      def remember_idle_context!(identity:, context_key:, **)
+        return unless identity
+
+        @idle_contexts.delete(identity)
+        @idle_contexts[identity] = context_key if context_key
+        excess = @idle_contexts.size - Legion::Gaia.settings[:tick][:signal_capacity]
+        excess.times { @idle_contexts.shift }
+      end
 
       def capability_state(phase:, loaded:, observation:, enabled:, requested:, **)
         optional = Legion::Gaia::PhaseWiring::OPTIONAL_PHASES.include?(phase)

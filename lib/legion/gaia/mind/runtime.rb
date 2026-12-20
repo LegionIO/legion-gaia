@@ -48,6 +48,27 @@ module Legion
             private_capability?(capability: :reason)
         end
 
+        def idle_dream(identity:, context_key:, **)
+          unless understand? && Legion::Gaia::BondRegistry.lifecycle_ready? && settings[:learning][:prepare_on_idle]
+            return
+          end
+
+          policy = Legion::Extensions::Extinction::Containment.status(agent_id: @agent_id)
+          return unless policy[:available] && policy[:level].zero?
+
+          view = with_mind(identity, {}) do |active|
+            active.dream_context(identity: identity, context_key: context_key)
+          end
+          view.merge(policy: policy[:revision]) if view && view[:evidence]
+        end
+
+        def current_dream?(context:, **)
+          return false if shutting_down? || !@sensory_buffer.empty?
+
+          idle_dream(identity: context[:identity],
+                     context_key: context[:context_key]) == context[:dream].except(:record)
+        end
+
         def understand_frame(frame, previous_response)
           identity = frame.authenticated_identity
           active = mind

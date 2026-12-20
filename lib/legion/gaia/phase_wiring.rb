@@ -4,6 +4,7 @@ require 'digest/sha2'
 require 'securerandom'
 require 'legion/apollo/helpers/gaia_state'
 require 'legion/extensions/agentic/self/tick_metrics'
+require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/gaia/bond_registry'
 require 'legion/gaia/mind/store'
 require 'legion/gaia/runner_host'
@@ -156,22 +157,11 @@ module Legion
           { content: content, content_type: :observation, tags: %w[dream_cycle promoted],
             source_agent: 'gaia', source_channel: 'dream_cycle' }
         },
-        dream_reflection: lambda { |**ctx|
-          return { skip: true, reason: :private_generation } if private_tick?(context: ctx)
-
-          { dream_results: ctx[:prior_results] || {} }
-        },
+        dream_reflection: ->(**ctx) { dream_arguments(context: ctx, phase: :dream_reflection) },
         partner_reflection: lambda { |**ctx|
           { tick_results: private_metrics(context: ctx), bond_summary: {} }
         },
-        dream_narration: lambda { |**ctx|
-          return { skip: true, reason: :private_generation } if private_tick?(context: ctx)
-          unless build_promotion_content(prior_results: ctx[:prior_results] || {})
-            return { skip: true, reason: :no_dream_content }
-          end
-
-          { tick_results: ctx[:prior_results] || {}, cognitive_state: { source: :dream } }
-        },
+        dream_narration: ->(**ctx) { dream_arguments(context: ctx, phase: :dream_narration) },
 
         metacognition: lambda { |**ctx|
           results = ctx[:prior_results] || {}
@@ -190,6 +180,39 @@ module Legion
 
       module_function
 
+      # The public dream reads only completed phase summaries. An idle personal
+      # dream starts from a fresh Mind projection and never passes phase payloads,
+      # retained sensory input or bond data to a provider.
+      def dream_arguments(context:, phase:, **)
+        prior = context[:prior_results] || {}
+        dream = context[:dream]
+        if private_tick?(context: context)
+          unless dream && context[:identity] && context[:identity] == dream[:identity] && dream[:scope] &&
+                 Array(context[:signals]).empty? && Array(context[:partner_observations]).empty?
+            return { skip: true, reason: :private_generation }
+          end
+
+          results = {}
+          evidence = dream[:evidence]
+        else
+          results = prior.slice(:agenda_formation, :contradiction_resolution, :dream_reflection)
+          summaries = memory_traces(result: prior[:memory_audit]).filter_map do |trace|
+            payload = trace[:content_payload]
+            payload[:summary] if payload.is_a?(Hash)
+          end
+          evidence = { memories: summaries }
+        end
+
+        current = Legion::Extensions::Agentic::Language::Helpers::Dream.collect(
+          tick_results: results, evidence: evidence
+        )
+        return { skip: true, reason: :no_dream_content } if current.empty?
+        return { dream_results: { evidence: current }, enhance: context[:identity].nil? } if phase == :dream_reflection
+
+        { tick_results: results.slice(:dream_reflection), cognitive_state: { source: :dream, evidence: current },
+          dream_scope: dream&.dig(:scope) }
+      end
+
       # Retrieval can publish an AMQP query or request embeddings. Classify
       # before building its arguments, including raw signals dropped by attention.
       def private_tick?(context:, **)
@@ -205,6 +228,9 @@ module Legion
         return true if results.dig(:partner_reflection, :partner_bond)
         return true if results.values.any? { |item| private_input?(input: item) }
         return true if Array(results.dig(:agenda_formation, :agenda)).any? { |item| private_input?(input: item) }
+        return true if Array(results.dig(:contradiction_resolution, :conflicts)).any? do |item|
+          private_input?(input: item)
+        end
 
         %i[memory_retrieval memory_audit].any? do |phase|
           memory_traces(result: results[phase]).any? { |trace| private_trace?(trace: trace) }
@@ -620,6 +646,8 @@ module Legion
         case phase
         when :prediction_engine
           run_prediction(runner: runner, args: args)
+        when :dream_reflection, :dream_narration
+          run_dream_phase(phase: phase, handler: handler, args: args, context: context)
         when :post_tick_reflection
           if args[:enhance] == false && !supports_keyword?(runner: runner, method_name: :reflect, keyword: :enhance)
             return { status: :unavailable, reason: :local_reflection_unsupported }
@@ -636,6 +664,20 @@ module Legion
           result = normalize_phase_result(value: runner.public_send(handler[:fn], **args, identity: context[:identity]))
           annotate_provider_result(phase: phase, result: result, context: context)
         end
+      end
+
+      def run_dream_phase(phase:, handler:, args:, context:, **)
+        runner = handler[:instance]
+        keyword = phase == :dream_reflection ? :enhance : :dream_scope
+        if context[:identity] && !supports_keyword?(runner: runner, method_name: handler[:fn], keyword: keyword)
+          return { status: :unavailable, reason: :scoped_dream_unsupported }
+        end
+
+        if context[:dream] && phase == :dream_narration
+          return runner.narrate(**args, identity: context[:identity]) { |record| context[:dream][:record] = record }
+        end
+
+        runner.public_send(handler[:fn], **args, identity: context[:identity])
       end
 
       def runner_unavailability(runner:, method_name:, args:, context:, **)

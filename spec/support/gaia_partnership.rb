@@ -17,6 +17,14 @@ RSpec.shared_context 'a verified GAIA partnership' do
   let(:task) { 'release_review' }
   let(:db) { Sequel.sqlite }
 
+  # These examples boot GAIA without the host's extension discovery pass.
+  around do |example|
+    reference = { max_cues: 8, max_cue_bytes: 96, max_passages: 6, excerpt_bytes: 320, overlap_bytes: 64 }
+    language = Legion::Extensions::Agentic::Language.default_settings
+    Legion::Settings.with_overlay(extensions: { knowledge: { local_reference: reference },
+                                                agentic: { language: language } }) { example.run }
+  end
+
   before do
     allow(Legion::LLM).to receive(:started?).and_return(false)
     allow(Legion::Data::Local).to receive(:connected?).and_return(true)

@@ -226,7 +226,11 @@ learning. The learned variance lives in the 0.5 -> 0.535 advisory weight artifac
 
 ## The Loop With the LLM Layer
 
-The host supplies a verified human principal and a stable logical turn. GAIA calls
+The host supplies a human principal and a stable logical turn. On a local daemon
+with API authentication off, LegionIO uses the named human running the process.
+On authenticated servers the host scopes the owner to the login. GAIA uses the
+same owner for conversation and personal routes. A name in the request body
+cannot select another person's history. GAIA calls
 `Legion::LLM.structured` as the `gaia:mind` service to interpret the person's words,
 review consequential changes and work on goals. A versioned client and caller class
 identify the request. The service profile skips advisory review, and `debate: false`
@@ -268,11 +272,11 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 
 | Provider | Supported behavior |
 |----------|--------------------|
-| `legion-data 1.11.10` | Concurrent first start and local migration registration |
-| `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.17` | Local recovery, approved document revisions and passage selection |
+| `legion-data 1.11.11` | Concurrent first start and local migration registration |
+| `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.20` | Local recovery, approved document revisions and passage selection |
 | `lex-agentic-memory 0.2.4`, `lex-mesh 0.4.12` | Goal state, scoped evidence, preferences and routed delivery |
-| `lex-tick 0.1.21`, `lex-agentic-attention 0.1.10` | Executive job submission and relevant context selection |
-| `lex-agentic-language 0.1.15`, `lex-agentic-integration 0.1.8` | Multilingual interpretation, semantic review and answer context |
+| `lex-tick 0.1.21`, `lex-agentic-attention 0.1.10` | Idle dream timing, Executive job submission and relevant context selection |
+| `lex-agentic-language 0.1.15`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual interpretation, semantic review and answer context |
 | `lex-agentic-learning 0.1.15`, `lex-synapse 0.4.41` | Local follow-up forecasts, attempt verification and benefit attribution |
 | `lex-agentic-executive 0.2.7`, `lex-agentic-homeostasis 0.1.11` | Goal selection, execution, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.5` | Independent prediction outcomes, calibration and practice |
@@ -522,6 +526,29 @@ and post-tick reflection.
 formation, consolidation commit, knowledge promotion, dream reflection, partner reflection,
 and dream narration.
 
+### Dream continuity
+
+After a human turn has been learned, empty heartbeats check one person's
+Tick schedule at a time. New signals always go first. A due dream uses the
+most recent learned project for that person. With learning, conversation
+understanding and idle preparation enabled, Self picks a question locally
+and Language makes one normal `Legion::LLM.chat` request. An empty cycle
+skips generation.
+
+The narrator gets supported observations, the current goal, proposed checks
+and relevant outcomes. An earlier dream is a past interpretation, never a
+human observation. The narrator uses the last three entries from the same
+agent, person and project by default. Set
+`extensions.agentic.language.narrator.dream_history_limit` to change that
+number, or set it to zero to omit history. The journal lives in memory.
+After a restart a new learned turn reconnects the person's saved goals and
+observations. Previous prose starts empty.
+
+The configured model and its usual audit policy apply. Dream input excludes
+raw turns, private trace payloads, grants and draft bodies. A correction or
+new input during inference can invalidate the reply before it reaches the
+journal. Personal dreams stay out of public knowledge promotion.
+
 **Optional full-active groups:**
 
 | Group | Placement and prerequisite | Observable consumer |
@@ -605,18 +632,18 @@ GAIA registers routes with [`Legion::API`](https://github.com/LegionIO/LegionIO)
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET`  | `/api/gaia/status` | Runtime/persistence state and the authenticated owner's demonstrated capabilities. |
-| `GET`  | `/api/gaia/ticks?limit=50` | Requires authentication; returns only that owner's phase history. |
+| `GET`  | `/api/gaia/status` | Runtime and persistence state and the current owner's demonstrated capabilities. |
+| `GET`  | `/api/gaia/ticks?limit=50` | Returns only the host-identified owner's phase history. |
 | `GET`  | `/api/gaia/channels` | Active channel adapters and their capabilities. |
 | `GET`  | `/api/gaia/buffer` | Sensory buffer depth, emptiness, and max size. |
 | `GET`  | `/api/gaia/sessions` | Active session count. |
-| `GET` | `/api/gaia/mind` | Verified owner's private agenda, evidence, explanations and forecasts. |
+| `GET` | `/api/gaia/mind` | Current owner's private agenda, evidence, explanations and forecasts. |
 | `GET` | `/api/gaia/concepts` or `/api/gaia/concepts/:concept_id` | Inspect supported and tentative observations. |
 | `POST` | `/api/gaia/concepts/:concept_id/feedback` | Supply an evidence ID and `confirmed`, `corrected`, `rejected` or `kept`. |
 | `DELETE` | `/api/gaia/concepts/:concept_id` | Forget one concept with explicit confirmation and a stable evidence ID. |
 | `GET` | `/api/gaia/goals/:goal_id` | Inspect selected work, its basis, current stage and any released artifact. |
 | `POST` | `/api/gaia/goals/:goal_id/feedback` | Record a scoped outcome and independent evidence ID. |
-| `POST` | `/api/gaia/ingest` | Normalize verified human input. The server establishes the owner. |
+| `POST` | `/api/gaia/ingest` | Normalize human input. The server establishes the owner. |
 | `POST` | `/api/channels/teams/webhook` | Requires configured application authentication and a verified Bot Framework bearer token. |
 | `GET` | `/api/gaia/partner/:identity/report` | Authenticated-owner disclosure only. |
 | `DELETE` | `/api/gaia/bond/:identity` | Authenticated-owner termination with explicit confirmation. |

@@ -53,7 +53,9 @@ replacement survives a restart.
 
 ## Run against a configured model
 
-Use a host that supplies a verified human turn to GAIA. These settings control learning.
+The host supplies the human identity for GAIA. A local daemon can use its named
+process user without a login. A network client cannot specify an owner in the
+message. These settings control learning.
 
 ```yaml
 gaia:

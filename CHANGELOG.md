@@ -3,12 +3,14 @@
 ## [0.13.2] - 2026-12-18
 
 ### Added
-- Learn working preferences from verified human turns, isolate evidence by agent, owner and project, and explain decisions with supporting observations.
+- Learn working preferences from human turns attributed by the host, isolate evidence by agent, owner and project, and explain decisions with supporting observations.
+- Let Tick schedule each person's idle dreams. Ground narration in current observations, goals, proposed checks, outcomes and that partnership's recent journal. Discard stale replies after new input, corrections or withdrawal.
 - Use `Legion::LLM.structured` for multilingual interpretation, independent review and goal work. Familiar instructions still work without a model.
 - Resume plan, draft and verification steps after restart. Keep unsupported work out of responses and let the owner correct, withdraw, retry or forget it.
 - Include a disposable offline restart example, recorded multilingual fixtures and a decision explorer.
 
 ### Changed
+- Use the host's human principal for native input, response observations and personal routes. Preserve the same owner when a display name differs from the principal ID.
 - Allow follow-up windows up to the 128-record snapshot limit. Configure per-owner proposal, receipt and correction limits while retaining replay checks and interrupted claims.
 - Apply the configured history, signal and pending outcome capacities, per-source workspace limits, route salience, concept page size and memory matching limits. Use Coldstart 0.1.7 to honor the observation window.
 - Withhold an unsupported forecast inquiry and its preparation when the evidence window changes. Preserve the original grades and cite only the trials Self scored.

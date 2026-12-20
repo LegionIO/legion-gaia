@@ -281,6 +281,39 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(report[:pursuits].first).to include(status: 'completed', outcome: 'helpful')
   end
 
+  it 'follows corroborated conversation evidence through planning, review and withdrawal' do
+    teach
+    prompts = []
+    allow(Legion::LLM).to receive(:chat) do |message:, caller:, **|
+      expect(caller[:mode]).to eq(:narrator)
+      prompts << Legion::JSON.load(message)
+      double(message: { content: "Anotación del ensayo número #{prompts.size}." })
+    end
+    dream = lambda do
+      Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
+      Legion::Gaia.heartbeat.dig(:results, :dream_narration)
+    end
+
+    expect(dream.call).to include(source: :llm)
+    expect(prompts.first.dig(:current, :observations).first).to include('cañas del oboe', 'inferred')
+    expect(prompts.first.dig(:current, :open_goals)).not_to be_empty
+    expect(IndividualityDemo.idle_tick[:initiative][:status]).to eq(:planned)
+    dream.call
+    expect(prompts.last[:previous_narrations]).to eq(['Anotación del ensayo número 1.'])
+    expect(prompts.last.dig(:current, :next_checks)).to include(examples[:plan][:criteria].first)
+    expect(prompts.last[:changed_since_last_dream]).to include('next_checks')
+    expect(IndividualityDemo.idle_tick[:initiative][:status]).to eq(:drafted)
+    expect(IndividualityDemo.idle_tick[:initiative][:status]).to eq(:ready)
+    dream.call
+    expect(prompts.last.dig(:current, :outcomes).first).to include('awaiting feedback')
+    expect(prompts.last[:current]).not_to have_key(:next_checks)
+    expect(Legion::JSON.dump(prompts)).not_to include(examples[:work][:body])
+    expect(Legion::JSON.dump(prompts)).not_to include(turns[:echo][:human])
+    say(name: :withdraw)
+    expect(dream.call[:status]).to eq(:skipped)
+    expect(prompts.size).to eq(3)
+  end
+
   it 'pauses use on a reviewed withdrawal and requires a verified owner to confirm removal' do
     goal = teach
     finish_goal

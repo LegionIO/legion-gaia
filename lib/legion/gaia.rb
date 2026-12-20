@@ -152,9 +152,7 @@ module Legion
 
           job = nil
           result = tick_execution_mutex.synchronize do
-            Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-              execute_heartbeat { |tick| job = goal_job(result: tick) if block_given? }
-            end
+            execute_heartbeat { |tick| job = goal_job(result: tick) if block_given? }
           end
           yield(**job) if job
           result
@@ -365,17 +363,14 @@ module Legion
         end
       end
 
-      def observe_from_pipeline(identity:, caller:, exchange_id:, **)
-        return unless started? && caller&.dig(:requested_by, :type)&.to_sym == :human
+      def observe_from_pipeline(caller:, exchange_id:, **)
+        return unless started?
 
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
           return { observed: false, reason: :learning_paused } unless settings[:learning][:enabled]
 
-          authenticated = caller.dig(:requested_by, :principal_id)
-          if authenticated.to_s.empty? || authenticated.to_s != identity.to_s
-            return { observed: false,
-                     reason: :identity_mismatch }
-          end
+          identity = Legion::Gaia::Advisory.human_identity(caller: caller)
+          return { observed: false, reason: :unattributed_identity } unless identity
           return { observed: false, reason: :identity_blocked } if identity_lifecycle_blocked?(identity: identity.to_s)
           return { observed: false, reason: :unattributed_exchange } if exchange_id.to_s.empty?
 
@@ -503,7 +498,21 @@ module Legion
         @deferred_shutdown = false
       end
 
-      def execute_heartbeat
+      def execute_heartbeat(&)
+        lock = Legion::Gaia::TrackerPersistence.write_lock
+        tick = lock.synchronize do
+          prepared = prepare_heartbeat
+          return prepared if prepared[:error]
+          return run_heartbeat(**prepared, &) unless prepared[:context][:dream]
+
+          prepared
+        end
+        # Keep the per-agent tick serialized while the model runs. New input
+        # and owner corrections must be able to acquire the tracker monitor.
+        run_heartbeat(**tick, &)
+      end
+
+      def prepare_heartbeat(**)
         return { error: :not_started } if shutting_down?
         return { error: :contained } unless private_capability?(capability: :learn)
 
@@ -516,20 +525,44 @@ module Legion
         end
         @tick_unavailable_warned = false
         signals = @sensory_buffer.drain_scope(allow_private: settings[:learning][:enabled])
-        context = heartbeat_context(signals: signals)
+        context = idle_context if signals.empty? && @sensory_buffer.empty?
+        context ||= heartbeat_context(signals: signals)
         identity = context[:identity]
         return { error: :identity_blocked } if identity && identity_lifecycle_blocked?(identity: identity)
 
         host = identity ? @registry.tick_host_for(identity: identity) : @registry.tick_host
         handlers = identity ? @registry.phase_handlers_for(identity: identity) : @registry.phase_handlers
+        { host: host, handlers: handlers, signals: signals, context: context }
+      end
+
+      def idle_context(**)
+        return unless mind && @persistence_ready && settings[:learning][:prepare_on_idle]
+
+        idle = @registry.next_idle_context
+        return unless idle && !identity_lifecycle_blocked?(identity: idle[:identity])
+
+        context = idle.slice(:identity, :context_key).merge(conversation_id: nil, exchange_id: nil,
+                                                            partner_observations: [])
+        context[:dream] = idle_dream(**idle) if idle[:mode] == :dormant_active
+        context
+      end
+
+      def run_heartbeat(host:, handlers:, signals:, context:, **)
         result = host.execute_tick(signals: signals, phase_handlers: quiescing_phase_handlers(handlers), **context)
         return result unless result.is_a?(Hash)
 
-        learn_tick(result, context, signals) unless shutting_down?
-        result = record_scoped_tick(result: result, context: context, signals: signals)
-        finish_tick_work(result: result, handlers: handlers, identity: identity)
-        yield result if signals.empty? && !result[:error]
-        result
+        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
+          if context[:dream]
+            return { status: :skipped, reason: :stale_dream } unless current_dream?(context: context)
+
+            context[:dream][:record]&.call
+          end
+          learn_tick(result, context, signals) unless shutting_down?
+          result = record_scoped_tick(result: result, context: context, signals: signals)
+          finish_tick_work(result: result, handlers: handlers, identity: context[:identity])
+          yield result if signals.empty? && !result[:error]
+          result
+        end
       end
 
       def heartbeat_context(signals:)
@@ -556,7 +589,9 @@ module Legion
         result = result.merge(scope)
         @tick_history.record(tick_result: result, **scope)
         @tick_count += 1
-        @registry.record_tick_result(result: result, **scope)
+        first = signals.first
+        key = first[:context_key] if first && first[:source_type] == :human_direct && !first[:private]
+        @registry.record_tick_result(result: result, context_key: key, **scope)
         if result[:results]
           valence = result.dig(:results, :emotional_evaluation, :valence)
           @last_valences = scope[:identity] ? nil : [valence].compact

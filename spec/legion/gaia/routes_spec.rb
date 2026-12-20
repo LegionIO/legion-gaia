@@ -3,9 +3,9 @@
 require 'spec_helper'
 
 RSpec.describe Legion::Gaia::Routes do
-  def owner_env(identity: 'human-a', verified: true, type: :human, **)
+  def owner_env(identity: 'human-a', type: :human, **)
     caller_hash = { requested_by: { type: type, principal_id: identity, identity: 'display-alias' } }
-    principal = double('host principal', verified_human?: verified, to_caller_hash: caller_hash)
+    principal = double('host principal', to_caller_hash: caller_hash)
     { 'legion.principal' => principal, 'legion.auth' => { sub: 'bare-subject', owner_msid: 'other-person' } }
   end
 
@@ -52,12 +52,14 @@ RSpec.describe Legion::Gaia::Routes do
   end
 
   describe '.authenticated_identity' do
-    it 'accepts only a verified human with the host-issued principal ID' do
+    it 'uses the host-issued human ID without a separate login check' do
+      local = owner_env(identity: 'system:local-reader')
+      expect(described_class.authenticated_identity(env: local)).to eq('system:local-reader')
       expect(described_class.authenticated_identity(env: owner_env)).to eq('human-a')
       [
         { 'legion.auth' => { sub: 'owner', identity: 'owner', principal_id: 'owner', owner_msid: 'owner' } },
         { 'legion.principal' => { verified_human: true, principal_id: 'owner' } },
-        owner_env(verified: false), owner_env(type: :worker), owner_env(type: :system),
+        owner_env(type: :service), owner_env(type: :worker), owner_env(type: :system),
         owner_env(identity: nil), owner_env(identity: ' ')
       ].each { |env| expect(described_class.authenticated_identity(env: env)).to be_nil }
     end
@@ -440,7 +442,7 @@ RSpec.describe Legion::Gaia::Routes do
     it 'does not promote anonymous body claims into feedback evidence' do
       body = { content: 'claim', advisory_id: 'advisory-a',
                cognitive_outcome: { prediction_id: 'prediction-a', confirmation: 'human_observed' } }
-      ctx = build_post_route_context(body: Legion::JSON.dump(body), env: owner_env(verified: false))
+      ctx = build_post_route_context(body: Legion::JSON.dump(body), env: owner_env(identity: nil))
       expect(catch(:halt) { ctx.instance_exec(&ingest_block) }.first).to eq(401)
       expect(Legion::Gaia.partner_observations).to eq([])
     end
@@ -682,7 +684,7 @@ RSpec.describe Legion::Gaia::Routes do
 
     it 'denies unauthenticated access before reading storage' do
       expect(Legion::Gaia).not_to receive(:mind_report)
-      ctx = build_route_context(gaia_up: true, env: owner_env(verified: false))
+      ctx = build_route_context(gaia_up: true, env: owner_env(identity: nil))
       [concepts_route, concept_route, goal_route].each do |route|
         expect(catch(:halt) { ctx.instance_exec(&route) }.first).to eq(401)
       end
@@ -728,7 +730,7 @@ RSpec.describe Legion::Gaia::Routes do
       body = event.merge(outcome: 'kept')
       expect(submit(route: update, body: body.merge(confirm: true)).first).to eq(400)
       expect(submit(route: update, body: body.merge(replacement: 'other')).first).to eq(400)
-      expect(submit(route: update, body: body, env: owner_env(verified: false)).first).to eq(401)
+      expect(submit(route: update, body: body, env: owner_env(identity: nil)).first).to eq(401)
       expect(submit(route: forget, body: body.merge(confirm: true)).first).to eq(400)
       expect(Legion::Gaia).to receive(:record_concept_feedback)
         .with(identity: 'human-a', concept_id: reference, outcome: body[:outcome], evidence_id: body[:evidence_id])
