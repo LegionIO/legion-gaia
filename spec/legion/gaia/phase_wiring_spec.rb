@@ -47,6 +47,44 @@ RSpec.describe Legion::Gaia::PhaseWiring do
     end.new(traces: traces)
   end
 
+  it 'bounds cached signals by the active conversation limit and discards them when retention is disabled' do
+    state = { signals: {} }
+    attention = Object.new
+    def attention.filter_signals(signals:, **)
+      { filtered: signals }
+    end
+    handlers = described_class.build_phase_handlers(
+      runner_instances: { Attention_Attention: attention, Memory_Traces: memory_provider(traces: []) },
+      phase_state: state
+    )
+    Legion::Settings.with_overlay(gaia: { tick: { signal_history_capacity: 2 } }) do
+      %w[a b a c].each do |conversation|
+        phase_call(handlers: handlers, phase: :sensory_processing, signals: [{ value: conversation }],
+                   conversation_id: conversation)
+      end
+      expect(state[:signals].keys).to eq(%w[a c])
+    end
+    Legion::Settings.with_overlay(gaia: { tick: { signal_history_capacity: 0 } }) do
+      phase_call(handlers: handlers, phase: :memory_audit, conversation_id: 'a')
+      expect(state[:signals]).to be_empty
+    end
+  end
+
+  it 'limits public promotion excerpts and can omit both the agenda and reflection' do
+    results = { agenda_formation: { agenda: [{ question: 'one' }, { question: 'two' }] },
+                dream_reflection: { status: :completed, insight: 'an insight' } }
+    policy = { promotion_agenda_limit: 1, promotion_reflection_length: 2 }
+    Legion::Settings.with_overlay(gaia: { knowledge: policy }) do
+      content = described_class.build_promotion_content(prior_results: results)
+      expect(content).to include('Insight: an', 'Agenda: one')
+      expect(content).not_to include('two', 'an insight')
+    end
+    limits = { promotion_agenda_limit: 0, promotion_reflection_length: 0 }
+    Legion::Settings.with_overlay(gaia: { knowledge: limits }) do
+      expect(described_class.build_promotion_content(prior_results: results)).to be_nil
+    end
+  end
+
   describe 'authorized relevant memory' do
     before do
       allow(Legion::Gaia).to receive(:agent_id).and_return('instance-a')

@@ -43,6 +43,18 @@ RSpec.describe Legion::Gaia::Gut do
                                  draft_stats: draft.merge(length_tokens: 100))).to eq(conflict: false)
   end
 
+  it 'honors a zero synapse budget without disabling correction checks' do
+    Legion::Gaia::BehavioralSynapse.crystallize(identity: identity, domain: 'verbosity', origin: 'explicit',
+                                                directive: { budget_ratio: 0.5 }, evidence_trace_ids: ['budget'])
+    draft = { length_tokens: 300, baseline_tokens: 400, conversation_id: 'c1', format: 'table' }
+    Legion::Settings.with_overlay(gaia: { gut: { synapse_limit: 0 } }) do
+      expect(described_class.check(identity: identity, draft_stats: draft)).to eq(conflict: false)
+      allow(memory).to receive(:retrieve_by_domain).and_return(traces: [correction])
+      expect(described_class.check(identity: identity, draft_stats: draft))
+        .to include(conflict: true, violated_trace_ids: ['alice-correction'])
+    end
+  end
+
   it 'recognizes supported episodic correction tags and the corrected constraint' do
     expect(memory).to receive(:retrieve_by_domain).with(
       domain_tag: 'partner:alice', agent_id: 'instance-a', identity: identity, min_strength: 0.6, limit: 20

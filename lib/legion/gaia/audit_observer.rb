@@ -127,7 +127,8 @@ module Legion
 
       def top_tools_for_identity(identity:, **)
         patterns = @identity_tool_patterns[identity] || {}
-        patterns.sort_by { |_, value| -value[:count] }.first(10).to_h.transform_values(&:dup)
+        limit = Legion::Settings[:gaia][:advisory][:max_tool_predictions]
+        patterns.sort_by { |_, value| -value[:count] }.first(limit).to_h.transform_values(&:dup)
       end
     end
   end

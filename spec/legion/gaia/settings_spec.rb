@@ -47,7 +47,11 @@ RSpec.describe Legion::Gaia::Settings do
         { behavior: { dampened_confidence: 0.3 } }, { behavior: { emotion_weight: Float::INFINITY } },
         { behavior: { success_threshold: 0.5 } }, { behavior: { failure_threshold: 0.6 } },
         { persistence: { flush_interval: 0 } }, { absence: { missed_checks: 0 } },
-        { proactive: { max_pending: -1 } }, { knowledge: { retrieval_min_confidence: Float::NAN } }
+        { proactive: { max_pending: -1 } }, { knowledge: { retrieval_min_confidence: Float::NAN } },
+        { persistence: { follow_up_threads: 129 } }, { persistence: { follow_up_episodes: -1 } },
+        { channels: { teams: { jwks_cache_ttl: 3601 } } }, { tick: { signal_history_capacity: 101 } },
+        { output: { slack_max_length: 0 } }, { output: { suggest_channel_switch: 'false' } },
+        { gut: { synapse_limit: 129 } }, { advisory: { max_tool_predictions: -1 } }
       ]
       invalid.each do |policy|
         Legion::Settings.with_overlay(gaia: policy) do

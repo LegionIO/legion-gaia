@@ -67,10 +67,10 @@ module Legion
         [identity.to_s.dup.freeze, domain.to_s.dup.freeze].freeze
       end
 
-      def evidence_ids(values:)
+      def evidence_ids(values:, limit:)
         Array(values).filter_map do |id|
           id.dup if id.is_a?(String) && !id.strip.empty? && id.bytesize <= 256
-        end.uniq.last(Legion::Gaia::BehavioralSynapse::MAX_EVIDENCE)
+        end.uniq.last(limit)
       end
 
       # A narrower policy changes what can be used now. Keep the original
@@ -122,7 +122,8 @@ module Legion
         %i[last_applied_at last_reinforced_at last_decay_at created_at].each do |key|
           entry[key] = parse_time(parsed[key])
         end
-        entry[:evidence_trace_ids] = evidence_ids(values: parsed[:evidence_trace_ids])
+        entry[:evidence_trace_ids] = evidence_ids(values: parsed[:evidence_trace_ids],
+                                                  limit: Legion::Gaia::Settings::BEHAVIOR_EVIDENCE_LIMIT)
         # The live decision always rechecks evidence. Remember whether a
         # previous policy already established confidence for this directive.
         entry[:observe_only] = parsed.fetch(:observe_only) { observe_only?(entry, Legion::Settings[:gaia][:behavior]) }
@@ -141,7 +142,6 @@ module Legion
 
     module BehavioralSynapse
       TO_APOLLO_TAGS = %w[self-knowledge behavior].freeze
-      MAX_EVIDENCE = 32
 
       @store = Concurrent::Hash.new
       @revision = 0
@@ -177,7 +177,8 @@ module Legion
             return nil if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
             policy = Legion::Settings[:gaia][:behavior]
-            evidence = evidence_ids(values: evidence_trace_ids).last(policy[:max_evidence])
+            Legion::Gaia::Settings.validate_behavior!(policy: policy)
+            evidence = evidence_ids(values: evidence_trace_ids, limit: policy[:max_evidence])
             existing = @store[key]
             if existing && !supersedes?(existing: existing, origin: origin, directive: directive)
               confirm_observation(existing: existing, directive: directive, evidence: evidence, policy: policy)
@@ -203,21 +204,11 @@ module Legion
             return { found: false } unless entry && entry[:identity] == identity.to_s
 
             policy = Legion::Settings[:gaia][:behavior]
+            Legion::Gaia::Settings.validate_behavior!(policy: policy)
             return { found: false } if observe_only?(entry, policy) || entry[:status] != 'active'
 
             apply_lazy_decay(entry, policy)
-            entry[:observe_only] = false
-            base_event = outcome.to_sym
-            streak = base_event == :success ? entry[:consecutive_successes].to_i + 1 : 0
-            scaled_conf = adjusted_confidence(entry[:confidence], base_event, streak, multiplier)
-
-            entry[:consecutive_successes] = streak
-            entry[:consecutive_failures] = streak.positive? ? 0 : entry[:consecutive_failures].to_i + 1
-            entry[:confidence]          = scaled_conf
-            entry[:last_reinforced_at]  = Time.now.utc
-            entry.delete(:last_decay_at)
-            @revision += 1
-
+            apply_outcome!(entry: entry, event: outcome.to_sym, multiplier: multiplier)
             apply_pain(entry, policy) if entry[:consecutive_failures] >= policy[:failure_limit]
 
             visible_entry(entry, policy)
@@ -256,12 +247,19 @@ module Legion
 
         private
 
-        def adjusted_confidence(confidence, event, streak, multiplier)
+        def apply_outcome!(entry:, event:, multiplier:)
+          streak = event == :success ? entry[:consecutive_successes].to_i + 1 : 0
+          confidence = entry[:confidence]
           adjusted = Legion::Extensions::Synapse::Helpers::Confidence.adjust(
             confidence: confidence, event: event, consecutive_successes: streak
           )
-          delta = adjusted - confidence
-          (confidence + (delta * multiplier)).clamp(0.0, 1.0)
+          entry[:observe_only] = false
+          entry[:consecutive_successes] = streak
+          entry[:consecutive_failures] = streak.positive? ? 0 : entry[:consecutive_failures].to_i + 1
+          entry[:confidence] = (confidence + ((adjusted - confidence) * multiplier)).clamp(0.0, 1.0)
+          entry[:last_reinforced_at] = Time.now.utc
+          entry.delete(:last_decay_at)
+          @revision += 1
         end
 
         def new_entry(identity:, domain:, directive:, origin:, evidence:, policy:)
@@ -295,7 +293,7 @@ module Legion
         def confirm_observation(existing:, directive:, evidence:, policy:)
           return unless observe_only?(existing, policy) && existing[:directive] == directive
 
-          merged = (existing[:evidence_trace_ids] | evidence).last(MAX_EVIDENCE)
+          merged = (existing[:evidence_trace_ids] | evidence).last(policy[:max_evidence])
           return if merged == existing[:evidence_trace_ids]
 
           existing[:evidence_trace_ids] = merged

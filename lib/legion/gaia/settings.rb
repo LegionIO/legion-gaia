@@ -23,9 +23,9 @@ module Legion
       SIGNAL_CAPACITY_CEILING = 1000
       # Each record list in the version 1 mind snapshot has the same wire limit.
       MIND_RECORD_LIMIT = 128
-      # Working windows can shrink, but version 1 retains this much history
-      # so a temporary change cannot discard previously eligible evidence.
-      FOLLOW_UP_STORAGE_FLOORS = { max_threads: 32, max_episodes: 96 }.freeze
+      # Restore historical snapshots independently of current admission or read limits.
+      MIND_PROJECT_LIMIT = 32
+      BEHAVIOR_EVIDENCE_LIMIT = 32
 
       module_function
 
@@ -37,7 +37,7 @@ module Legion
           learning: default_learning,
           behavior: default_behavior,
           offline_threshold: 60,
-          persistence: { flush_interval: 300 },
+          persistence: { flush_interval: 300, follow_up_threads: 32, follow_up_episodes: 96 },
           absence: { missed_checks: 5, cooldown: 1800, salience: 0.75, pattern_cache_ttl: 60 },
           proactive: { max_per_day: 3, min_interval: 7200, ignore_cooldown: 86_400, max_pending: 5 },
           pipeline_observation: { max_tracked: 10_000 },
@@ -47,22 +47,24 @@ module Legion
             source_confidence: { explicit: 1.0, preference_learning: 0.75, llm_inference: 0.65, observation: 0.55 }
           },
           advisory: { max_content_length: 1024, max_tick_items: 20, max_tool_hints: 5, min_tool_confidence: 0.6,
-                      max_growth_frames: 5 },
+                      max_tool_predictions: 10, max_growth_frames: 5, early_imprint_observations: 5 },
           knowledge: {
             retrieval_limit: 5, retrieval_min_confidence: 0.3,
             memory_audit_limit: 20, memory_retrieval_limit: 10,
-            memory_domain_limit: 5, min_term_length: 4, concept_page_size: 20
+            memory_domain_limit: 5, min_term_length: 4, concept_page_size: 20,
+            promotion_agenda_limit: 3, promotion_reflection_length: 500
           },
           tick: {
             enabled_optional_phases: [], signal_capacity: SIGNAL_CAPACITY_CEILING,
             history_capacity: 200, history_limit: 50, pending_outcome_limit: 200,
-            workspace_candidates_per_source: 10
+            workspace_candidates_per_source: 10, signal_history_capacity: 100
           },
           shutdown: { heartbeat_wait_timeout: 30.0, heartbeat_wait_log_interval: 5.0 },
           channels: default_channels,
           router: { mode: false, worker_id: nil, allowed_worker_ids: [] },
           session: { persistence: 'auto', ttl: 86_400 },
-          output: { mobile_max_length: 500, suggest_channel_switch: true },
+          output: { mobile_max_length: 500, teams_desktop_max_length: 4000, slack_max_length: 3000,
+                    voice_max_length: 200, suggest_channel_switch: true },
           notifications: default_notifications,
           partner: default_partner,
           gut: default_gut,
@@ -74,11 +76,11 @@ module Legion
         {
           enabled: true, prepare_on_idle: true, understand_conversations: true,
           pursue_goals: true, ask_for_confirmation: false, turn_salience: 0.9, route_salience: 0.8,
-          follow_up: FOLLOW_UP_STORAGE_FLOORS.dup,
+          follow_up: { max_threads: 32, max_episodes: 96 },
           attribution: { max_proposals: 128, max_recent_receipts: 128, max_corrections: 128 },
           evidence: { max_choices: 128, max_outcomes: 128, min_attempts: 2, min_competence: 0.5 },
           context: {
-            max_projects: 32, max_grants: 16, max_prior_goals: 4, max_recalled: 6,
+            max_projects: MIND_PROJECT_LIMIT, max_grants: 16, max_prior_goals: 4, max_recalled: 6,
             max_directives: 7, observation_characters: 2048
           }
         }
@@ -86,7 +88,7 @@ module Legion
 
       def default_behavior(**)
         {
-          max_evidence: 32, min_confirmations: 2, failure_limit: 3, dampened_confidence: 0.29,
+          max_evidence: BEHAVIOR_EVIDENCE_LIMIT, min_confirmations: 2, failure_limit: 3, dampened_confidence: 0.29,
           emotion_weight: 3.0, success_threshold: 0.6, failure_threshold: 0.4
         }
       end
@@ -105,7 +107,7 @@ module Legion
       def default_channels(**)
         {
           cli: { enabled: true },
-          teams: { enabled: false, app_id: nil, default_conversation_id: nil },
+          teams: { enabled: false, app_id: nil, default_conversation_id: nil, jwks_cache_ttl: 3600 },
           slack: { enabled: false, signing_secret: nil, bot_token: nil, default_webhook: nil }
         }
       end
@@ -114,7 +116,7 @@ module Legion
         {
           latency_budget_ms: 50.0,
           correction_min_strength: 0.6,
-          correction_trace_limit: 20
+          correction_trace_limit: 20, synapse_limit: 128
         }
       end
 

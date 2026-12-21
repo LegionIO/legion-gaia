@@ -152,7 +152,8 @@ module Legion
       end
 
       def imprint_qualifier(count:, **)
-        return "I'm still figuring out how you like things — was this right?" if count.nil? || count < 5
+        threshold = Legion::Settings[:gaia][:advisory][:early_imprint_observations]
+        return "I'm still figuring out how you like things — was this right?" if count.nil? || count < threshold
 
         "I'm still learning your style — let me know if this missed."
       end

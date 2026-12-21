@@ -19,6 +19,28 @@ RSpec.describe Legion::Gaia::Channels::Teams::BotFrameworkAuth do
     "#{h}.#{p}.#{s}"
   end
 
+  it 'rechecks the signing key cache lifetime and discards cached keys when disabled' do
+    previous = described_class.instance_variable_get(:@jwks_cache)
+    described_class.instance_variable_set(:@jwks_cache, nil)
+    uri = 'https://example.test/keys'
+    allow(described_class).to receive(:fetch_json)
+      .with(url: Legion::Gaia::Channels::Teams::BotFrameworkAuth::OPENID_METADATA_URL).and_return(jwks_uri: uri)
+    allow(described_class).to receive(:fetch_json).with(url: uri)
+                                                  .and_return({ keys: ['one'] }, { keys: ['two'] }, { keys: ['three'] })
+
+    expect(described_class.jwks_keys).to eq(['one'])
+    expect(described_class.jwks_keys).to eq(['one'])
+    Legion::Settings.with_overlay(gaia: { channels: { teams: { jwks_cache_ttl: 3601 } } }) do
+      expect { described_class.jwks_keys }.to raise_error(ArgumentError, /jwks_cache_ttl/)
+    end
+    Legion::Settings.with_overlay(gaia: { channels: { teams: { jwks_cache_ttl: 0 } } }) do
+      expect(described_class.jwks_keys).to eq(['two'])
+    end
+    expect(described_class.jwks_keys).to eq(['three'])
+  ensure
+    described_class.instance_variable_set(:@jwks_cache, previous)
+  end
+
   describe '.validate_token' do
     it 'returns missing_token for nil' do
       result = described_class.validate_token(token: nil, app_id: app_id)

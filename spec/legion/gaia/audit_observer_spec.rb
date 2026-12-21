@@ -39,6 +39,17 @@ RSpec.describe Legion::Gaia::AuditObserver do
     expect(observer.tool_patterns).to eq({})
   end
 
+  it 'narrows the prediction window without dropping the owner’s observed history' do
+    %w[first second first].each { |tool| observer.process_event(event: audit_event(identity: 'A', tool: tool)) }
+    Legion::Settings.with_overlay(gaia: { advisory: { max_tool_predictions: 1 } }) do
+      expect(observer.learned_data_for(identity: 'A')[:tool_predictions].keys).to eq(['first'])
+    end
+    Legion::Settings.with_overlay(gaia: { advisory: { max_tool_predictions: 0 } }) do
+      expect(observer.learned_data_for(identity: 'A')[:tool_predictions]).to be_empty
+    end
+    expect(observer.learned_data_for(identity: 'A')[:tool_predictions].keys).to eq(%w[first second])
+  end
+
   it 'keys human hints by authenticated principal rather than a colliding display identity' do
     event = audit_event(identity: 'principal-a', tool: 'private')
     event[:caller][:requested_by][:identity] = 'same-name'

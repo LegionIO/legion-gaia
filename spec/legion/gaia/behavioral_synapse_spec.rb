@@ -69,6 +69,27 @@ RSpec.describe Legion::Gaia::BehavioralSynapse do
     expect(confirmed[:evidence_trace_ids]).to eq(%w[choice-1 choice-2])
   end
 
+  it 'applies the active evidence budget when merging a batch that confirms a habit' do
+    observe = lambda do |ids|
+      described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'casual', evidence_trace_ids: ids)
+    end
+    observe.call(['first'])
+    Legion::Settings.with_overlay(gaia: { behavior: { max_evidence: 2 } }) do
+      expect(observe.call(%w[second third])).to include(observe_only: false,
+                                                        evidence_trace_ids: %w[second third])
+    end
+    expect(described_class.for(identity: 'alice', domain: 'tone')[:evidence_trace_ids]).to eq(%w[second third])
+  end
+
+  it 'rejects an excessive live evidence budget before the first observation is recorded' do
+    Legion::Settings.with_overlay(gaia: { behavior: { max_evidence: 33 } }) do
+      expect do
+        described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'casual')
+      end.to raise_error(ArgumentError, /max_evidence/)
+    end
+    expect(described_class.all_for(identity: 'alice')).to be_empty
+  end
+
   it 'matches the task router at each autonomy boundary' do
     modes = [0.299, 0.3, 0.6, 0.8].map do |score|
       Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: score)

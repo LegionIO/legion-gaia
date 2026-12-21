@@ -113,6 +113,34 @@ RSpec.describe Legion::Gaia::Mind::Store do
     end
   end
 
+  it 'accepts version one history under smaller live limits and rejects oversized snapshots' do
+    context = { key: 'global', pending: false, preferences: [], choices: [], outcomes: [], prepared: [], consumed: [] }
+    identifiers = Array.new(129) { |index| Digest::SHA256.hexdigest("history-#{index}") }
+    contexts = identifiers.first(32).map { |key| context.merge(key: key) }
+    store.update(identity: person) do |state|
+      state[:contexts] = [context.merge(consumed: identifiers.first(128)), *contexts]
+      { recorded: true }
+    end
+    policy = { context: { max_projects: 1 }, evidence: { max_choices: 1, max_outcomes: 1 } }
+    Legion::Settings.with_overlay(gaia: { learning: policy }) do
+      restored = store.read(identity: person)
+      expect(restored[:contexts].size).to eq(33)
+      expect(restored[:contexts].first[:consumed].size).to eq(128)
+    end
+    expect do
+      store.update(identity: person) do |state|
+        state[:contexts].first[:consumed] = identifiers
+        { recorded: true }
+      end
+    end.to raise_error(Legion::Gaia::Mind::Store::InvalidUpdate)
+    expect do
+      store.update(identity: person) do |state|
+        state[:contexts] << context.merge(key: identifiers.last)
+        { recorded: true }
+      end
+    end.to raise_error(Legion::Gaia::Mind::Store::InvalidUpdate)
+  end
+
   it 'accepts clause IDs, matched feedback IDs and additive provider data' do
     record(content: 'The rollback check helped.')
     store.update(identity: person, event: %w[feedback receipt]) do |state, token|

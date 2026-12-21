@@ -128,7 +128,8 @@ module Legion
           topic = topic_digest(row)
           events.reject! { |entry| entry[:id] == row[:id] && entry[:event] == event }
           events << { id: row[:id], domain: topic, event: event, at: Time.now.to_i }
-          events.shift(events.size - 128) if events.size > 128
+          limit = Legion::Extensions::Agentic::Social::Initiative::MAX_HISTORY
+          events.shift(events.size - limit) if events.size > limit
         end
 
         def revise_contacts(row, outcome)

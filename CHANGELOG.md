@@ -11,6 +11,8 @@
 
 ### Changed
 - Register GAIA defaults with Legion Settings and read live operator overrides directly. Move heartbeat cadence to `extensions.tick.heartbeat_interval`. Set tracker flush, absence and proactive delivery limits under `gaia`.
+- Configure channel lengths, Teams key cache lifetime, follow-up reserves, signal history, tool predictions and dream summary limits through `gaia`.
+- Require `lex-knowledge >= 0.6.22` to load local reference defaults when GAIA runs without extension discovery.
 - Require `legion-data >= 1.11.12` for named local models bound to each SQLite connection. Use Apollo's transaction for scoped tracker, search index and source link erasure.
 - Use Social's scoped calibration client and snapshot restore API and call Synapse with named confidence arguments.
 - Use the host's human principal for native input, response observations and personal routes. Preserve the same owner when a display name differs from the principal ID.
@@ -31,6 +33,7 @@
 
 ### Fixed
 - Validate feedback limits before updating proposals or claims, and remove only the selected owner's Self relationship arc on erasure.
+- Honor the active evidence limit when several observations confirm a habit together. Limit candidates before ranking and preserve vetoes from corrections outside that window.
 - Clean up a routed input only after its reservation succeeds. Preserve the original error and let an uncommitted delivery retry.
 - Keep feedback replay protection and ambiguous delivery detection after receipt eviction and restart. Erasure removes the retained owner-scoped digests.
 - Reject stale results after cancellation, corrections, revoked access, shutdown and lease expiry. Keep model calls outside database transactions.

@@ -510,19 +510,30 @@ module Legion
 
             context = context.merge(identity: identity || context[:identity], runner_instances: runner_instances)
             conversation = context[:conversation_id]
-            signals = phase_state[:signals][conversation] || [] if phase == :memory_audit && Array(signals).empty?
+            if phase == :memory_audit && Array(signals).empty?
+              trim_signal_history!(history: phase_state[:signals])
+              signals = phase_state[:signals][conversation] || []
+            end
             result = execute_phase_handler(
               active: active, arg_builder: PHASE_ARGS[phase], phase: phase, state: state,
               signals: signals, prior_results: prior_results, context: context
             )
             if phase == :sensory_processing && meaningful_result?(result: result) && result[:filtered].is_a?(Array)
-              phase_state[:signals][conversation] = result[:filtered]
-              phase_state[:signals].shift if phase_state[:signals].size > 100
+              history = phase_state[:signals]
+              history.delete(conversation)
+              history[conversation] = result[:filtered]
+              trim_signal_history!(history: history)
             end
             result
           end
         }
       end
+
+      def trim_signal_history!(history:, **)
+        limit = Legion::Settings[:gaia][:tick][:signal_history_capacity]
+        (history.size - limit).times { history.shift }
+      end
+      private_class_method :trim_signal_history!
 
       def active_phase_mappings(value:, runner_instances:, **)
         mappings_for(value: value).filter_map do |mapping|
@@ -1302,13 +1313,15 @@ module Legion
         content = reflection[:insight] || reflection[:reflection]
         return unless content.is_a?(String) && !content.empty?
 
-        "Insight: #{content[0, 500]}"
+        limit = Legion::Settings[:gaia][:knowledge][:promotion_reflection_length]
+        "Insight: #{content[0, limit]}" if limit.positive?
       end
 
       def extract_agenda(agenda:, **)
         return unless agenda.is_a?(Hash) && agenda[:agenda].is_a?(Array) && agenda[:agenda].any?
 
-        items = agenda[:agenda].first(3).map { |a| a.is_a?(Hash) ? (a[:question] || a[:topic]) : a.to_s }
+        limit = Legion::Settings[:gaia][:knowledge][:promotion_agenda_limit]
+        items = agenda[:agenda].first(limit).map { |a| a.is_a?(Hash) ? (a[:question] || a[:topic]) : a.to_s }
         "Agenda: #{items.compact.join('; ')}" if items.compact.any?
       end
 

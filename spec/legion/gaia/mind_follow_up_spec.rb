@@ -151,6 +151,21 @@ RSpec.describe Legion::Gaia::Mind::FollowUp do
     expect(report.dig(:evaluation, :samples)).to eq(6)
   end
 
+  it 'retains the configured reserve beyond a small working window and allows an explicit zero reserve' do
+    policy = { learning: { follow_up: { max_threads: 1, max_episodes: 1 } },
+               persistence: { follow_up_threads: 0, follow_up_episodes: 2 } }
+    Legion::Settings.with_overlay(gaia: policy) do
+      3.times { |index| pair(index: index, focus: 'sources') }
+      anchor(index: 'pending-a')
+      anchor(index: 'pending-b')
+      snapshot = store.read(identity: owner).fetch(:contexts).first
+      expect(snapshot[:threads].size).to eq(1)
+      expect(snapshot[:episodes].size).to eq(2)
+      expect(report.dig(:evaluation, :samples)).to eq(1)
+    end
+    expect(report.dig(:evaluation, :samples)).to eq(2)
+  end
+
   it 'retains pending threads when the working set shrinks, but never grades a reply excluded by that policy' do
     3.times { |index| anchor(index: index) }
     Legion::Settings.with_overlay(gaia: { learning: { follow_up: { max_threads: 1 } } }) do

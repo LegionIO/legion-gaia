@@ -102,6 +102,33 @@ RSpec.describe Legion::Gaia::PartnerModel do
     end
   end
 
+  it 'limits each candidate source before ranking and honors zero available slots' do
+    candidates = [synapse(id: 'one', domain: 'tone'), synapse(id: 'two', domain: 'code')]
+    memories = [trace(id: 'three', domain: 'brevity'), trace(id: 'four', domain: 'detail')]
+    selected = lambda do
+      described_class.build(identity: identity, synapses: candidates, traces: memories).map { |row| row[:source_id] }
+    end
+    Legion::Settings.with_overlay(gaia: { partner_model: { max_candidates: 1 } }) do
+      expect(selected.call).to contain_exactly('one', 'three')
+      Legion::Settings.with_overlay(gaia: { partner_model: { max_slots: 0 } }) { expect(selected.call).to be_empty }
+    end
+    expect(selected.call).to contain_exactly('one', 'two', 'three', 'four')
+  end
+
+  it 'does not lose a correction veto when the ranking window is narrower than the correction index' do
+    corrections = [
+      trace(id: 'first', domain_tags: %w[partner:alice correction],
+            content: { feedback_id: 'first', domain: 'format', corrected_constraint: { format: 'text' } }),
+      trace(id: 'second', domain_tags: %w[partner:alice correction],
+            content: { feedback_id: 'second', domain: 'tone', applied_synapse_ids: ['rejected'] })
+    ]
+    allow(Legion::Gaia::ResponseAttribution).to receive(:corrections_for).and_return(corrections)
+    Legion::Settings.with_overlay(gaia: { partner_model: { max_candidates: 1 } }) do
+      result = described_class.build(identity: identity, synapses: [synapse(id: 'rejected')])
+      expect(result.map { |row| row[:source_id] }).to eq(['first'])
+    end
+  end
+
   it 'does not let a setting bypass the working-memory hard bound' do
     candidates = 20.times.map { |index| synapse(id: "s#{index}", domain: "d#{index}") }
     Legion::Settings.with_overlay(gaia: { partner_model: { max_slots: 1000 } }) do

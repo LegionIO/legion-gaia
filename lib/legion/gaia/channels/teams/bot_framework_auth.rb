@@ -7,6 +7,7 @@ require 'base64'
 require 'timeout'
 require 'legion/json'
 require 'legion/logging/helper'
+require 'legion/gaia/settings'
 
 module Legion
   module Gaia
@@ -18,7 +19,6 @@ module Legion
           OPENID_METADATA_URL = 'https://login.botframework.com/v1/.well-known/openidconfiguration'
           BOT_FRAMEWORK_ISSUER = 'https://api.botframework.com'
           EMULATOR_ISSUER = 'https://sts.windows.net/d6d49420-f39b-4df7-a1dc-d59a935871db/'
-          JWKS_CACHE_TTL = 3600
 
           module_function
 
@@ -113,14 +113,17 @@ module Legion
 
           def jwks_keys(**)
             jwks_mutex.synchronize do
-              now = Time.now.to_i
+              now = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+              policy = Legion::Settings[:gaia][:channels][:teams]
+              Legion::Gaia::Settings.validate_teams!(policy: policy)
+              ttl = policy[:jwks_cache_ttl]
               cache = @jwks_cache
-              return cache[:keys] if cache && cache[:expires_at] > now
+              return cache[:keys] if cache && cache[:expires_at] > now && now - cache[:fetched_at] < ttl
 
               metadata = fetch_json(url: OPENID_METADATA_URL)
               jwks_uri = metadata[:jwks_uri]
               keys = fetch_json(url: jwks_uri).fetch(:keys, [])
-              @jwks_cache = { keys: keys, expires_at: now + JWKS_CACHE_TTL }
+              @jwks_cache = ttl.positive? ? { keys: keys, fetched_at: now, expires_at: now + ttl } : nil
               keys
             end
           end

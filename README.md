@@ -398,6 +398,8 @@ gaia:
   offline_threshold: 60
   persistence:
     flush_interval: 300
+    follow_up_threads: 32
+    follow_up_episodes: 96
   absence:
     missed_checks: 5
     cooldown: 1800
@@ -425,8 +427,15 @@ gaia:
     max_content_length: 1024
     max_tick_items: 20
     max_tool_hints: 5
+    max_tool_predictions: 10
     min_tool_confidence: 0.6
     max_growth_frames: 5
+    early_imprint_observations: 5
+  gut:
+    latency_budget_ms: 50.0
+    correction_min_strength: 0.6
+    correction_trace_limit: 20
+    synapse_limit: 128
   anticipation:
     actionable_threshold: 0.65
     max_predictions: 100
@@ -442,6 +451,7 @@ gaia:
     history_limit: 50
     pending_outcome_limit: 200
     workspace_candidates_per_source: 10
+    signal_history_capacity: 100
   channels:
     cli:
       enabled: true
@@ -449,6 +459,7 @@ gaia:
       enabled: false
       app_id: null
       default_conversation_id: null
+      jwks_cache_ttl: 3600
     slack:
       enabled: false
   notifications:
@@ -472,6 +483,9 @@ gaia:
     ttl: 86400
   output:
     mobile_max_length: 500
+    teams_desktop_max_length: 4000
+    slack_max_length: 3000
+    voice_max_length: 200
     suggest_channel_switch: true
   knowledge:
     retrieval_limit: 5
@@ -481,6 +495,8 @@ gaia:
     memory_domain_limit: 5
     min_term_length: 4
     concept_page_size: 20
+    promotion_agenda_limit: 3
+    promotion_reflection_length: 500
 ```
 
 `connected` is managed by GAIA at boot and shutdown. Set `router.mode` to `true` on private agent
@@ -493,6 +509,11 @@ be missed, when to check again, and how strongly to signal an absence.
 `gaia.proactive` controls daily deliveries, seconds between messages and after
 an ignored message, and the number of queued intentions. A zero daily or pending
 limit disables delivery or retention respectively.
+
+The renderer reads the current `gaia.output` character limits on each delivery.
+CLI frames remain unbounded. Set `gaia.channels.teams.jwks_cache_ttl` to 0–3,600
+seconds. A shorter lifetime applies to cached signing keys immediately. Zero
+disables key reuse.
 
 ### Changing learning policy
 
@@ -515,6 +536,12 @@ Under `gaia.learning`, use the following controls.
 | `context.max_prior_goals`, `context.max_recalled`, `context.max_directives` | Include 0–4 goals in the prior context, recall up to 1–6 records for answers and supply up to 1–7 directions. |
 | `context.observation_characters` | Use the first 1–2,048 characters for identity measurements. |
 
+`gaia.persistence.follow_up_threads` and `gaia.persistence.follow_up_episodes`
+reserve room for history beyond the current learning window. Each list grows to
+the larger of its working window and reserve, up to 128 records. A zero reserve
+uses just the working window for new histories. Lowering a limit leaves existing
+records available for a later policy change.
+
 `extensions.agentic.inference.forecast_evaluation.horizon_seconds` sets the follow-up
 deadline. It defaults to one hour and accepts a positive integer. A pending prediction
 must satisfy both the deadline it opened with and the current setting. Earlier records
@@ -531,11 +558,23 @@ sets the default page size. `pending_outcome_limit` applies per owner.
 A smaller queue or history drops the oldest excess entries on the next write.
 `workspace_candidates_per_source` limits attended signals and recalled traces
 independently. All these counts must be positive integers.
+Set `signal_history_capacity` to 0–100 to limit how many conversations retain
+filtered signals for the next memory audit. Zero clears this cache.
 
 Under `gaia.knowledge`, `memory_domain_limit` and `min_term_length` are positive
 integers. They set how many domains to search and how many characters a recall
 term must have. `concept_page_size` sets the default page size from 1 to 100.
 A request can supply its own limit within the endpoint's bounds.
+For public dream summaries, `promotion_agenda_limit` allows 0–3 items and
+`promotion_reflection_length` allows 0–500 characters. Zero omits that section.
+
+`gaia.partner_model.max_candidates` limits the entries evaluated from each
+source. Corrections can still veto a rejected source outside the ranking window.
+`max_slots` can reduce the seven-slot working memory down to zero.
+`gaia.gut.synapse_limit` bounds the number of directives checked against a draft.
+The correction scan has its own limit. Under `gaia.advisory`, `max_tool_predictions`
+controls how many learned tool suggestions the observer returns and
+`early_imprint_observations` controls how long GAIA uses the introductory wording.
 
 Under `gaia.behavior`, inferred directives need 2–32 independent confirmations within
 `max_evidence` (2–32). A reaction at or below `failure_threshold` counts as a failure,

@@ -175,7 +175,8 @@ module Legion
         return nil if deadline_exceeded?(deadline: deadline)
 
         synapses = Legion::Gaia::BehavioralSynapse.all_for(identity: identity)
-        transform_synapses = synapses.first(128).select do |s|
+        limit = Legion::Settings[:gaia][:gut][:synapse_limit]
+        transform_synapses = synapses.first(limit).select do |s|
           next false if s[:observe_only]
 
           next false unless s[:identity].to_s == identity && s[:status].to_s == 'active'

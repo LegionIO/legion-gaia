@@ -23,7 +23,6 @@ module Legion
         DIGEST = /\A[0-9a-f]{64}\z/
         CHOICE_ID = /\A[0-9a-f]{64}(?:\.\d+)?\z/
         FLAGS = [true, false].freeze
-        MAX_PROJECTS = 32
 
         private
 
@@ -40,11 +39,11 @@ module Legion
         end
 
         def valid_contexts?(contexts)
-          return false unless contexts.is_a?(Array) && contexts.size <= MAX_PROJECTS + 1
+          return false unless contexts.is_a?(Array) && contexts.size <= Legion::Gaia::Settings::MIND_PROJECT_LIMIT + 1
           return false unless contexts.all? { |context| valid_context?(context) }
 
           keys = contexts.map { |ctx| ctx[:key] }
-          keys.uniq == keys && keys.count { |item| item != 'global' } <= MAX_PROJECTS
+          keys.uniq == keys && keys.count { |item| item != 'global' } <= Legion::Gaia::Settings::MIND_PROJECT_LIMIT
         end
 
         def valid_context?(context)

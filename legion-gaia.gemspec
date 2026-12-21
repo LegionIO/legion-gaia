@@ -49,7 +49,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'lex-coldstart', '>= 0.1.7'
   spec.add_dependency 'lex-detect'
   spec.add_dependency 'lex-extinction', '>= 0.2.14'
-  spec.add_dependency 'lex-knowledge', '>= 0.6.17'
+  spec.add_dependency 'lex-knowledge', '>= 0.6.22'
   spec.add_dependency 'lex-llm', '>= 0.8.12'
   spec.add_dependency 'lex-mesh', '>= 0.4.12'
   spec.add_dependency 'lex-mind-growth', '>= 0.3.5'

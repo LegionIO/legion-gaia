@@ -73,6 +73,14 @@ RSpec.describe Legion::Gaia::VisibleGrowth do
     expect(described_class.epistemic_qualifier(identity: 'bob')).to be_nil
   end
 
+  it 'uses the configured early observation count only while imprinting is active' do
+    allow(Legion::Gaia::Disclosure).to receive(:fetch_imprint_state).and_return(active: true, observations_count: 2)
+    expect(described_class.epistemic_qualifier(identity: 'alice')).to include('still figuring out')
+    Legion::Settings.with_overlay(gaia: { advisory: { early_imprint_observations: 0 } }) do
+      expect(described_class.epistemic_qualifier(identity: 'alice')).to include('still learning your style')
+    end
+  end
+
   it 'propagates a frozen-state bug through disclosure and the qualifier' do
     allow(Legion::Gaia).to receive(:mind_report).and_raise(FrozenError, 'immutable state')
     expect { described_class.epistemic_qualifier(identity: 'alice') }.to raise_error(FrozenError, 'immutable state')

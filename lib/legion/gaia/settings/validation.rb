@@ -32,11 +32,14 @@ module Legion
         raise ArgumentError, 'gaia.enabled must be boolean' unless [true, false].include?(values[:enabled])
 
         validate_learning!(values[:learning])
-        validate_behavior!(values[:behavior])
+        validate_behavior!(policy: values[:behavior])
         validate_tick!(values[:tick])
         validate_knowledge!(values[:knowledge])
         validate_context!(values)
-        limits!(values[:persistence], flush_interval: 1..)
+        limits!(values[:persistence], flush_interval: 1.., follow_up_threads: 0..MIND_RECORD_LIMIT,
+                                      follow_up_episodes: 0..MIND_RECORD_LIMIT)
+        validate_teams!(policy: values[:channels][:teams])
+        limits!(values[:gut], correction_trace_limit: 0..100, synapse_limit: 0..128)
         limits!(values[:absence], missed_checks: 1.., cooldown: 0.., pattern_cache_ttl: 0..)
         fraction!(values[:absence], :salience)
         limits!(values[:proactive], max_per_day: 0.., min_interval: 0.., ignore_cooldown: 0.., max_pending: 0..)
@@ -50,12 +53,17 @@ module Legion
 
         %i[explicit preference_learning llm_inference observation].each { |key| fraction!(sources, key) }
         limits!(values[:advisory], max_content_length: 1..1024, max_tick_items: 1..20,
-                                   max_tool_hints: 1..5, max_growth_frames: 1..5)
+                                   max_tool_hints: 1..5, max_tool_predictions: 0..10, max_growth_frames: 1..5,
+                                   early_imprint_observations: 0..)
         fraction!(values[:advisory], :min_tool_confidence)
         limits!(values[:anticipation], max_predictions: 1..100, max_prestaged: 0..20)
         fraction!(values[:anticipation], :actionable_threshold)
         fraction!(values[:anticipation], :prestage_ratio)
-        limits!(values[:output], mobile_max_length: 1..)
+        limits!(values[:output], mobile_max_length: 1.., teams_desktop_max_length: 1..,
+                                 slack_max_length: 1.., voice_max_length: 1..)
+        return if [true, false].include?(values[:output][:suggest_channel_switch])
+
+        raise ArgumentError, 'gaia.output.suggest_channel_switch must be boolean'
       end
       private_class_method :validate_context!
 
@@ -73,7 +81,7 @@ module Legion
         fraction!(policy, :route_salience)
         limits!(policy[:follow_up], max_threads: 1..MIND_RECORD_LIMIT, max_episodes: 1..MIND_RECORD_LIMIT)
         validate_attribution!(policy: policy[:attribution])
-        limits!(policy[:context], max_projects: 1..32, max_grants: 1..16, max_prior_goals: 0..4,
+        limits!(policy[:context], max_projects: 1..MIND_PROJECT_LIMIT, max_grants: 1..16, max_prior_goals: 0..4,
                                   max_recalled: 1..6, max_directives: 1..7, observation_characters: 1..2048)
         evidence = policy[:evidence]
         limits!(evidence, max_choices: 1..MIND_RECORD_LIMIT, max_outcomes: 1..MIND_RECORD_LIMIT,
@@ -87,11 +95,17 @@ module Legion
         nil
       end
 
+      def validate_teams!(policy:, **)
+        limits!(policy, jwks_cache_ttl: 0..3600)
+        nil
+      end
+
       def validate_tick!(policy)
         raise ArgumentError, 'gaia.tick must be a hash' unless policy.is_a?(Hash)
 
         limits!(policy, signal_capacity: 1..SIGNAL_CAPACITY_CEILING, history_capacity: 1.., history_limit: 1..,
-                        pending_outcome_limit: 1.., workspace_candidates_per_source: 1..)
+                        pending_outcome_limit: 1.., workspace_candidates_per_source: 1..,
+                        signal_history_capacity: 0..100)
       end
       private_class_method :validate_tick!
 
@@ -99,15 +113,17 @@ module Legion
         raise ArgumentError, 'gaia.knowledge must be a hash' unless policy.is_a?(Hash)
 
         limits!(policy, memory_domain_limit: 1.., min_term_length: 1.., concept_page_size: 1..100,
-                        memory_retrieval_limit: 1.., memory_audit_limit: 1.., retrieval_limit: 1..)
+                        memory_retrieval_limit: 1.., memory_audit_limit: 1.., retrieval_limit: 1..,
+                        promotion_agenda_limit: 0..3, promotion_reflection_length: 0..500)
         fraction!(policy, :retrieval_min_confidence)
       end
       private_class_method :validate_knowledge!
 
-      def validate_behavior!(policy)
+      def validate_behavior!(policy:, **)
         raise ArgumentError, 'gaia.behavior must be a hash' unless policy.is_a?(Hash)
 
-        limits!(policy, max_evidence: 2..32, min_confirmations: 2..32, failure_limit: 1..)
+        limits!(policy, max_evidence: 2..BEHAVIOR_EVIDENCE_LIMIT, min_confirmations: 2..BEHAVIOR_EVIDENCE_LIMIT,
+                        failure_limit: 1..)
         if policy[:min_confirmations] > policy[:max_evidence]
           raise ArgumentError, 'gaia.behavior.min_confirmations exceeds max_evidence'
         end
@@ -123,7 +139,6 @@ module Legion
 
         raise ArgumentError, 'gaia.behavior.emotion_weight must be finite and nonnegative'
       end
-      private_class_method :validate_behavior!
 
       def limits!(policy, **ranges)
         raise ArgumentError, 'GAIA limits require a hash' unless policy.is_a?(Hash)

@@ -51,7 +51,10 @@ module Legion
         rejected_ids = rejected_source_ids(traces: traces)
 
         candidates = synapse_candidates(identity: identity_str, synapses: synapses)
-        candidates.concat(trace_candidates(traces: traces))
+        # Every authorized correction can veto a rejected source. The candidate
+        # budget limits ranking only after that veto list has been collected.
+        limit = Legion::Settings[:gaia][:partner_model][:max_candidates]
+        candidates.concat(trace_candidates(traces: traces.first(limit)))
         candidates.concat(preference_candidates(preferences: preferences, identity: identity_str))
         candidates.reject! { |candidate| rejected_ids.include?(candidate[:source_id].to_s) }
         candidates.each { |candidate| candidate[:advisory_type] = advisory_type_for(candidate: candidate) }
@@ -107,7 +110,7 @@ module Legion
         scoped.uniq do |trace|
           payload = trace[:content_payload]
           (payload[:feedback_id] if payload.is_a?(Hash)) || trace[:trace_id]
-        end.first(128)
+        end
       end
 
       def preferences_for(identity:, **)
@@ -183,7 +186,8 @@ module Legion
 
       def synapse_candidates(identity:, synapses:, **)
         entries = synapses || Legion::Gaia::BehavioralSynapse.all_for(identity: identity)
-        entries.first(128).filter_map do |entry|
+        limit = Legion::Settings[:gaia][:partner_model][:max_candidates]
+        entries.first(limit).filter_map do |entry|
           next unless entry[:identity].to_s == identity
           next unless entry[:status].to_s == 'active' && !entry[:observe_only]
 

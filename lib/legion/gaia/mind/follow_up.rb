@@ -82,8 +82,8 @@ module Legion
 
         # A smaller working window hides old evidence. Reserve one slot at a
         # time so a temporary policy change cannot truncate an existing list.
-        def make_room(records, window, key)
-          capacity = [Legion::Gaia::Settings::FOLLOW_UP_STORAGE_FLOORS.fetch(key), window.fetch(key)].max
+        def make_room(records, working:, retained:)
+          capacity = [working, retained].max
           records.shift if records.size >= capacity
         end
 
@@ -93,7 +93,8 @@ module Legion
           # Freeze both hypotheses before the next human question. Other threads
           # may finish in between or the process may restart before the answer.
           result = forecast(task)
-          make_room(@threads, window, :max_threads)
+          make_room(@threads, working: window[:max_threads],
+                              retained: Legion::Settings[:gaia][:persistence][:follow_up_threads])
           @threads << { conversation: conversation, task: task, at: now, forecast_id: token, horizon_seconds: horizon,
                         predicted: result[:focus], candidate: result[:candidate],
                         evidence_ids: result[:evidence_ids], baseline: result[:baseline] }
@@ -115,7 +116,8 @@ module Legion
 
         def append(anchor, actual, token, now, window)
           task = anchor[:task]
-          make_room(@episodes, window, :max_episodes)
+          make_room(@episodes, working: window[:max_episodes],
+                               retained: Legion::Settings[:gaia][:persistence][:follow_up_episodes])
           # Preserve old pending conversations without inventing a baseline.
           frozen = if anchor[:forecast_id]
                      anchor.merge(observed_at: now)
