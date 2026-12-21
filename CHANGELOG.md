@@ -26,7 +26,7 @@
 - Run the standalone restart example and GAIA tests without a host dependency. The service continues to schedule Executive jobs through Tick and Ingress.
 - Use Learning’s forecast runner for follow-up predictions and keep runner metadata out of partner reports.
 - Require `lex-apollo >= 0.4.55` for the local reference evidence helper that GAIA loads at startup.
-- Require `lex-agentic-imagination >= 0.1.14` so the host can discover the TimeTravel maintenance runner and dream agendas can include Mind Growth findings.
+- Require `lex-agentic-imagination >= 0.1.16` for scoped evidence and incremental dream compaction, and `lex-agentic-language >= 0.1.16` for narration with up to 12 previous dreams by default.
 - Let Tick trigger due work after leaving the heartbeat lock. Executive runs each step through LegionIO Runner. A bare heartbeat no longer executes a goal.
 - Give Mesh ownership of transport subscriptions and correlate deliveries with the current worker, request and owner.
 - Preserve original exceptions in framework reporting. Use the public structured model interface with standard routing, auditing and metering.

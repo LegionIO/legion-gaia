@@ -277,8 +277,8 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.22` | Local recovery, approved document revisions and passage selection |
 | `lex-agentic-memory 0.2.4`, `lex-mesh 0.4.12` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.21`, `lex-agentic-attention 0.1.10` | Idle dream timing, Executive job submission and relevant context selection |
-| `lex-agentic-imagination 0.1.14` | Background dream agenda formation and simulation maintenance |
-| `lex-agentic-language 0.1.15`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual interpretation, semantic review and answer context |
+| `lex-agentic-imagination 0.1.16` | Evidence selection, incremental dream compaction and simulation maintenance |
+| `lex-agentic-language 0.1.16`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual interpretation, semantic review and answer context |
 | `lex-agentic-learning 0.1.15`, `lex-synapse 0.4.41` | Local follow-up forecasts, attempt verification and benefit attribution |
 | `lex-agentic-executive 0.2.7`, `lex-agentic-homeostasis 0.1.11` | Goal selection, execution, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.5` | Independent prediction outcomes, calibration and practice |
@@ -618,8 +618,8 @@ skips generation.
 
 The narrator gets supported observations, the current goal, proposed checks
 and relevant outcomes. An earlier dream is a past interpretation, never a
-human observation. The narrator uses the last three entries from the same
-agent, person and project by default. Set
+human observation. By default the narrator uses up to 12 previous dreams from the same
+agent, person and project. Set
 `extensions.agentic.language.narrator.dream_history_limit` to change that
 number, or set it to zero to omit history. The journal lives in memory.
 After a restart a new learned turn reconnects the person's saved goals and
