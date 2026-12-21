@@ -62,7 +62,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'lex-agentic-defense', '>= 0.1.13'
   spec.add_dependency 'lex-agentic-executive', '>= 0.2.7'
   spec.add_dependency 'lex-agentic-homeostasis', '>= 0.1.11'
-  spec.add_dependency 'lex-agentic-imagination'
+  spec.add_dependency 'lex-agentic-imagination', '>= 0.1.14'
   spec.add_dependency 'lex-agentic-inference', '>= 0.2.1'
   spec.add_dependency 'lex-agentic-integration', '>= 0.1.8'
   spec.add_dependency 'lex-agentic-language', '>= 0.1.15'

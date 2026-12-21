@@ -11,9 +11,10 @@ companions = File.expand_path('.ci-dependencies', __dir__)
   '../extensions-ai' => %w[lex-llm],
   '../extensions' => %w[lex-mesh lex-apollo lex-privatecore lex-knowledge],
   '../extensions-agentic' => %w[lex-agentic-affect lex-agentic-attention lex-agentic-defense lex-agentic-executive
-                                lex-agentic-homeostasis lex-agentic-inference lex-agentic-integration
-                                lex-agentic-language lex-agentic-learning lex-agentic-memory lex-agentic-self
-                                lex-agentic-social lex-coldstart lex-extinction lex-mind-growth lex-synapse lex-tick]
+                                lex-agentic-homeostasis lex-agentic-imagination lex-agentic-inference
+                                lex-agentic-integration lex-agentic-language lex-agentic-learning lex-agentic-memory
+                                lex-agentic-self lex-agentic-social lex-coldstart lex-extinction lex-mind-growth
+                                lex-synapse lex-tick]
 }.each do |directory, names|
   root = File.directory?(companions) ? companions : File.expand_path(directory, __dir__)
   names.each do |name|
