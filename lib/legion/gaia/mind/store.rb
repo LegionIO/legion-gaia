@@ -6,7 +6,6 @@ require 'sequel'
 require 'legion/json'
 require 'legion/data/local'
 require 'legion/logging/helper'
-require 'legion/extensions/agentic/inference/settings'
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/agentic/memory/work_repository'
 require 'legion/gaia/mind/preparation'
@@ -79,9 +78,7 @@ module Legion
           return false unless row.values_at(:baseline, :candidate).all? { |focus| focus.nil? || valid_focus?(focus) }
           return false unless records?(row[:evidence_ids]) { |id| digest_key?(id) } && row[:evidence_ids].size <= 4
 
-          horizon = row.fetch(:horizon_seconds) do
-            Legion::Extensions::Agentic::Inference.default_settings[:forecast_evaluation][:horizon_seconds]
-          end
+          horizon = row.fetch(:horizon_seconds, Legion::Gaia::Mind::Store::LEGACY_FORECAST_SECONDS)
           return false unless horizon.is_a?(Integer) && horizon.positive?
           return true unless row[:follow_up]
 
@@ -165,6 +162,9 @@ module Legion
         class InvalidUpdate < IOError; end
 
         SCHEMA = 1
+        # Version 1 records written before issuance windows were persisted
+        # always used a one-hour deadline, independent of today's policy.
+        LEGACY_FORECAST_SECONDS = 3600
 
         class << self
           include Legion::Logging::Helper
@@ -178,11 +178,7 @@ module Legion
 
             Legion::Data::Local.register_migrations(name: :gaia_mind, path: migrations_path)
             database = Legion::Data::Local.connection
-            return unless database && %i[gaia_minds gaia_observations gaia_installation].all? do |name|
-              database.table_exists?(name)
-            end
-
-            new(database: database, agent_id: agent_id)
+            new(database: database, agent_id: agent_id) if database
           end
 
           def valid_id?(value:, **)
@@ -195,7 +191,15 @@ module Legion
         def initialize(database:, agent_id: nil, **)
           raise ArgumentError, 'invalid agent identity' unless agent_id.nil? || self.class.valid_id?(value: agent_id)
 
+          require 'legion/gaia/mind/models'
           @db = database
+          @minds = Legion::Data::Model::Local::Gaia::Mind
+          # An operator can disable automatic migrations. Verify this handle's
+          # schema before writing an installation ID or accepting a private turn.
+          @minds.on(database: database).select(:agent_key, :owner_key, :snapshot, :revision, :pending,
+                                               :blocked, :updated_at, :work_due).columns!
+          Legion::Data::Model::Local::Gaia::Observation.on(database: database)
+                                                       .select(:agent_key, :owner_key, :event_key).columns!
           @installation = installation_id
           @agent_id = (agent_id || @installation).dup.freeze
           @agent_key = digest(parts: ['agent', @agent_id])
@@ -249,7 +253,10 @@ module Legion
         def update(identity:, event: nil, replay_key: nil, **)
           key = owner_key(identity: identity)
           write_transaction(savepoint: true) do
-            next { recorded: false, reason: :learning_paused } unless Legion::Gaia.settings[:learning][:enabled]
+            config = Legion::Settings[:gaia]
+            unless config[:enabled] == true && config[:learning][:enabled] == true
+              next { recorded: false, reason: :learning_paused }
+            end
 
             row = rows(key).first
             next { recorded: false, reason: :identity_blocked } if row && row[:blocked]
@@ -274,8 +281,8 @@ module Legion
             count = marks(key).delete
             values = { blocked: true, pending: false, work_due: nil,
                        snapshot: Legion::JSON.dump({}), updated_at: Time.now.to_i }
-            @db[:gaia_minds].insert_conflict(target: %i[agent_key owner_key], update: values)
-                            .insert(values.merge(agent_key: @agent_key, owner_key: key))
+            @minds.on(database: @db).insert_conflict(target: %i[agent_key owner_key], update: values)
+                  .insert(values.merge(agent_key: @agent_key, owner_key: key))
             { erased: true, durable: true, observations: count }
           end
         end
@@ -301,9 +308,9 @@ module Legion
 
         def installation_id
           id = write_transaction do
-            table = @db[:gaia_installation]
-            table.insert_conflict.insert(slot: 1, agent_id: SecureRandom.uuid)
-            table.where(slot: 1).get(:agent_id)
+            installations = Legion::Data::Model::Local::Gaia::Installation.on(database: @db)
+            installations.insert_conflict.insert(slot: 1, agent_id: SecureRandom.uuid)
+            installations.where(slot: 1).get(:agent_id)
           end
           raise IOError, 'invalid private GAIA installation' unless self.class.valid_id?(value: id)
 
@@ -311,11 +318,12 @@ module Legion
         end
 
         def rows(key)
-          @db[:gaia_minds].where(agent_key: @agent_key, owner_key: key)
+          @minds.on(database: @db).where(agent_key: @agent_key, owner_key: key)
         end
 
         def marks(key)
-          @db[:gaia_observations].where(agent_key: @agent_key, owner_key: key)
+          Legion::Data::Model::Local::Gaia::Observation.on(database: @db)
+                                                       .where(agent_key: @agent_key, owner_key: key)
         end
 
         def generation(key)

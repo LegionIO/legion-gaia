@@ -7,6 +7,14 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
   subject(:dispatcher) { described_class.new }
 
   describe 'limits' do
+    it 'preserves zero dispatch and pending limits from the registered settings' do
+      Legion::Settings.with_overlay(gaia: { proactive: { max_per_day: 0, max_pending: 0 } }) do
+        dispatcher.queue_intent(intent: { id: 'one' })
+        expect(dispatcher.pending_buffer).to be_empty
+        expect(dispatcher.can_dispatch?).to be(false)
+      end
+    end
+
     it 'has default max_per_day of 3' do
       expect(dispatcher.max_per_day).to eq(3)
     end
@@ -76,10 +84,9 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
 
   describe '#dispatch_with_gate' do
     let(:intent) { { type: :proactive_outreach, trigger: { reason: :insight, content: 'test' } } }
-    let(:proactive) { double('proactive') }
+    let(:proactive) { Legion::Gaia::Proactive }
 
     before do
-      allow(dispatcher).to receive(:proactive_module).and_return(proactive)
       allow(dispatcher).to receive(:generate_content).and_return('Hello!')
       allow(dispatcher).to receive(:resolve_partner_channel).and_return('teams')
       allow(dispatcher).to receive(:resolve_partner_id).and_return('partner-1')
@@ -172,7 +179,7 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
     end
 
     it 'caps at 5 entries' do
-      6.times { |i| dispatcher.queue_intent({ id: i }) }
+      6.times { |i| dispatcher.queue_intent(intent: { id: i }) }
       expect(dispatcher.pending_buffer.size).to eq(5)
     end
   end

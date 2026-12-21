@@ -17,7 +17,7 @@ module Legion
       end
 
       def push(signal:, **)
-        limit = Legion::Gaia.settings[:tick][:signal_capacity]
+        limit = Legion::Settings[:gaia][:tick][:signal_capacity]
         normalized = normalize_signal(signal)
         @mutex.synchronize do
           @buffer << normalized

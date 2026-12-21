@@ -95,8 +95,8 @@ module Legion
           # Strength is not evidence that memory answers this request. Knowledge
           # retrieval remains available even when a strong trace was recalled.
           { text: signal[:value] || signal[:content],
-            limit: Legion::Gaia.settings[:knowledge][:retrieval_limit],
-            min_confidence: Legion::Gaia.settings[:knowledge][:retrieval_min_confidence],
+            limit: Legion::Settings[:gaia][:knowledge][:retrieval_limit],
+            min_confidence: Legion::Settings[:gaia][:knowledge][:retrieval_min_confidence],
             tags: signal[:tags],
             requesting_principal_id: signal[:principal_id] }
         },
@@ -951,7 +951,7 @@ module Legion
 
       def memory_query(context:, audit:, **)
         signals = decision_signals(context: context)
-        policy = Legion::Gaia.settings[:knowledge]
+        policy = Legion::Settings[:gaia][:knowledge]
         domains = memory_domains(signals: signals) | memory_domains(signals: [{ tags: context[:memory_domain_tags] }])
         terms = signals.flat_map do |signal|
           (signal[:value] || signal[:content]).to_s.downcase.scan(/[[:alnum:]]+/)
@@ -1184,7 +1184,7 @@ module Legion
       end
 
       def workspace_candidates(context:, scope:, **)
-        limit = Legion::Gaia.settings[:tick][:workspace_candidates_per_source]
+        limit = Legion::Settings[:gaia][:tick][:workspace_candidates_per_source]
         candidates = decision_signals(context: context).first(limit).filter_map do |signal|
           next if (signal[:value] || signal[:content]).to_s.strip.empty?
 

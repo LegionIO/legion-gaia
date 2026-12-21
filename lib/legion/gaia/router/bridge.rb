@@ -54,9 +54,9 @@ module Legion
         private
 
         def remember(key:, route:)
-          limit = Legion::Gaia.settings[:tick][:signal_capacity]
+          limit = Legion::Settings[:gaia][:tick][:signal_capacity]
           @pending[key] = route
-          @pending.shift while @pending.size > limit
+          (@pending.size - limit).times { @pending.shift }
         end
 
         def authorized_identity(frame:)

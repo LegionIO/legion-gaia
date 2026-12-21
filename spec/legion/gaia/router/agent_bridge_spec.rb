@@ -53,11 +53,13 @@ RSpec.describe Legion::Gaia::Router::AgentBridge do
   context 'with a live agent' do
     subject(:bridge) { Legion::Gaia.agent_bridge }
 
+    around do |example|
+      Legion::Settings.with_overlay(gaia: { router: { worker_id: 'worker-1' } }) { example.run }
+    end
+
     before do
       store = double('PrivateStore', gaia_entries: { success: true, results: [] }, write_entry: { success: true })
       allow(Legion::Gaia).to receive(:apollo_local_store).and_return(store)
-      allow(Legion::Settings).to receive(:[]).and_call_original
-      allow(Legion::Settings).to receive(:[]).with(:gaia).and_return(router: { worker_id: 'worker-1' })
       allow(Legion::LLM).to receive(:started?).and_return(false)
       Legion::Gaia.boot
     end

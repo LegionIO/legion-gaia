@@ -5,13 +5,11 @@ require 'sequel/extensions/migration'
 require 'legion/gaia/mind'
 
 RSpec.describe Legion::Gaia::Mind::FollowUp do
-  let(:db) { Sequel.sqlite }
+  include_context 'a migrated GAIA database'
+
   let(:owner) { 'partner-a' }
   let(:task) { 'release_review' }
   let(:store) { Legion::Gaia::Mind::Store.new(database: db, agent_id: 'instance-a') }
-
-  before { Sequel::TimestampMigrator.new(db, Legion::Gaia::Mind::Store.migrations_path).run }
-  after { db.disconnect }
 
   def brain(**)
     Legion::Gaia::Mind.new(store: store)

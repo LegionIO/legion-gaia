@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/gaia/settings'
 
 module Legion
   module Gaia
@@ -10,14 +11,15 @@ module Legion
 
         attr_reader :max_size, :max_delay
 
-        def initialize(max_size: 100, max_delay: 14_400)
+        def initialize(max_size: Legion::Settings[:gaia][:notifications][:delay_queue_max],
+                       max_delay: Legion::Settings[:gaia][:notifications][:max_delay], **)
           @max_size = max_size
           @max_delay = max_delay
           @entries = []
           @mutex = Mutex.new
         end
 
-        def enqueue(frame)
+        def enqueue(frame:, **)
           @mutex.synchronize do
             evicted = nil
             evicted = @entries.shift if @entries.size >= @max_size
@@ -26,11 +28,11 @@ module Legion
           end
         end
 
-        def requeue(entry)
+        def requeue(frame:, queued_at:, retry_count:, **)
           @mutex.synchronize do
             evicted = nil
             evicted = @entries.shift if @entries.size >= @max_size
-            @entries << entry.merge(retry_count: entry[:retry_count].to_i + 1)
+            @entries << { frame: frame, queued_at: queued_at, retry_count: retry_count.to_i + 1 }
             evicted
           end
         end

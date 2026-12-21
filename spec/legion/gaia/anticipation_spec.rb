@@ -45,6 +45,14 @@ RSpec.describe Legion::Gaia::Anticipation do
     expect(described_class.build(identity: 'bob', context: { conversation_id: 'c1' })).to be_nil
   end
 
+  it 'allows a zero pre-staging budget while retaining the authorized prediction' do
+    context = { conversation_id: 'c1', rag_entry_count: 8 }
+    Legion::Settings.with_overlay(gaia: { anticipation: { max_prestaged: 0 } }) do
+      expect(described_class.build(identity: 'alice', context: context)).to include(prediction_id: 'p1', pre_staged: [])
+    end
+    expect(described_class.build(identity: 'alice', context: context)[:pre_staged]).to eq([{ id: 'relevant' }])
+  end
+
   it 'does not expose predictions from another human or conversation' do
     foreign = prediction.merge(prediction_id: 'private', identity: 'bob', confidence: 1.0)
     allow(alice_runner).to receive(:pending_predictions).and_return(predictions: [foreign, prediction])

@@ -2,7 +2,8 @@
 
 require 'legion/extensions/agentic/memory/partner_knowledge'
 require 'legion/extensions/agentic/attention/helpers/references'
-require 'legion/extensions/agentic/language/helpers/partner_settings'
+require 'legion/extensions/agentic/attention/settings'
+require 'legion/extensions/agentic/language/settings'
 require 'legion/extensions/agentic/executive/goal_management'
 require 'legion/extensions/agentic/self/session'
 require 'legion/extensions/agentic/homeostasis/metabolism/helpers/idle_budget'
@@ -60,8 +61,10 @@ module Legion
         def prior(conversation:, content:, **)
           return [] unless @context[:knowledge]
 
-          language = Legion::Extensions::Agentic::Language::Helpers::PartnerSettings.current
-          attention = Legion::Extensions::Agentic::Attention::Helpers::References.reference_policy
+          language = Legion::Settings[:extensions][:agentic][:language][:partner]
+          attention = Legion::Settings[:extensions][:agentic][:attention][:references]
+          Legion::Extensions::Agentic::Language.validate_partner!(partner: language)
+          Legion::Extensions::Agentic::Attention::Helpers::References.validate!(references: attention)
           limit = [language[:max_prior], attention[:max_references]].min
           return [] if limit.zero?
 
@@ -69,21 +72,16 @@ module Legion
           recent_limit = [language[:max_continuation_references], attention[:max_recent]].min
           recent = antecedents(data, conversation).uniq
           recent = [] if recent.size > recent_limit
-          rows = (data[:facts] + data[:hypotheses]).reject { |row| held?(row[:id]) }.to_h { |row| [row[:id], row] }
-          cues = Legion::Extensions::Agentic::Attention::Helpers::References.reference_cues(content: content)
-          ids = Legion::Extensions::Agentic::Attention::Helpers::References.rank_references(
-            candidates: rows.values, cues: cues, recent_ids: recent, limit: limit
-          )
-          nearby = ids.filter_map do |id|
-            rows[id]&.slice(:id, :kind, :scope, :topic, :value, :source, :cues)&.merge(same_thread: recent.include?(id))
-          end
+          nearby = ranked_references(data: data, content: content, recent: recent, limit: limit)
           return [] if nearby.empty?
 
           prior_rows(nearby, recent, limit, language[:max_value_bytes])
         end
 
         def learn(turn:, conversation:, token:, imprint:, delivered: [], **)
-          minimum = Legion::Extensions::Agentic::Language::Helpers::PartnerSettings.current[:min_action_confidence]
+          language = Legion::Settings[:extensions][:agentic][:language][:partner]
+          Legion::Extensions::Agentic::Language.validate_partner!(partner: language)
+          minimum = language[:min_action_confidence]
           concepts = process_removals(turn, minimum)
           goals, claims = concepts.partition { |item| item[:kind] == 'goal' }
           references = Array(turn[:relevant_ids])
@@ -122,7 +120,7 @@ module Legion
           query = turn.merge(relevant_ids: direct | ids)
           recall = Legion::Extensions::Agentic::Memory::PartnerKnowledge.recall(
             state: @context[:knowledge], scope: @scope, conversation: conversation, turn: query,
-            limit: Legion::Gaia.settings[:learning][:context][:max_recalled]
+            limit: Legion::Settings[:gaia][:learning][:context][:max_recalled]
           )
           eligible = recall.select { |row| relevant?(row, query) && !held?(row[:id]) }
           { recall: eligible, artifacts: artifacts }
@@ -156,6 +154,17 @@ module Legion
 
         private
 
+        def ranked_references(data:, content:, recent:, limit:)
+          rows = (data[:facts] + data[:hypotheses]).reject { |row| held?(row[:id]) }.to_h { |row| [row[:id], row] }
+          cues = Legion::Extensions::Agentic::Attention::Helpers::References.reference_cues(content: content)
+          ids = Legion::Extensions::Agentic::Attention::Helpers::References.rank_references(
+            candidates: rows.values, cues: cues, recent_ids: recent, limit: limit
+          )
+          ids.filter_map do |id|
+            rows[id]&.slice(:id, :kind, :scope, :topic, :value, :source, :cues)&.merge(same_thread: recent.include?(id))
+          end
+        end
+
         def apply_feedback(goals, delivered, minimum, token)
           goals.each_with_index do |goal, index|
             next unless goal[:source] == 'explicit' && goal[:confidence] >= minimum
@@ -168,7 +177,7 @@ module Legion
         # A goal counts against the same disclosure budget as its source.
         # Truncation must not make an ambiguous "that one" unambiguous.
         def prior_rows(nearby, recent, limit, max_bytes)
-          goal_limit = Legion::Gaia.settings[:learning][:context][:max_prior_goals]
+          goal_limit = Legion::Settings[:gaia][:learning][:context][:max_prior_goals]
           goals = related_goals(nearby, max_bytes)
           count = [limit - goal_limit, 1].max
           rows = (nearby.first(count) + goals.first(goal_limit) + nearby.drop(count)).first(limit)
@@ -199,7 +208,9 @@ module Legion
         end
 
         def safe_replacement?(value)
-          limit = Legion::Extensions::Agentic::Language::Helpers::PartnerSettings.current[:max_value_bytes]
+          language = Legion::Settings[:extensions][:agentic][:language][:partner]
+          Legion::Extensions::Agentic::Language.validate_partner!(partner: language)
+          limit = language[:max_value_bytes]
           Legion::Extensions::Agentic::Memory::PartnerKnowledge.valid_value?(value: value) &&
             Legion::Extensions::Agentic::Defense::EpistemicVigilance.safe_label?(text: value, max_bytes: limit)
         end

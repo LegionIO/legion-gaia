@@ -106,7 +106,7 @@ module Legion
           focus = goal[:focus].tr('_', ' ')
           evidence = { open_goals: ["#{focus} during #{task} (#{goal[:kind].tr('_', ' ')})"],
                        questions: [preparation[:question]], next_checks: [preparation[:first_check]] }
-          recent = profile.context[:outcomes].last(Legion::Gaia.settings[:learning][:evidence][:max_outcomes])
+          recent = profile.context[:outcomes].last(Legion::Settings[:gaia][:learning][:evidence][:max_outcomes])
           last = recent.reverse.find { |item| item[:task] == goal[:domain] && item[:focus] == goal[:focus] }
           if last
             method = Legion::Gaia::Mind::Preparation::METHODS.fetch(last[:method])
@@ -155,7 +155,7 @@ module Legion
           text = human[:value]
           return {} unless text.is_a?(String) && text.valid_encoding? && text.encoding.ascii_compatible?
 
-          sample = text[0, Legion::Gaia.settings[:learning][:context][:observation_characters]].strip
+          sample = text[0, Legion::Settings[:gaia][:learning][:context][:observation_characters]].strip
           return {} if sample.empty?
 
           words = sample.downcase.scan(/[[:alnum:]]+/)

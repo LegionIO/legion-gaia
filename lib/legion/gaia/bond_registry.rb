@@ -76,7 +76,7 @@ module Legion
         value = entry(identity: identity)
         return false unless value && value[:bond] == :partner
 
-        value[:strength].to_f >= Legion::Gaia.settings[:partner][:partner_threshold]
+        value[:strength].to_f >= Legion::Settings[:gaia][:partner][:partner_threshold]
       end
 
       def all_bonds(**)
@@ -99,7 +99,7 @@ module Legion
       end
 
       def partner_entry(**)
-        threshold = Legion::Gaia.settings[:partner][:partner_threshold]
+        threshold = Legion::Settings[:gaia][:partner][:partner_threshold]
         partners = all_bonds.select do |value|
           next false if blocked?(identity: value[:identity])
 
@@ -118,7 +118,7 @@ module Legion
           value = @bonds[identity.to_s]
           return nil unless value
 
-          partner = Legion::Gaia.settings[:partner]
+          partner = Legion::Settings[:gaia][:partner]
           weight = 1.0
           weight *= partner[:direct_address_weight] if direct_address
           weight *= partner[:corroboration_weight] if new_channel
@@ -133,7 +133,7 @@ module Legion
       end
 
       def apply_decay(**)
-        rate = Legion::Gaia.settings[:partner][:identity_decay_rate]
+        rate = Legion::Settings[:gaia][:partner][:identity_decay_rate]
         @mutex.synchronize do
           @bonds.each_value do |value|
             next if blocked?(identity: value[:identity])

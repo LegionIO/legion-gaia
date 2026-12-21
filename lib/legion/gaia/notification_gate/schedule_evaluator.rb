@@ -43,11 +43,11 @@ module Legion
           Australia/Sydney Australia/Melbourne Pacific/Auckland
         ].freeze
 
-        def initialize(schedule: [])
+        def initialize(schedule: [], **)
           @schedule = normalize_schedule(schedule)
         end
 
-        def quiet?(at: Time.now)
+        def quiet?(at: Time.now, **)
           @schedule.any? { |window| matches_window?(at, window) }
         end
 
@@ -98,6 +98,7 @@ module Legion
 
         def tz_offset(timezone, time = Time.now)
           return nil unless timezone
+          # TZInfo is an optional host dependency. The built-in offsets serve standalone clients.
           return tzinfo_offset(timezone, time) if defined?(TZInfo)
 
           base = STANDARD_OFFSETS[timezone]
@@ -112,7 +113,7 @@ module Legion
           abs_h = hours.abs.to_i
           abs_m = ((hours.abs % 1) * 60).round
           format('%<sign>s%<h>02d:%<m>02d', sign: sign, h: abs_h, m: abs_m)
-        rescue StandardError => e
+        rescue TZInfo::InvalidTimezoneIdentifier, TZInfo::PeriodNotFound => e
           handle_exception(e, level: :warn, operation: 'gaia.notification_gate.schedule_evaluator.tzinfo_offset',
                               timezone: timezone)
           nil

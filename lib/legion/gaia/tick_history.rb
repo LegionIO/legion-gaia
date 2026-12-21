@@ -17,7 +17,7 @@ module Legion
       def record(tick_result:, identity: nil, conversation_id: nil, exchange_id: nil, **)
         return unless tick_result.is_a?(Hash) && tick_result[:results].is_a?(Hash)
 
-        capacity = Legion::Gaia.settings[:tick][:history_capacity]
+        capacity = Legion::Settings[:gaia][:tick][:history_capacity]
         scope = { identity: identity, conversation_id: conversation_id, exchange_id: exchange_id }
                 .transform_values { |value| value.nil? ? nil : value.to_s.dup.freeze }
         scope[:timestamp] = Time.now.utc.iso8601(3).freeze
@@ -31,7 +31,7 @@ module Legion
       end
 
       def recent(limit: nil, identity: nil, conversation_id: nil, **)
-        policy = Legion::Gaia.settings[:tick]
+        policy = Legion::Settings[:gaia][:tick]
         count = (limit.nil? ? policy[:history_limit] : limit.to_i).clamp(0, policy[:history_capacity])
         @mutex.synchronize do
           entries = @entries.last([@entries.size, policy[:history_capacity]].min)

@@ -17,7 +17,7 @@ module Legion
         end
       end
 
-      def initialize(ttl: Legion::Gaia.settings[:session][:ttl], **)
+      def initialize(ttl: Legion::Settings[:gaia][:session][:ttl], **)
         @sessions = {}
         @identity_index = {}
         @ttl = ttl

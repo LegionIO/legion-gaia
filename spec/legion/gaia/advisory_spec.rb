@@ -52,6 +52,20 @@ RSpec.describe Legion::Gaia::Advisory do
     expect(advise(conversation_id: 'other')).to eq({})
   end
 
+  it 'reads confidence and item limits from the current settings without retaining request overrides' do
+    predictions = [{ tool: 'one', confidence: 0.7 }, { tool: 'two', confidence: 0.9 },
+                   { tool: 'three', confidence: 0.95 }]
+    allow(Legion::Gaia).to receive(:tick_result_for).and_return(
+      results: { prediction_engine: { predictions: predictions },
+                 sensory_processing: { suppressed: %w[one two three] } }
+    )
+    policy = { min_tool_confidence: 0.8, max_tick_items: 2, max_tool_hints: 1 }
+    Legion::Settings.with_overlay(gaia: { advisory: policy }) do
+      expect(advise).to include(tool_hint: ['two'], suppress: %w[one two])
+    end
+    expect(advise).to include(tool_hint: %w[one two three], suppress: %w[one two three])
+  end
+
   it 'ignores a tick explicitly correlated to a different exchange' do
     allow(Legion::Gaia).to receive(:tick_result_for).and_return(
       exchange_id: 'old', results: { sensory_processing: { suppressed: ['search'] } }

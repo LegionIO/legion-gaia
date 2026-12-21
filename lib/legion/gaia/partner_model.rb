@@ -19,14 +19,6 @@ module Legion
       # tracked separately via observe_mode_entries and never consume working-memory slots.
       MAX_WORKING_MEMORY_SLOTS = 7
 
-      # Source-confidence defaults for preference candidates.
-      PREFERENCE_SOURCE_CONFIDENCE = {
-        explicit: 1.0,
-        preference_learning: 0.75,
-        llm_inference: 0.65,
-        observation: 0.55
-      }.freeze
-
       DOMAIN_ADVISORY_TYPES = {
         'tone' => :tone_adjustment,
         'formality' => :tone_adjustment,
@@ -85,7 +77,7 @@ module Legion
           memories, rules = eligible.partition { |entry| entry[:source] == :memory }
           [rules.max_by { |entry| slot_score(candidate: entry) }, *memories.uniq { |item| item[:content] }].compact
         end
-        limit = Legion::Gaia.settings[:partner_model][:max_slots]
+        limit = Legion::Settings[:gaia][:partner_model][:max_slots]
         strongest.sort_by { |candidate| [-source_precedence(candidate: candidate), -slot_score(candidate: candidate)] }
                  .first(limit.to_i.clamp(0, MAX_WORKING_MEMORY_SLOTS))
                  .map do |candidate|
@@ -97,7 +89,7 @@ module Legion
         corrections = Legion::Gaia::ResponseAttribution.corrections_for(identity: identity,
                                                                         context_key: context_key,
                                                                         conversation_id: conversation_id)
-        entries = corrections + Array(traces).first(128)
+        entries = corrections + Array(traces).first(Legion::Settings[:gaia][:partner_model][:max_candidates])
         scoped = entries.filter_map do |entry|
           next unless entry.is_a?(Hash)
 
@@ -241,7 +233,9 @@ module Legion
       def preference_candidates(preferences:, identity:, **)
         return [] unless preferences.is_a?(Array)
 
-        preferences.first(128).filter_map do |pref|
+        options = Legion::Settings[:gaia][:partner_model]
+        confidence = options[:source_confidence]
+        preferences.first(options[:max_candidates]).filter_map do |pref|
           next unless (pref[:identity] || pref[:owner_id]).to_s == identity
           next if pref[:revoked] || pref[:status].to_s == 'revoked'
 
@@ -249,7 +243,7 @@ module Legion
           {
             type: :preference, domain: pref[:domain].to_s,
             content: pref[:content] || pref[:directive],
-            strength: PREFERENCE_SOURCE_CONFIDENCE.fetch(source_key, 0.55),
+            strength: confidence.fetch(source_key, confidence[:observation]),
             emotional_intensity: 0.3, source_id: pref[:id], autonomy_mode: nil,
             source: source_key, advisory_type: pref[:advisory_type]
           }
@@ -263,7 +257,7 @@ module Legion
       end
 
       def autonomy_tier(confidence:, **)
-        Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: confidence.to_f)
+        Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: confidence.to_f)
       end
     end
   end

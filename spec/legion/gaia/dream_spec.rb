@@ -39,10 +39,10 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     turn = 'For releases, always check rollback first.'
     expect(submit(text: turn)).to include(identity: person, mode: :full_active)
     expect(described_class.heartbeat).to include(identity: nil)
-    now += Legion::Extensions::Tick.default_settings[:active_timeout]
+    now += Legion::Settings[:extensions][:tick][:active_timeout]
     expect(described_class.heartbeat).to include(identity: person, mode: :sentinel)
     expect(described_class.heartbeat).to include(identity: nil)
-    now += Legion::Extensions::Tick.default_settings[:sentinel_to_dream_threshold]
+    now += Legion::Settings[:extensions][:tick][:sentinel_to_dream_threshold]
     replies << 'I want to see what the old reader makes of a new record.'
     result = dream(force: false)
     expect(result).to include(identity: person, conversation_id: nil)

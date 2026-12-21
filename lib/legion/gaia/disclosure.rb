@@ -203,12 +203,13 @@ module Legion
         return nil if all.empty?
 
         all.map do |entry|
+          mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: entry[:confidence].to_f)
           {
             id: entry[:id],
             domain: entry[:domain],
             directive: entry[:directive],
             confidence: entry[:confidence],
-            autonomy_mode: Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: entry[:confidence].to_f),
+            autonomy_mode: mode,
             status: entry[:status],
             origin: entry[:origin],
             consecutive_successes: entry[:consecutive_successes],

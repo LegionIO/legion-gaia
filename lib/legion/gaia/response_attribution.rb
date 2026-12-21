@@ -40,7 +40,9 @@ module Legion
                    reason: :identity_blocked }
         end
 
-        limit = Legion::Gaia.settings[:learning][:attribution][:max_proposals]
+        policy = Legion::Settings[:gaia][:learning][:attribution]
+        Legion::Gaia::Settings.validate_attribution!(policy: policy)
+        limit = policy[:max_proposals]
         @mutex.synchronize do
           state = state_for(identity: identity)
           return { registered: false, reason: :identity_erased } if state[:erased]
@@ -50,7 +52,7 @@ module Legion
           end
 
           proposals = state[:proposals]
-          proposals.shift while proposals.size >= limit
+          (proposals.size - limit + 1).times { proposals.shift }
           proposals[advisory_id.to_s] = {
             advisory_id: advisory_id.to_s, identity: identity.to_s,
             conversation_id: identifier(value: conversation_id), exchange_id: identifier(value: exchange_id),
@@ -72,7 +74,8 @@ module Legion
                      reason: :identity_blocked }
           end
 
-          policy = Legion::Gaia.settings[:learning][:attribution]
+          policy = Legion::Settings[:gaia][:learning][:attribution]
+          Legion::Gaia::Settings.validate_attribution!(policy: policy)
           result = @mutex.synchronize do
             prepare_receipt(advisory_id: advisory_id, identity: identity, applied: applied, policy: policy)
           end
@@ -93,7 +96,9 @@ module Legion
                      reason: :identity_blocked }
           end
 
-          limit = Legion::Gaia.settings[:learning][:attribution][:max_corrections]
+          policy = Legion::Settings[:gaia][:learning][:attribution]
+          Legion::Gaia::Settings.validate_attribution!(policy: policy)
+          limit = policy[:max_corrections]
           result = @mutex.synchronize { prepare_claim(identity: identity, observation: observation) }
           return result unless result[:claimed]
 
@@ -200,7 +205,9 @@ module Legion
       def corrections_for(identity:, conversation_id: nil, context_key: nil, **)
         return [] if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
-        limit = Legion::Gaia.settings[:learning][:attribution][:max_corrections]
+        policy = Legion::Settings[:gaia][:learning][:attribution]
+        Legion::Gaia::Settings.validate_attribution!(policy: policy)
+        limit = policy[:max_corrections]
         @mutex.synchronize do
           next [] if @hydration_failed
 

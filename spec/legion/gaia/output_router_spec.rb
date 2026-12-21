@@ -72,9 +72,9 @@ RSpec.describe Legion::Gaia::OutputRouter do
       renderer = double('renderer')
       router = described_class.new(channel_registry: channel_registry, renderer: renderer)
       frame = Legion::Gaia::OutputFrame.new(content: 'private', channel_id: :cli, metadata: { identity: 'alice' })
-      allow(renderer).to receive(:render) do |output|
+      allow(renderer).to receive(:render) do |output_frame:, **|
         Legion::Gaia::BondRegistry.record_bond_state!(identity: 'alice', state: :revoked)
-        output
+        output_frame
       end
       expect(router.route(output_frame: frame)).to eq({ delivered: false, reason: :bond_blocked })
       expect(cli_adapter.drain_output).to be_empty

@@ -151,8 +151,9 @@ selects, reserves and completes a step. The heartbeat can continue during model 
 
 A bare `Legion::Gaia.heartbeat` only runs the tick. The offline example invokes
 the same Executive runner synchronously through `Legion::Gaia::RunnerHost` without
-starting a service or dispatching a task. Use `gaia.heartbeat_interval`
-to set the agent cadence. Read completion from the Executive task or the owner's
+starting a service or dispatching a task. Set `extensions.tick.heartbeat_interval`
+to a positive, finite number of seconds. Tick owns the timer and rejects invalid
+periods before scheduling. Read completion from the Executive task or the owner's
 report. The job does not put partner data, prompts or model responses in its arguments.
 
 The registry resolves runners from the loaded LegionIO extension set and builds phase handlers. Each
@@ -272,8 +273,8 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 
 | Provider | Supported behavior |
 |----------|--------------------|
-| `legion-data 1.11.11` | Concurrent first start and local migration registration |
-| `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.20` | Local recovery, approved document revisions and passage selection |
+| `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
+| `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.22` | Local recovery, approved document revisions and passage selection |
 | `lex-agentic-memory 0.2.4`, `lex-mesh 0.4.12` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.21`, `lex-agentic-attention 0.1.10` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.14` | Background dream agenda formation and simulation maintenance |
@@ -347,10 +348,15 @@ end
 
 ## Configuration
 
-GAIA merges `Legion::Settings[:gaia]` over `Legion::Gaia::Settings.default`.
+GAIA registers its defaults with `Legion::Settings` when loaded. Read
+`Legion::Settings[:gaia]` for the active configuration. Move any previous
+`gaia.heartbeat_interval` override to `extensions.tick.heartbeat_interval`.
 The following example enables quiet hours, which default to off.
 
 ```yaml
+extensions:
+  tick:
+    heartbeat_interval: 1
 gaia:
   enabled: true
   agent_id: null             # supply distinct stable IDs for agents sharing one database
@@ -389,8 +395,19 @@ gaia:
     emotion_weight: 3.0
     success_threshold: 0.6
     failure_threshold: 0.4
-  heartbeat_interval: 1
   offline_threshold: 60
+  persistence:
+    flush_interval: 300
+  absence:
+    missed_checks: 5
+    cooldown: 1800
+    salience: 0.75
+    pattern_cache_ttl: 60
+  proactive:
+    max_per_day: 3
+    min_interval: 7200
+    ignore_cooldown: 86400
+    max_pending: 5
   connected: false           # managed by GAIA at boot/shutdown
   pipeline_observation:
     max_tracked: 10000
@@ -398,6 +415,23 @@ gaia:
     high_entropy_threshold: 0.7
   partner_model:
     max_slots: 7
+    max_candidates: 128
+    source_confidence:
+      explicit: 1.0
+      preference_learning: 0.75
+      llm_inference: 0.65
+      observation: 0.55
+  advisory:
+    max_content_length: 1024
+    max_tick_items: 20
+    max_tool_hints: 5
+    min_tool_confidence: 0.6
+    max_growth_frames: 5
+  anticipation:
+    actionable_threshold: 0.65
+    max_predictions: 100
+    prestage_ratio: 0.25
+    max_prestaged: 20
   shutdown:
     heartbeat_wait_timeout: 30.0
     heartbeat_wait_log_interval: 5.0
@@ -452,6 +486,13 @@ gaia:
 `connected` is managed by GAIA at boot and shutdown. Set `router.mode` to `true` on private agent
 processes that should publish through a central router; boot the public router with
 `Legion::Gaia.boot(mode: :router)`.
+
+Set `gaia.persistence.flush_interval` in seconds for dirty tracker writes and
+retries after a failed hydration. `gaia.absence` controls how many checks must
+be missed, when to check again, and how strongly to signal an absence.
+`gaia.proactive` controls daily deliveries, seconds between messages and after
+an ignored message, and the number of queued intentions. A zero daily or pending
+limit disables delivery or retention respectively.
 
 ### Changing learning policy
 
@@ -611,8 +652,8 @@ resolve or reinforce another prediction/intention. No machine execution proof is
   expire on restart. Recent applied receipts, explicit corrections and interrupted claims
   use an agent-scoped journal.
 - Private snapshots use exact identity tags and are stored through Apollo Local. Lifecycle barriers
-  and response claims/acknowledgments are synchronous. Ordinary bond/behavior changes can lose up
-  to the existing 300-second flush interval on abrupt process loss; graceful shutdown flushes them.
+  and response claims/acknowledgments are synchronous. Ordinary bond and behavior changes can lose
+  up to one flush interval (300 seconds by default) on abrupt process loss. Graceful shutdown flushes them.
 - A persisted but interrupted feedback claim remains uncertain and is not automatically replayed.
   Durable explicit correction evidence still constrains future behavior.
 - Missing/unreadable lifecycle storage fails closed for private identities. Anonymous/core operation

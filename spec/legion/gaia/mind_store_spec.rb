@@ -6,17 +6,15 @@ require 'sequel/extensions/migration'
 RSpec.describe Legion::Gaia::Mind::Store do
   subject(:store) { Legion::Gaia::Mind::Store.new(database: db, agent_id: 'agent-a') }
 
-  let(:db) { Sequel.sqlite }
-  let(:person) { 'reader-a' }
+  include_context 'a migrated GAIA database'
 
-  before { Sequel::TimestampMigrator.new(db, Legion::Gaia::Mind::Store.migrations_path).run }
-  after { db.disconnect }
+  let(:person) { 'reader-a' }
 
   def record(owner: person, runtime: store, content: 'For releases, always check rollback first.', **)
     mind = Legion::Gaia::Mind.new(store: runtime)
     result = mind.observe(identity: owner, conversation_id: 'c', exchange_id: 'e', content: content)
     expect(result).to include(recorded: true)
-    db[:gaia_minds].where(owner_key: runtime.owner_key(identity: owner))
+    Legion::Data::Model::Local::Gaia::Mind.on(database: db).where(owner_key: runtime.owner_key(identity: owner))
   end
 
   it 'retains one automatic installation ID and isolates explicit overrides on a shared database' do
@@ -34,17 +32,48 @@ RSpec.describe Legion::Gaia::Mind::Store do
     expect(restarted.read(identity: person)).to include(generation: token, observations: 1)
     restarted.erase!(identity: person)
     expect(store.read(identity: person)[:observations]).to eq(1)
-    expect(db[:gaia_installation].count).to eq(1)
+    expect(Legion::Data::Model::Local::Gaia::Installation.on(database: db).count).to eq(1)
+  end
+
+  it 'keeps stores with the same agent and owner independent on two live SQLite connections' do
+    second = Sequel.sqlite
+    Sequel::TimestampMigrator.new(second, described_class.migrations_path).run
+    other = described_class.new(database: second, agent_id: store.agent_id)
+    record
+    expect(other.read(identity: person)).to be_nil
+    expect(other.partner_scope(identity: person)).not_to eq(store.partner_scope(identity: person))
+    result = other.update(identity: person, event: ['another']) do |state|
+      state[:observations] = 3
+      { recorded: true }
+    end
+    expect(result).to include(recorded: true)
+    store.erase!(identity: person)
+    expect(other.read(identity: person)).to include(observations: 3)
+    expect(other.observed?(identity: person, event: ['another'])).to be(true)
+    expect(store.read(identity: person, empty: true)).to be_nil
+  ensure
+    second&.disconnect
+  end
+
+  it 'refuses an unmigrated schedule on another handle before claiming an installation' do
+    older = Sequel.sqlite
+    Sequel::TimestampMigrator.new(older, described_class.migrations_path, target: 20_261_218_000_001).run
+    expect { described_class.new(database: older) }.to raise_error(Sequel::DatabaseError)
+    expect(Legion::Data::Model::Local::Gaia::Installation.on(database: older).count).to eq(0)
+    Sequel::TimestampMigrator.new(older, described_class.migrations_path).run
+    expect(described_class.new(database: older).agent_id).not_to be_empty
+  ensure
+    older&.disconnect
   end
 
   it 'rejects anonymous overrides and invalid installation metadata without changing identities' do
     ['', 'anonymous', 'unknown', 'default', 42].each do |wrong|
       expect { Legion::Gaia::Mind::Store.new(database: db, agent_id: wrong) }.to raise_error(ArgumentError)
     end
-    expect(db[:gaia_installation].count).to eq(0)
-    db[:gaia_installation].insert(slot: 1, agent_id: '')
+    expect(Legion::Data::Model::Local::Gaia::Installation.on(database: db).count).to eq(0)
+    Legion::Data::Model::Local::Gaia::Installation.on(database: db).insert(slot: 1, agent_id: '')
     expect { Legion::Gaia::Mind::Store.new(database: db) }.to raise_error(IOError, /installation/)
-    expect(db[:gaia_installation].get(:agent_id)).to eq('')
+    expect(Legion::Data::Model::Local::Gaia::Installation.on(database: db).get(:agent_id)).to eq('')
   end
 
   it 'provides a fresh projection only on request, without persisting it or bypassing a barrier' do
@@ -53,11 +82,11 @@ RSpec.describe Legion::Gaia::Mind::Store do
     expect(projection).to include(observations: 0, contexts: [], generation: store.partner_scope(identity: person))
     projection[:observations] = 99
     expect(store.read(identity: person, empty: true)[:observations]).to eq(0)
-    expect(db[:gaia_minds].count).to eq(0)
+    expect(Legion::Data::Model::Local::Gaia::Mind.on(database: db).count).to eq(0)
 
     record
     store.erase!(identity: person)
-    db[:gaia_minds].update(snapshot: 'unreadable', pending: true)
+    Legion::Data::Model::Local::Gaia::Mind.on(database: db).update(snapshot: 'unreadable', pending: true)
     expect(store.read(identity: person, empty: true)).to be_nil
     expect(store.partner_scope(identity: person)).to be_nil
     expect(store.update(identity: person) { raise 'blocked write' }).to include(reason: :identity_blocked)
@@ -107,12 +136,12 @@ RSpec.describe Legion::Gaia::Mind::Store do
       end
     end.to raise_error(Legion::Gaia::Mind::Store::InvalidUpdate)
     expect(row.first).to eq(before)
-    expect(db[:gaia_observations].count).to eq(1)
+    expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).count).to eq(1)
     expect(store.update(identity: person, event: %w[turn two], replay_key: replay_key) { { recorded: true } })
       .to include(recorded: true)
     expect(store.update(identity: person, event: %w[turn two], replay_key: replay_key) { raise 'duplicate write' })
       .to include(reason: :duplicate)
-    expect(db[:gaia_observations].count).to eq(3)
+    expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).count).to eq(3)
   end
 
   it 'quarantines corrupt pending state and advances healthy work without logging the data' do
@@ -133,7 +162,7 @@ RSpec.describe Legion::Gaia::Mind::Store do
     expect(mind.prepare_next).to eq(status: :prepared)
     expect(corrupt.first).to eq(before.merge(pending: false))
     expect(healthy.get(:pending)).to be(false)
-    expect(db[:gaia_observations].count).to eq(2)
+    expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).count).to eq(2)
     expect(mind.prepare_next).to be_nil
   end
 
@@ -188,7 +217,11 @@ RSpec.describe Legion::Gaia::Mind::Store do
       end
     end.to raise_error(ArgumentError) { |raised| expect(raised).to equal(error) }
     expect(row.first).to eq(before)
-    expect { store.prepare_next { db[:missing_table].count } }.to raise_error(Sequel::DatabaseError)
+    expect do
+      store.prepare_next do
+        Legion::Data::Model::Local::Gaia::Installation.on(database: db).insert(slot: 1, agent_id: 'duplicate')
+      end
+    end.to raise_error(Sequel::UniqueConstraintViolation)
     expect(row.first).to eq(before)
   end
 

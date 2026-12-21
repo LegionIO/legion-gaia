@@ -16,13 +16,13 @@ module Legion
 
       attr_reader :behavioral_evaluator, :presence_evaluator, :schedule_evaluator, :delay_queue
 
-      def initialize(settings: Legion::Gaia::Settings.default, **)
-        options = Legion::Settings::DeepMerge.merge_defaults(
-          defaults: Legion::Gaia::Settings.default_notifications, settings: settings[:notifications].to_h
-        )
+      def initialize(settings: {}, **)
+        options = Legion::Settings.with_overlay(gaia: settings) { Legion::Settings[:gaia][:notifications] }
         quiet = options[:quiet_hours]
         @enabled = options[:enabled]
-        @priority_override = options[:priority_override]
+        @priority_override = PRIORITY_VALUES.fetch(options[:priority_override].to_s.to_sym) do
+          raise ArgumentError, 'invalid gaia.notifications.priority_override'
+        end
         @schedule_evaluator = Legion::Gaia::NotificationGate::ScheduleEvaluator.new(
           schedule: quiet[:enabled] ? quiet[:schedule] : []
         )
@@ -48,18 +48,18 @@ module Legion
         :deliver
       end
 
-      def update_behavioral(arousal: nil, idle_seconds: nil)
+      def update_behavioral(arousal: nil, idle_seconds: nil, **)
         @behavioral_evaluator.update_arousal(arousal) if arousal
         @behavioral_evaluator.update_idle_seconds(idle_seconds) if idle_seconds
       end
 
-      def update_presence(availability:, activity: nil)
+      def update_presence(availability:, activity: nil, **)
         @presence_evaluator.update(availability: availability, activity: activity)
       end
 
       def enqueue(frame:, **)
         metadata = frame.metadata.transform_values { |value| value.is_a?(String) ? value.dup.freeze : value }
-        @delay_queue.enqueue(frame.with(metadata: metadata.freeze))
+        @delay_queue.enqueue(frame: frame.with(metadata: metadata.freeze))
       end
 
       def erase_identity!(identity:, **)
@@ -81,7 +81,7 @@ module Legion
           when :deliver
             deliverable << frame
           when :delay
-            @delay_queue.requeue(entry)
+            @delay_queue.requeue(**entry)
           end
         end
         deliverable
@@ -107,9 +107,8 @@ module Legion
 
       def priority_overrides?(frame)
         priority = frame.metadata[:priority] || :normal
-        frame_value = PRIORITY_VALUES[priority] || PRIORITY_VALUES[:normal]
-        override_value = PRIORITY_VALUES[@priority_override] || PRIORITY_VALUES[:urgent]
-        frame_value >= override_value
+        frame_value = PRIORITY_VALUES.fetch(priority.to_s.to_sym, PRIORITY_VALUES[:normal])
+        frame_value >= @priority_override
       end
     end
   end

@@ -17,7 +17,6 @@ require 'legion/gaia/routes'
 require 'legion/gaia/advisory'
 require 'legion/gaia/audit_observer'
 require 'legion/gaia/settings'
-require 'legion/gaia/logging'
 require 'legion/gaia/teams_auth'
 require 'legion/gaia/runner_host'
 require 'legion/gaia/sensory_buffer'
@@ -55,11 +54,7 @@ require 'legion/gaia/mind/interface'
 
 module Legion
   module Gaia # rubocop:disable Metrics/ModuleLength
-    ABSENCE_SIGNAL_THRESHOLD = 5
-    ABSENCE_SIGNAL_COOLDOWN  = 1800
-    ABSENCE_SIGNAL_SALIENCE  = 0.75
-    ABSENCE_SIGNAL_TEXT      = 'partner absence exceeded expected pattern'
-    ABSENCE_PATTERN_CACHE_TTL = 60
+    ABSENCE_SIGNAL_TEXT = 'partner absence exceeded expected pattern'
 
     class << self # rubocop:disable Metrics/ClassLength
       include Legion::Logging::Helper
@@ -80,12 +75,13 @@ module Legion
       end
 
       def boot(mode: nil, agent_id: nil, **)
+        Legion::Gaia::Settings.normalize!(values: Legion::Settings[:gaia])
         agent_id = configured_agent_id(agent_id)
         validate_agent!(agent_id)
         return status if started?
         return { started: false, reason: :shutting_down } if heartbeat_mutex.synchronize { @shutdown_pending }
 
-        @mode = mode || (settings[:router][:mode] ? :router : :agent)
+        @mode = mode || (Legion::Settings[:gaia][:router][:mode] ? :router : :agent)
         @shutting_down = false
         @active_heartbeats = 0
         @quiescing_phase_handlers_cache = nil
@@ -100,6 +96,7 @@ module Legion
         end
 
         @started = true
+        Legion::Settings[:gaia][:connected] = true
 
         register_routes
         check_teams_auth
@@ -123,6 +120,7 @@ module Legion
           @shutdown_pending = true
           @shutting_down = true
           @started = false
+          Legion::Settings[:gaia][:connected] = false
           @tick_unavailable_warned = false
           wait_for_active_heartbeats
           @deferred_shutdown = @active_heartbeats.to_i.positive?
@@ -150,6 +148,7 @@ module Legion
         begin
           return { error: :router_only } if router_mode?
 
+          Legion::Gaia::Settings.validate!(values: Legion::Settings[:gaia])
           job = nil
           result = tick_execution_mutex.synchronize do
             execute_heartbeat { |tick| job = goal_job(result: tick) if block_given? }
@@ -167,6 +166,7 @@ module Legion
 
         return { ingested: false, reason: :not_started } unless started?
 
+        Legion::Gaia::Settings.validate!(values: Legion::Settings[:gaia])
         if mesh_session
           if router_mode? || !@agent_bridge&.current_session?(session: mesh_session)
             return { ingested: false, reason: :stale_session }
@@ -195,21 +195,8 @@ module Legion
           return { ingested: false, reason: rejection } if rejection
 
           identity = input_frame.authenticated_identity
-          if input_frame.human_direct? && !private_capability?(capability: :learn)
-            return { ingested: false,
-                     reason: :contained }
-          end
-          if identity && identity_lifecycle_blocked?(identity: identity)
-            return { ingested: false,
-                     reason: :identity_blocked }
-          end
-          if identity && input_frame.human_direct? && settings[:learning][:enabled] == false
-            return { ingested: false, reason: :learning_paused }
-          end
-          if input_frame.human_direct? && excluded_turn?(input_frame.metadata)
-            return { ingested: false,
-                     reason: :excluded }
-          end
+          rejection = input_rejection(input_frame: input_frame, identity: identity)
+          return { ingested: false, reason: rejection } if rejection
 
           result = accept_frame(input_frame, identity, interpretation)
           if mesh_session
@@ -219,6 +206,18 @@ module Legion
         end
       end
       private :commit_input
+
+      def input_rejection(input_frame:, identity:, **)
+        return :contained if input_frame.human_direct? && !private_capability?(capability: :learn)
+        return :identity_blocked if identity && identity_lifecycle_blocked?(identity: identity)
+        return unless input_frame.human_direct?
+
+        config = Legion::Settings[:gaia]
+        return :learning_paused if identity && (config[:enabled] != true || config[:learning][:enabled] != true)
+
+        :excluded if excluded_turn?(input_frame.metadata)
+      end
+      private :input_rejection
 
       # A routed ID stays bound to its original owner through publication.
       # This check and remember_input_route run in the same commit lock.
@@ -281,7 +280,10 @@ module Legion
 
       def record_advisory_meta(advisory_id:, identity:, advisory_types:, applied:, **)
         return { recorded: false, reason: :not_started } unless started?
-        return { recorded: false, reason: :learning_paused } unless settings[:learning][:enabled]
+
+        config = Legion::Settings[:gaia]
+        return { recorded: false, reason: :learning_paused } if config[:enabled] != true ||
+                                                                config[:learning][:enabled] != true
 
         runner = calibration_runner_for(identity: identity)
         return { recorded: false, reason: :scoped_calibration_unavailable } unless runner
@@ -301,7 +303,9 @@ module Legion
         return { recorded: false, reason: :identity_blocked } if identity_lifecycle_blocked?(identity: identity.to_s)
 
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          return { recorded: false, reason: :learning_paused } unless settings[:learning][:enabled]
+          config = Legion::Settings[:gaia]
+          return { recorded: false, reason: :learning_paused } if config[:enabled] != true ||
+                                                                  config[:learning][:enabled] != true
 
           result = Legion::Gaia::ResponseAttribution.record_applied(advisory_id: advisory_id, identity: identity,
                                                                     applied: applied, store: apollo_local_store)
@@ -316,11 +320,12 @@ module Legion
       def status(identity: nil, **)
         return { started: false } unless started?
 
+        tick = Legion::Settings[:gaia][:tick]
         base_status.merge(router_status).merge(
           persistence_ready: @persistence_ready == true,
           learning_ready: !mind.nil? && @persistence_ready == true && private_capability?(capability: :learn),
           capabilities: @registry&.capabilities_for(identity: identity,
-                                                    enabled_optional_phases: settings[:tick][:enabled_optional_phases])
+                                                    enabled_optional_phases: tick[:enabled_optional_phases])
         )
       end
 
@@ -347,13 +352,10 @@ module Legion
           return @calibration_runners[identity.to_s] if @calibration_runners.key?(identity.to_s)
           return nil unless create
 
-          runner = Legion::Gaia::RunnerHost.new(
-            runner_module: Legion::Extensions::Agentic::Social::Calibration::Runners::Calibration
-          )
-          tracker = Legion::Gaia::CalibrationTracker.new(identity: identity,
-                                                         tracker: runner.send(
-                                                           :calibration_store, identity: identity, agent_id: @agent_id
-                                                         ))
+          registry = Legion::Extensions::Agentic::Social::Calibration::Helpers::CalibrationRegistry.new
+          runner = Legion::Extensions::Agentic::Social::Calibration::Client.new(calibration_registry: registry)
+          provider = registry.for(identity: identity, agent_id: @agent_id)
+          tracker = Legion::Gaia::CalibrationTracker.new(identity: identity, tracker: provider)
           store = apollo_local_store
           return nil unless store && tracker.from_apollo(store: store)
 
@@ -367,7 +369,9 @@ module Legion
         return unless started?
 
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          return { observed: false, reason: :learning_paused } unless settings[:learning][:enabled]
+          config = Legion::Settings[:gaia]
+          return { observed: false, reason: :learning_paused } if config[:enabled] != true ||
+                                                                  config[:learning][:enabled] != true
 
           identity = Legion::Gaia::Advisory.human_identity(caller: caller)
           return { observed: false, reason: :unattributed_identity } unless identity
@@ -398,7 +402,7 @@ module Legion
 
           @pipeline_observation_order << key unless @pipeline_observations.key?(key)
           (@pipeline_observations[key] ||= {})[kind] = true
-          max_size = settings[:pipeline_observation][:max_tracked]
+          max_size = Legion::Settings[:gaia][:pipeline_observation][:max_tracked]
           excess = @pipeline_observation_order.size - max_size
           excess.times { @pipeline_observations.delete(@pipeline_observation_order.shift) }
           true
@@ -524,7 +528,9 @@ module Legion
           return { error: :no_tick_extension }
         end
         @tick_unavailable_warned = false
-        signals = @sensory_buffer.drain_scope(allow_private: settings[:learning][:enabled])
+        config = Legion::Settings[:gaia]
+        allow_private = config[:enabled] == true && config[:learning][:enabled] == true
+        signals = @sensory_buffer.drain_scope(allow_private: allow_private)
         context = idle_context if signals.empty? && @sensory_buffer.empty?
         context ||= heartbeat_context(signals: signals)
         identity = context[:identity]
@@ -536,7 +542,7 @@ module Legion
       end
 
       def idle_context(**)
-        return unless mind && @persistence_ready && settings[:learning][:prepare_on_idle]
+        return unless mind && @persistence_ready && Legion::Settings[:gaia][:learning][:prepare_on_idle]
 
         idle = @registry.next_idle_context
         return unless idle && !identity_lifecycle_blocked?(identity: idle[:identity])
@@ -576,7 +582,7 @@ module Legion
           partner_observations: drain_partner_observations(identity: identity, conversation_id: conversation_id,
                                                            exchange_id: last[:exchange_id])
         }
-        requested = settings[:tick][:enabled_optional_phases]
+        requested = Legion::Settings[:gaia][:tick][:enabled_optional_phases]
         unless requested.empty?
           context[:enabled_optional_phases] =
             @registry.supported_optional_phases(identity: identity, requested: requested)
@@ -607,7 +613,8 @@ module Legion
         return if shutting_down?
 
         unless identity
-          check_partner_absence(handlers) if settings[:learning][:enabled]
+          config = Legion::Settings[:gaia]
+          check_partner_absence(handlers) if config[:enabled] == true && config[:learning][:enabled] == true
           feed_notification_gate(result)
           process_dream_proactive(result[:results]) if result.is_a?(Hash) && result[:results]
         end
@@ -617,14 +624,14 @@ module Legion
       end
 
       def remember_input_route(input_frame:, identity:)
-        limit = settings[:tick][:signal_capacity]
+        limit = Legion::Settings[:gaia][:tick][:signal_capacity]
         observation_mutex.synchronize do
           @input_routes ||= {}
           @input_routes[input_frame.id] = {
             identity: identity, channel_id: input_frame.channel_id,
             metadata: input_frame.metadata.slice(:conversation_id, :tenant_id, :team_id, :user_id)
           }
-          @input_routes.shift while @input_routes.size > limit
+          (@input_routes.size - limit).times { @input_routes.shift }
         end
       end
 
@@ -728,7 +735,7 @@ module Legion
       end
 
       def wait_for_active_heartbeats
-        shutdown = settings[:shutdown]
+        shutdown = Legion::Settings[:gaia][:shutdown]
         deadline = Time.now + shutdown[:heartbeat_wait_timeout]
         next_log_at = Time.now
 
@@ -829,7 +836,7 @@ module Legion
       def boot_router
         @started_at = Time.now.utc
         boot_channels
-        allowed = settings[:router][:allowed_worker_ids]
+        allowed = Legion::Settings[:gaia][:router][:allowed_worker_ids]
         @router_bridge = Legion::Gaia::Router::RouterBridge.new(
           channel_registry: @channel_registry,
           allowed_worker_ids: allowed, managed: true
@@ -839,7 +846,7 @@ module Legion
       end
 
       def boot_agent_bridge
-        worker_id = settings[:router][:worker_id]
+        worker_id = Legion::Settings[:gaia][:router][:worker_id]
         return unless worker_id
 
         @agent_bridge = Legion::Gaia::Router::AgentBridge.new(worker_id: worker_id, managed: true)
@@ -859,15 +866,15 @@ module Legion
 
       def boot_channels
         @channel_registry = Legion::Gaia::ChannelRegistry.new
-        @session_store = Legion::Gaia::SessionStore.new(ttl: settings[:session][:ttl])
+        @session_store = Legion::Gaia::SessionStore.new(ttl: Legion::Settings[:gaia][:session][:ttl])
 
-        renderer = Legion::Gaia::ChannelAwareRenderer.new(settings: settings)
-        @notification_gate = Legion::Gaia::NotificationGate.new(settings: settings)
+        renderer = Legion::Gaia::ChannelAwareRenderer.new
+        @notification_gate = Legion::Gaia::NotificationGate.new
         @output_router = Legion::Gaia::OutputRouter.new(channel_registry: @channel_registry, renderer: renderer,
                                                         notification_gate: @notification_gate)
 
         Legion::Gaia::ChannelAdapter.adapter_classes.each do |klass|
-          adapter = klass.from_settings(settings: settings)
+          adapter = klass.from_settings(settings: Legion::Settings[:gaia])
           next unless adapter
 
           adapter.start
@@ -877,7 +884,7 @@ module Legion
       end
 
       def base_status
-        ttl = settings[:session][:ttl]
+        ttl = Legion::Settings[:gaia][:session][:ttl]
         status = {
           started: true,
           mode: @mode,
@@ -888,7 +895,7 @@ module Legion
           tick_mode: tick_mode_from_host,
           sensory_buffer: {
             depth: @sensory_buffer&.size || 0,
-            max_capacity: settings[:tick][:signal_capacity]
+            max_capacity: Legion::Settings[:gaia][:tick][:signal_capacity]
           },
           sessions_detail: {
             active_count: @session_store&.size || 0,
@@ -971,7 +978,7 @@ module Legion
           observation.merge!(context_key: lesson[:scope], reaction: lesson[:reaction],
                              target_domains: lesson[:target_domains])
         end
-        limit = settings[:tick][:signal_capacity]
+        limit = Legion::Settings[:gaia][:tick][:signal_capacity]
         observation_mutex.synchronize do
           (@partner_observations ||= []) << observation
           @partner_observations.shift(@partner_observations.size - limit) if @partner_observations.size > limit
@@ -1010,7 +1017,7 @@ module Legion
         if Legion::Gaia::BondRegistry.partner_entry.nil?
           Legion::Gaia::BondRegistry.register(
             identity: identity, bond: :partner, priority: :primary, origin: :provisional,
-            strength: settings[:partner][:prior_strength]
+            strength: Legion::Settings[:gaia][:partner][:prior_strength]
           )
         else
           Legion::Gaia::BondRegistry.register(identity: identity, bond: nil)
@@ -1146,7 +1153,7 @@ module Legion
       end
 
       def calibration_outcome(reaction_score)
-        behavior = settings[:behavior]
+        behavior = Legion::Settings[:gaia][:behavior]
         if reaction_score >= behavior[:success_threshold]
           :success
         elsif reaction_score <= behavior[:failure_threshold]
@@ -1157,7 +1164,9 @@ module Legion
       def grade_single_synapse(sid, outcome:, identity:, multiplier:, conversation_id:)
         pre_entry = Legion::Gaia::BehavioralSynapse.all_for(identity: identity).find { |entry| entry[:id] == sid }
         if pre_entry
-          old_mode = Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: pre_entry[:confidence].to_f)
+          old_mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(
+            confidence: pre_entry[:confidence].to_f
+          )
         end
 
         result = Legion::Gaia::BehavioralSynapse.record_outcome(id: sid, identity: identity, outcome: outcome,
@@ -1176,7 +1185,7 @@ module Legion
       end
 
       def surface_milestone_frame(result, identity:, old_mode:, conversation_id:)
-        new_mode = Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: result[:confidence].to_f)
+        new_mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: result[:confidence].to_f)
         return unless old_mode && new_mode != old_mode && result[:status] == 'active'
 
         msg = Legion::Gaia::VisibleGrowth.milestone_acknowledgment(
@@ -1266,13 +1275,14 @@ module Legion
         identity = partner[:identity]
         state = (@absence_state[identity] ||= { misses: 0 })
         state[:misses] += 1
-        return if state[:misses] < ABSENCE_SIGNAL_THRESHOLD
-        return if state[:last_signal_at] && Time.now.utc - state[:last_signal_at] < ABSENCE_SIGNAL_COOLDOWN
+        absence = Legion::Settings[:gaia][:absence]
+        return if state[:misses] < absence[:missed_checks]
+        return if state[:last_signal_at] && Time.now.utc - state[:last_signal_at] < absence[:cooldown]
         return unless partner_absence_exceeds_pattern?(identity: identity, state: state)
 
         @sensory_buffer.push(signal: {
                                value: ABSENCE_SIGNAL_TEXT, source_type: :partner_absence,
-                               salience: ABSENCE_SIGNAL_SALIENCE,
+                               salience: absence[:salience],
                                identity: identity, exchange_id: SecureRandom.uuid, trigger: :proactive_check_in
                              })
         state[:last_signal_at] = Time.now.utc
@@ -1281,7 +1291,8 @@ module Legion
       end
 
       def partner_absence_exceeds_pattern?(identity:, state:)
-        return state[:exceeds] if state[:checked_at] && Time.now.utc - state[:checked_at] < ABSENCE_PATTERN_CACHE_TTL
+        ttl = Legion::Settings[:gaia][:absence][:pattern_cache_ttl]
+        return state[:exceeds] if state[:checked_at] && Time.now.utc - state[:checked_at] < ttl
 
         runner = @registry&.runner_instances_for(identity: identity)&.dig(:Social_Attachment)
         return false unless runner && Legion::Gaia::PhaseWiring.supports_keyword?(
@@ -1385,7 +1396,7 @@ module Legion
                  partner_reflection_hash&.dig(:proactive_suggestion)
         return unless intent
 
-        proactive_dispatcher.queue_intent(intent)
+        proactive_dispatcher.queue_intent(intent: intent)
         log.info("Legion::Gaia queued proactive intent reason=#{intent.dig(:trigger, :reason)}")
       end
 
@@ -1404,7 +1415,7 @@ module Legion
       end
 
       def requeue_proactive_intents(intents, reason:)
-        intents.each { |intent| proactive_dispatcher.queue_intent(intent) }
+        intents.each { |intent| proactive_dispatcher.queue_intent(intent: intent) }
         log.warn("Legion::Gaia requeued proactive intents count=#{intents.size} reason=#{reason}")
       end
 
@@ -1624,9 +1635,17 @@ module Legion
         observation_mutex.synchronize do
           @pending_growth_frames ||= {}
           key = [identity.to_s, conversation_id&.to_s]
-          (@pending_growth_frames[key] ||= []) << message
+          frames = (@pending_growth_frames[key] ||= [])
+          frames << message if frames.size < Legion::Settings[:gaia][:advisory][:max_growth_frames]
         end
       end
     end
   end
+end
+
+Legion::Settings.on_reload do |changes|
+  next unless changes.keys.any? { |key| key == 'gaia' || key.start_with?('gaia.') }
+
+  Legion::Gaia::Settings.normalize!(values: Legion::Settings[:gaia])
+  Legion::Settings[:gaia][:connected] = Legion::Gaia.started?
 end

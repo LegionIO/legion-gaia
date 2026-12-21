@@ -37,7 +37,7 @@ module Legion
         return nil if identity.to_s.empty?
         return nil if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
-        deadline = monotonic_now + (Legion::Gaia.settings[:gut][:latency_budget_ms] / 1000.0)
+        deadline = monotonic_now + (Legion::Settings[:gaia][:gut][:latency_budget_ms] / 1000.0)
 
         gut_synapse = Legion::Gaia::BehavioralSynapse.for(identity: identity.to_s, domain: 'gut')
         gut_mode = gut_mode_for(gut_synapse: gut_synapse)
@@ -90,7 +90,7 @@ module Legion
       def gut_mode_for(gut_synapse:, **)
         return :observe if gut_synapse.nil?
 
-        Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: gut_synapse[:confidence].to_f)
+        Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: gut_synapse[:confidence].to_f)
       end
 
       # Compare draft_stats against high-strength correction traces for the partner.
@@ -116,7 +116,7 @@ module Legion
       def correction_traces_for(identity:, draft_stats:, deadline:, **)
         return nil if deadline_exceeded?(deadline: deadline)
 
-        settings = Legion::Gaia.settings[:gut]
+        settings = Legion::Settings[:gaia][:gut]
         limit = settings[:correction_trace_limit].to_i.clamp(0, 100)
         traces = memory_correction_traces(identity: identity, min_strength: settings[:correction_min_strength],
                                           limit: limit)
@@ -181,7 +181,7 @@ module Legion
           next false unless s[:identity].to_s == identity && s[:status].to_s == 'active'
           next false if excluded_domains.include?(s[:domain].to_s)
 
-          mode = Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: s[:confidence].to_f)
+          mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: s[:confidence].to_f)
           %i[transform autonomous].include?(mode)
         end
 

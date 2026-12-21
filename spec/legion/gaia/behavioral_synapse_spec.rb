@@ -35,7 +35,8 @@ RSpec.describe Legion::Gaia::BehavioralSynapse do
     3.times { described_class.record_outcome(id: entry[:id], identity: 'alice', outcome: :failure) }
     result = described_class.for(identity: 'alice', domain: 'tone')
     expect(result).to include(status: 'dampened', confidence: 0.29, consecutive_successes: 0)
-    expect(Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: result[:confidence])).to eq(:observe)
+    mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: result[:confidence])
+    expect(mode).to eq(:observe)
   end
 
   it 'does not allow snapshot consumers to rewrite live behavior' do
@@ -70,10 +71,11 @@ RSpec.describe Legion::Gaia::BehavioralSynapse do
 
   it 'matches the task router at each autonomy boundary' do
     modes = [0.299, 0.3, 0.6, 0.8].map do |score|
-      Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: score)
+      Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: score)
     end
     expect(modes).to eq(%i[observe filter transform autonomous])
-    adjusted = Legion::Gaia::BehavioralSynapse::Math.adjust(confidence: 0.7, event: :failure, consecutive_successes: 80)
+    adjusted = Legion::Extensions::Synapse::Helpers::Confidence.adjust(confidence: 0.7, event: :failure,
+                                                                       consecutive_successes: 80)
     expect(adjusted).to be_within(0.001).of(0.65)
   end
 

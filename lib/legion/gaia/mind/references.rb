@@ -22,7 +22,7 @@ module Legion
                                                           content: content, sha256: sha256)
           return { approved: false, reason: :invalid_grant } unless grant
 
-          limit = Legion::Gaia.settings[:learning][:context][:max_grants]
+          limit = Legion::Settings[:gaia][:learning][:context][:max_grants]
           return { approved: false, reason: :capacity } if !@references.key?(grant.id) && @references.size >= limit
 
           @references[grant.id] = { owner: @store.owner_key(identity: identity), scope: partner.scope, grant: grant }

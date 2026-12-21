@@ -79,7 +79,7 @@ module Legion
             decision = profile.decide(task: turn[:domain], turn: turn)
             directions.unshift(priority_direction(profile, decision)) if decision[:focus]
           end
-          limit = Legion::Gaia.settings[:learning][:context][:max_directives]
+          limit = Legion::Settings[:gaia][:learning][:context][:max_directives]
           directions.compact.first(limit).map { |direction| direction.merge(scope: profile.context[:key]) }
         end
 
@@ -91,7 +91,7 @@ module Legion
           end
 
           partner.clarification(turn: turn, conversation: turn[:conversation],
-                                enabled: Legion::Gaia.settings[:learning][:ask_for_confirmation])
+                                enabled: Legion::Settings[:gaia][:learning][:ask_for_confirmation])
         end
 
         def answer_context(turn, recall, artifacts)

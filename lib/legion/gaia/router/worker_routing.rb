@@ -105,7 +105,7 @@ module Legion
         # the complete authenticated owner key, retaining tenant prefixes.
         def database_worker(identity, tenant_id)
           data = Legion::Settings[:data]
-          return unless data && data[:connected] && data[:models] && data[:models][:loaded]
+          return unless data[:connected] && data[:models][:loaded]
 
           workers = Legion::Data::Model::DigitalWorker.where(owner_msid: identity, lifecycle_state: 'active')
           workers = workers.where(worker_id: allowed_worker_ids) unless allowed_worker_ids.empty?

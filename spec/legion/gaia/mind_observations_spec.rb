@@ -6,7 +6,8 @@ require 'legion/extensions/agentic/affect/emotion/helpers/valence'
 require 'legion/extensions/agentic/affect/emotion/runners/valence'
 
 RSpec.describe Legion::Gaia::Mind::Observations do
-  let(:db) { Sequel.sqlite }
+  include_context 'a migrated GAIA database'
+
   let(:store) { Legion::Gaia::Mind::Store.new(database: db, agent_id: 'agent-a') }
   let(:mind) { Legion::Gaia::Mind.new(store: store) }
   let(:person) { 'principal-a' }
@@ -19,12 +20,6 @@ RSpec.describe Legion::Gaia::Mind::Observations do
     arousal = runner.compute_arousal(valences: [valence]).fetch(:arousal)
     { status: :completed, meaningful: true, valence: valence, arousal: arousal }
   end
-
-  before do
-    Sequel::TimestampMigrator.new(db, Legion::Gaia::Mind::Store.migrations_path).run
-  end
-
-  after { db.disconnect }
 
   def accepted_turn(exchange:, runtime: mind, text: 'private_sample private_sample private_sample', **)
     result = runtime.observe(identity: person, conversation_id: conversation, exchange_id: exchange, content: text)
@@ -74,7 +69,7 @@ RSpec.describe Legion::Gaia::Mind::Observations do
     expect(changed).to include(trend: :rising, observation_count: 6)
     expect(finish(turn: third, check: changed, runtime: restarted)).to include(recorded: true)
     expect(baseline[:entropy_history].last[:entropy]).to eq(changed[:entropy])
-    expect(db[:gaia_minds].get(:snapshot)).not_to include('private_sample')
+    expect(Legion::Data::Model::Local::Gaia::Mind.on(database: db).get(:snapshot)).not_to include('private_sample')
   end
 
   it 'ignores missing, invalid, failed and unattended affect without manufacturing entropy history' do

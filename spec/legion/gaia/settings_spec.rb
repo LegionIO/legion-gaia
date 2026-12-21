@@ -1,17 +1,33 @@
 # frozen_string_literal: true
 
 RSpec.describe Legion::Gaia::Settings do
-  describe '.effective' do
+  describe 'registered defaults and validation' do
     it 'merges learning and behavior settings independently on each read' do
       policy = { learning: { evidence: { min_attempts: 3 } }, behavior: { min_confirmations: 5 } }
       Legion::Settings.with_overlay(gaia: policy) do
-        settings = Legion::Gaia.settings
+        settings = Legion::Settings[:gaia]
         expect(settings[:learning][:evidence]).to include(min_attempts: 3, min_competence: 0.5)
         expect(settings[:behavior]).to include(min_confirmations: 5, max_evidence: 32)
         expect(settings[:learning][:follow_up]).to eq(max_threads: 32, max_episodes: 96)
       end
-      expect(Legion::Gaia.settings[:learning][:evidence][:min_attempts]).to eq(2)
+      expect(Legion::Settings[:gaia][:learning][:evidence][:min_attempts]).to eq(2)
       expect(policy[:learning][:evidence]).to eq(min_attempts: 3)
+    end
+
+    it 'isolates simultaneous partial overrides and preserves an explicit zero' do
+      start = Queue.new
+      jobs = [0, 1].map do |amount|
+        Thread.new do
+          Legion::Settings.with_overlay(gaia: { proactive: { max_per_day: amount } }) do
+            start.pop
+            dispatcher = Legion::Gaia::ProactiveDispatcher.new
+            [dispatcher.max_per_day, dispatcher.min_interval]
+          end
+        end
+      end
+      jobs.size.times { start << true }
+      expect(jobs.map(&:value)).to eq([[0, 7200], [1, 7200]])
+      expect(Legion::Settings[:gaia][:proactive][:max_per_day]).to eq(3)
     end
 
     it 'rejects invalid policies before a decision can treat missing limits as permissive' do
@@ -29,15 +45,20 @@ RSpec.describe Legion::Gaia::Settings do
         { learning: { evidence: { min_competence: Float::NAN } } }, { learning: { evidence: { max_choices: -1 } } },
         { behavior: { max_evidence: 3, min_confirmations: 4 } }, { behavior: { min_confirmations: 1 } },
         { behavior: { dampened_confidence: 0.3 } }, { behavior: { emotion_weight: Float::INFINITY } },
-        { behavior: { success_threshold: 0.5 } }, { behavior: { failure_threshold: 0.6 } }
+        { behavior: { success_threshold: 0.5 } }, { behavior: { failure_threshold: 0.6 } },
+        { persistence: { flush_interval: 0 } }, { absence: { missed_checks: 0 } },
+        { proactive: { max_pending: -1 } }, { knowledge: { retrieval_min_confidence: Float::NAN } }
       ]
       invalid.each do |policy|
-        expect { described_class.effective(configured: policy, connected: true) }.to raise_error(ArgumentError)
+        Legion::Settings.with_overlay(gaia: policy) do
+          expect { described_class.validate!(values: Legion::Settings[:gaia]) }.to raise_error(ArgumentError)
+        end
       end
     end
 
     it 'uses both shutdown defaults when the configured value is not a hash' do
-      settings = described_class.effective(configured: { shutdown: false }, connected: true)
+      settings = described_class.default.merge(shutdown: false)
+      described_class.normalize!(values: settings)
       expect(settings[:shutdown]).to eq(described_class.default[:shutdown])
     end
   end
@@ -49,8 +70,9 @@ RSpec.describe Legion::Gaia::Settings do
       expect(settings).to be_a(Hash)
     end
 
-    it 'has heartbeat_interval of 1' do
-      expect(settings[:heartbeat_interval]).to eq(1)
+    it 'leaves the heartbeat interval to the Tick extension' do
+      expect(settings).not_to have_key(:heartbeat_interval)
+      expect(Legion::Settings[:extensions][:tick][:heartbeat_interval]).to eq(1)
     end
 
     it 'has cli channel enabled by default' do

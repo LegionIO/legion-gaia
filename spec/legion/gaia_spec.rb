@@ -26,10 +26,11 @@ RSpec.describe Legion::Gaia do
       configured = { channels: { teams: { app_id: 'example-app' } }, learning: { pursue_goals: false },
                      pipeline_observation: { max_tracked: -1 },
                      shutdown: { heartbeat_wait_timeout: Float::INFINITY, heartbeat_wait_log_interval: '0.25' } }
-      allow(Legion::Settings).to receive(:[]).and_call_original
-      allow(Legion::Settings).to receive(:[]).with(:gaia).and_return(configured)
+      original = Legion::Settings[:gaia]
+      Legion::Settings.set_prop(:gaia, configured)
+      Legion::Settings.merge_settings(:gaia, Legion::Gaia::Settings.default)
       described_class.boot
-      current = described_class.settings
+      current = Legion::Settings[:gaia]
       expect(current[:learning]).to include(pursue_goals: false, enabled: true)
       expect(current[:channels][:teams]).to include(app_id: 'example-app', enabled: false)
       expect(current[:shutdown]).to include(heartbeat_wait_timeout: 30.0, heartbeat_wait_log_interval: 0.25)
@@ -38,7 +39,9 @@ RSpec.describe Legion::Gaia do
       expect(configured[:learning]).to eq(pursue_goals: false)
       expect(configured).not_to have_key(:connected)
       described_class.shutdown
-      expect(described_class.settings[:connected]).to be(false)
+      expect(Legion::Settings[:gaia][:connected]).to be(false)
+    ensure
+      Legion::Settings.set_prop(:gaia, original)
     end
 
     it 'distinguishes invalid operator configuration from a programming error' do
@@ -127,9 +130,6 @@ RSpec.describe Legion::Gaia do
       heartbeat_entered = Queue.new
       release_heartbeat = Queue.new
 
-      allow(described_class).to receive(:settings).and_wrap_original do |original|
-        original.call.merge(shutdown: { heartbeat_wait_timeout: 0.01, heartbeat_wait_log_interval: 0.01 })
-      end
       allow(registry).to receive(:tick_host).and_return(tick_host)
       allow(registry).to receive(:phase_handlers).and_return({})
       allow(tick_host).to receive(:execute_tick) do
@@ -142,7 +142,10 @@ RSpec.describe Legion::Gaia do
       heartbeat_thread = Thread.new { described_class.heartbeat }
       Timeout.timeout(2) { heartbeat_entered.pop }
 
-      expect { Timeout.timeout(1) { described_class.shutdown } }.not_to raise_error
+      Legion::Settings.with_overlay(gaia: { shutdown: { heartbeat_wait_timeout: 0.01,
+                                                        heartbeat_wait_log_interval: 0.01 } }) do
+        expect { Timeout.timeout(1) { described_class.shutdown } }.not_to raise_error
+      end
       expect(described_class.started?).to be false
     ensure
       release_heartbeat << true if release_heartbeat

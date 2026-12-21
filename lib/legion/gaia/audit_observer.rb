@@ -35,7 +35,8 @@ module Legion
         end
 
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          if identity && !Legion::Gaia.settings[:learning][:enabled]
+          config = Legion::Settings[:gaia]
+          if identity && (config[:enabled] != true || config[:learning][:enabled] != true)
             return { observed: false, reason: :learning_paused }
           end
 

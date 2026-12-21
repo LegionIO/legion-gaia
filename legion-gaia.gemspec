@@ -44,7 +44,7 @@ Gem::Specification.new do |spec|
 
   # PHASE_MAP operational extensions (required for full tick cycle)
   spec.add_dependency 'legion-apollo', '>= 0.5.15'
-  spec.add_dependency 'legion-data', '>= 1.11.10'
+  spec.add_dependency 'legion-data', '>= 1.11.12'
   spec.add_dependency 'lex-apollo', '>= 0.4.55'
   spec.add_dependency 'lex-coldstart', '>= 0.1.7'
   spec.add_dependency 'lex-detect'

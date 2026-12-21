@@ -9,7 +9,7 @@ module Legion
 
       attr_reader :channel_registry, :renderer, :notification_gate
 
-      def initialize(channel_registry:, renderer: nil, notification_gate: nil)
+      def initialize(channel_registry:, renderer: nil, notification_gate: nil, **)
         @channel_registry = channel_registry
         @renderer = renderer
         @notification_gate = notification_gate
@@ -66,7 +66,7 @@ module Legion
       def render(output_frame)
         return output_frame unless @renderer
 
-        @renderer.render(output_frame)
+        @renderer.render(output_frame: output_frame)
       end
     end
   end

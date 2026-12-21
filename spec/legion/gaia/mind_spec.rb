@@ -15,7 +15,7 @@ RSpec.describe Legion::Gaia::Mind do
     turn = { identity: person, conversation_id: 'c', exchange_id: 'one', content: 'I prefer brief answers.' }
     expect(Legion::Gaia.observe_turn(**turn)).to include(observed: true)
     active = Legion::Gaia.mind
-    before = db[:gaia_observations].count
+    before = Legion::Data::Model::Local::Gaia::Observation.on(database: db).count
     caller = { requested_by: { type: :human, principal_id: person } }
     Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
       expect(Legion::Gaia.status[:learning_ready]).to be(false)
@@ -36,12 +36,32 @@ RSpec.describe Legion::Gaia::Mind do
       expect(advice(id: 'one')).to be_empty
       Legion::Gaia.heartbeat
       expect(Legion::Gaia.sensory_buffer.size).to eq(1)
-      expect(db[:gaia_observations].count).to eq(before)
+      expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).count).to eq(before)
     end
     expect(Legion::Gaia.status[:learning_ready]).to be(true)
     expect(Legion::Gaia.heartbeat).to include(exchange_id: 'one')
     expect(method_event(id: 'trial')).to include(recorded: true)
     expect(report[:observations]).to eq(1)
+  end
+
+  it 'disables snapshots and private learning when the host disables GAIA during an active session' do
+    active = Legion::Gaia.mind
+    turn = { identity: person, conversation_id: 'room', content: 'I prefer detailed answers.', exchange_id: 'first' }
+    Legion::Settings.with_overlay(gaia: { enabled: false }) do
+      expect(Legion::Gaia.status[:learning_ready]).to be(false)
+      expect(Legion::Gaia.mind).to be_nil
+      expect(Legion::Gaia.observe_turn(**turn)).to include(observed: false, reason: :learning_paused)
+      expect(active.observe(**turn)).to include(recorded: false, reason: :learning_paused)
+      caller = { requested_by: { type: :human, principal_id: person } }
+      expect(Legion::Gaia.observe_from_pipeline(caller: caller,
+                                                exchange_id: 'first')).to include(reason: :learning_paused)
+      expect(Legion::Gaia::AuditObserver.instance.process_event(event: { caller: caller }))
+        .to include(observed: false, reason: :learning_paused)
+      expect(Legion::Gaia.record_response_applied(identity: person, advisory_id: 'first', applied: {}))
+        .to include(recorded: false, reason: :learning_paused)
+    end
+    expect(Legion::Gaia.mind).to equal(active)
+    expect(Legion::Gaia.observe_turn(**turn)).to include(observed: true)
   end
 
   it 'applies a narrower project quota to admissions only and leaves rejected turns retryable' do
@@ -250,9 +270,12 @@ RSpec.describe Legion::Gaia::Mind do
     expect(report[:preferences]).to be_empty
     expect(directives(id: 'doc')).to be_empty
     Legion::Gaia.shutdown
-    expect(db[:gaia_minds].select_map(:snapshot).join).not_to include('PRIVATE_SENTINEL')
-    expect(db[:memory_traces].select_map(:content).join).not_to include('PRIVATE_SENTINEL')
-    expect(db[:local_knowledge].select_map(:content).join).not_to include('PRIVATE_SENTINEL')
+    snapshots = Legion::Data::Model::Local::Gaia::Mind.on(database: db).select_map(:snapshot)
+    traces = Legion::Data::Model::Local::Memory::Trace.on(database: db).select_map(:content)
+    entries = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).select_map(:content)
+    expect(snapshots.join).not_to include('PRIVATE_SENTINEL')
+    expect(traces.join).not_to include('PRIVATE_SENTINEL')
+    expect(entries.join).not_to include('PRIVATE_SENTINEL')
   end
 
   it 'rejects replayed inputs, incognito, document and tool turns before reinforcement' do
@@ -397,12 +420,12 @@ RSpec.describe Legion::Gaia::Mind do
 
   it 'surfaces programming errors from the transaction through the public API without consuming the event' do
     submit(text: 'Can we ship?')
-    count = db[:gaia_observations].count
+    count = Legion::Data::Model::Local::Gaia::Observation.on(database: db).count
     allow(Legion::Extensions::Agentic::Executive::GoalManagement).to receive(:deliberate)
       .and_raise(ArgumentError, 'unknown keyword')
 
     expect { method_event(id: 'failed-attempt') }.to raise_error(ArgumentError, 'unknown keyword')
-    expect(db[:gaia_observations].count).to eq(count)
+    expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).count).to eq(count)
     allow(Legion::Extensions::Agentic::Executive::GoalManagement).to receive(:deliberate).and_call_original
     expect(method_event(id: 'failed-attempt')).to include(recorded: true)
   end
@@ -439,18 +462,20 @@ RSpec.describe Legion::Gaia::Mind do
     expect(report).to include(available: false, reason: :identity_blocked)
     expect(method_event(id: 'late')).to include(recorded: false)
     expect(report(user: 'reader-2')[:preferences]).to eq('verbosity' => 'detailed')
-    expect(db[:gaia_minds].where(blocked: true).select_map(:snapshot)).to eq(['{}'])
+    blocked = Legion::Data::Model::Local::Gaia::Mind.on(database: db).where(blocked: true)
+    expect(blocked.select_map(:snapshot)).to eq(['{}'])
   end
 
   it 'honors the erasure barrier while learning is disabled and cannot switch an active agent in place' do
     submit(text: 'I prefer detailed answers.')
     expect { Legion::Gaia.boot(agent_id: 'other') }.to raise_error(ArgumentError, /shut down/)
-    allow(Legion::Gaia).to receive(:settings).and_return(Legion::Gaia.settings.merge(learning: { enabled: false }))
-    restart
-    expect(Legion::Gaia.mind).to be_nil
-    expect(Legion::Gaia.partner_scope(identity: person)).to be_nil
-    result = Legion::Gaia::DeathProtocol.terminate_bond!(identity: person, confirm: true)
-    expect(result.dig(:receipt, :mind)).to include(erased: true, durable: true)
-    expect(db[:gaia_observations].count).to eq(0)
+    Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
+      restart
+      expect(Legion::Gaia.mind).to be_nil
+      expect(Legion::Gaia.partner_scope(identity: person)).to be_nil
+      result = Legion::Gaia::DeathProtocol.terminate_bond!(identity: person, confirm: true)
+      expect(result.dig(:receipt, :mind)).to include(erased: true, durable: true)
+      expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).count).to eq(0)
+    end
   end
 end

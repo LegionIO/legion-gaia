@@ -101,19 +101,31 @@ RSpec.describe Legion::Gaia::Router::WorkerRouting do
   end
 
   describe '#resolve_from_db' do
-    let(:database) { Sequel.sqlite }
-    let(:workers) { database[:digital_workers] }
+    let(:workers) { Legion::Data::Model::DigitalWorker }
     let(:owner) { "human:#{'a' * 64}" }
 
-    before do
+    before(:context) do
+      @database = Sequel.sqlite
+      original = Sequel::Model.db
       root = Gem.loaded_specs.fetch('legion-data').gem_dir
-      Sequel::Migrator.run(database, File.join(root, 'lib/legion/data/migrations'), target: 24)
-      stub_const('Legion::Data::Model::DigitalWorker', Sequel::Model(workers))
+      Sequel::Migrator.run(@database, File.join(root, 'lib/legion/data/migrations'), target: 24)
+      Sequel::Model.db = @database
+      require 'legion/data/models/digital_worker'
+    ensure
+      Sequel::Model.db = original
+    end
+
+    around do |example|
+      @database.transaction(rollback: :always) { example.run }
+    end
+
+    before do
+      expect(workers.db).to equal(@database)
       allow(Legion::Settings).to receive(:[]).and_call_original
       allow(Legion::Settings).to receive(:[]).with(:data).and_return(connected: true, models: { loaded: true })
     end
 
-    after { database.disconnect }
+    after(:context) { @database.disconnect }
 
     def add_worker(worker_id:, identity: owner, state: 'active', tenant: nil, **)
       workers.insert(

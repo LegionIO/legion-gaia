@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/executive/goal_management/work_cycle'
-require 'legion/extensions/agentic/language/helpers/partner_settings'
+require 'legion/extensions/agentic/language/settings'
 require 'legion/gaia/response_attribution'
 require 'legion/gaia/sensory_buffer'
 require 'legion/gaia/mind/store'
@@ -190,7 +190,8 @@ module Legion
       def cache_turn(identity, key, turn, result)
         discard_turns(identity) if result[:history_changed]
         @turns[key] = turn
-        @turns.shift if @turns.size > Legion::Gaia::SensoryBuffer::MAX_BUFFER_SIZE
+        limit = Legion::Settings[:gaia][:tick][:signal_capacity]
+        (@turns.size - limit).times { @turns.shift }
       end
 
       def prior_artifacts(identity, conversation, project, reply)
@@ -212,7 +213,7 @@ module Legion
         if project
           key = @store.digest(parts: ['project', project])
           keys = state[:contexts].map { |context| context[:key] } - [Legion::Gaia::Mind::Experience::GLOBAL]
-          return if !keys.include?(key) && keys.size >= Legion::Gaia.settings[:learning][:context][:max_projects]
+          return if !keys.include?(key) && keys.size >= Legion::Settings[:gaia][:learning][:context][:max_projects]
         end
 
         Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: key)
@@ -234,7 +235,7 @@ module Legion
         )
         parsed = combine(parsed, insights)
         parsed[:preferences].reject! { |pref| pref[:scope] == 'project' && project.nil? }
-        limits = Legion::Extensions::Agentic::Language::Helpers::PartnerSettings.current
+        limits = Legion::Settings[:extensions][:agentic][:language][:partner]
         size = [limits[:max_signal_bytes], limits[:max_input_bytes]].min
         parsed[:routing_only] = !content.is_a?(String) || content.bytesize > size || content.match?(/[\r\n:`]/)
         references = metadata.values_at(:in_reply_to, :advisory_id, :response_exchange_id)

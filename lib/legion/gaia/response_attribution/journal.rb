@@ -46,7 +46,8 @@ module Legion
           Legion::Gaia::TrackerPersistence.write_lock.synchronize do
             # Refuse claims and writes until every tombstone has been checked.
             @mutex.synchronize { @hydration_failed = true }
-            policy = Legion::Gaia.settings[:learning][:attribution]
+            policy = Legion::Settings[:gaia][:learning][:attribution]
+            Legion::Gaia::Settings.validate_attribution!(policy: policy)
             entries = Legion::Gaia::TrackerPersistence.entries_for(
               store: store, tags: Legion::Gaia::ResponseAttribution::TAGS
             )

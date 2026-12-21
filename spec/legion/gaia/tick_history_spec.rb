@@ -46,7 +46,7 @@ RSpec.describe Legion::Gaia::TickHistory do
   end
 
   it 'keeps the newest bounded history in insertion order' do
-    capacity = Legion::Gaia.settings[:tick][:history_capacity]
+    capacity = Legion::Settings[:gaia][:tick][:history_capacity]
     (capacity + 5).times do |index|
       history.record(tick_result: { results: { phase: { useful: true, elapsed_ms: index } } })
     end

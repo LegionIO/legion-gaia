@@ -13,7 +13,6 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
   let(:studio) { Legion::JSON.load(File.read(File.expand_path('../../fixtures/printmaking.json', __dir__))) }
   let(:requests) { [] }
   let(:callbacks) { {} }
-  let(:consent) { false }
 
   before do
     allow(Legion::LLM).to receive(:started?).and_return(true)
@@ -34,10 +33,6 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       stage = input[:stage]&.to_sym || (input[:candidates] ? :review : :interpret)
       callbacks.delete(stage)&.call
       { valid: true, data: model_result(input: input, stage: stage) }
-    end
-    allow(Legion::Gaia).to receive(:settings).and_wrap_original do |original|
-      settings = original.call
-      settings.merge(learning: settings[:learning].merge(ask_for_confirmation: consent))
     end
   end
 
@@ -117,15 +112,16 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
   end
 
   it 'rejects a delayed interpretation if the host pauses learning before the second call' do
-    callbacks[:interpret] = lambda do
-      allow(Legion::Settings).to receive(:[]).with(:gaia).and_return(learning: { enabled: false })
-    end
-    allow(Legion::Settings).to receive(:[]).and_call_original
+    learning = Legion::Settings[:gaia][:learning]
+    original = learning[:enabled]
+    callbacks[:interpret] = -> { learning[:enabled] = false }
     result = Legion::Gaia.observe_turn(identity: person, conversation_id: 'room', exchange_id: 'opening',
                                        content: turns[:pattern][:human])
     expect(result).to include(observed: false, reason: :learning_paused)
     expect(requests.size).to eq(1)
-    expect(db[:gaia_observations].count).to eq(0)
+    expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).count).to eq(0)
+  ensure
+    learning[:enabled] = original
   end
 
   def items(name:, thread: name.to_s, **)
@@ -185,7 +181,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(directives(id: 'dinner', thread: 'dinner').join).not_to include('verification')
     expect(IndividualityDemo.idle_tick[:initiative]).to be_nil
 
-    stored = db[:gaia_minds].select_map(:snapshot).join
+    stored = Legion::Data::Model::Local::Gaia::Mind.on(database: db).select_map(:snapshot).join
     turns.each_value { |record| expect(stored).not_to include(record[:human]) }
     expect(report.dig(:understanding, :interpreted)).to eq(5)
   end
@@ -345,7 +341,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(forget.call(identity: person, confirm: true)).to include(recorded: true)
     restart
     expect(report[:pursuits]).to be_empty
-    expect(db[:gaia_minds].select_map(:snapshot).join).not_to include('cañas del oboe')
+    snapshots = Legion::Data::Model::Local::Gaia::Mind.on(database: db).select_map(:snapshot)
+    expect(snapshots.join).not_to include('cañas del oboe')
   end
 
   describe 'scheduled work' do
@@ -455,10 +452,10 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
     it 'keeps the store alive until shutdown invalidates and drains the previous job' do
       worker = blocked_plan
-      allow(Legion::Gaia).to receive(:settings).and_wrap_original do |original|
-        original.call.merge(shutdown: { heartbeat_wait_timeout: 0.01, heartbeat_wait_log_interval: 0.01 })
+      Legion::Settings.with_overlay(gaia: { shutdown: { heartbeat_wait_timeout: 0.01,
+                                                        heartbeat_wait_log_interval: 0.01 } }) do
+        expect(Legion::Gaia.shutdown).to eq(stopped: false, quiescing: true)
       end
-      expect(Legion::Gaia.shutdown).to eq(stopped: false, quiescing: true)
       expect(Legion::Gaia.mind).not_to be_nil
       expect(Legion::Gaia.heartbeat).to eq(error: :not_started)
       expect(Legion::Gaia.boot(agent_id: agent)).to include(started: false, reason: :shutting_down)
@@ -515,7 +512,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     restart
     expect(report[:available]).to be(false)
     expect(IndividualityDemo.idle_tick[:initiative]).to be_nil
-    expect(db[:gaia_minds].get(:snapshot)).to eq('{}')
+    expect(Legion::Data::Model::Local::Gaia::Mind.on(database: db).get(:snapshot)).to eq('{}')
   end
 
   it 'reclaims an interrupted lease after expiry and ignores the old result' do
@@ -537,7 +534,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     teach
     now = Time.now.to_i
     claim = Legion::Gaia.mind.reserve_work(now: now)
-    row = db[:gaia_minds].where(owner_key: claim.fetch(:owner))
+    row = Legion::Data::Model::Local::Gaia::Mind.on(database: db).where(owner_key: claim.fetch(:owner))
     snapshot = Legion::JSON.load(row.get(:snapshot))
     budget = snapshot.fetch(:contexts).first.fetch(:budget)
     expect(budget).to include(version: 2, leased: true)
@@ -655,7 +652,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect { say(name: :pattern) }.to raise_error(error, /broken call/)
     end
     expect(report).to include(available: false)
-    expect(db[:gaia_observations].count).to eq(0)
+    expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).count).to eq(0)
   end
 
   it 'surfaces broken request and routing contracts from Legion LLM' do
@@ -668,7 +665,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       callbacks[:interpret] = proc { raise error }
       expect { say(name: :pattern) }.to raise_error(error)
     end
-    expect(db[:gaia_observations].count).to eq(0)
+    expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).count).to eq(0)
   end
 
   it 'uses only locally approved document revisions when the owner inspects a goal and never sends the text' do
@@ -691,7 +688,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(read.call(project: 'other')[:matches]).to be_empty
     finish_goal
     expect(Legion::JSON.dump(requests)).not_to include('armario 47')
-    expect(db[:gaia_minds].select_map(:snapshot).join).not_to include('armario 47')
+    snapshots = Legion::Data::Model::Local::Gaia::Mind.on(database: db).select_map(:snapshot)
+    expect(snapshots.join).not_to include('armario 47')
     expect(Legion::Gaia.revoke_reference!(identity: person, document_id: grant[:document_id])).to include(revoked: true)
     expect(read.call[:matches]).to be_empty
     Legion::Gaia.approve_reference(content: doc, sha256: checksum, identity: person, approved: true)
@@ -723,7 +721,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
   end
 
   context 'when the owner opted in to occasional clarification' do
-    let(:consent) { true }
+    around do |example|
+      Legion::Settings.with_overlay(gaia: { learning: { ask_for_confirmation: true } }) { example.run }
+    end
 
     it 'does not elevate an uncertain hypothesis or count delivery as corroboration' do
       say(name: :pattern)

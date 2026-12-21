@@ -24,7 +24,7 @@ module Legion
           presence = mutex.synchronize { presence_store[worker_id] }
           return false unless presence
 
-          (Time.now - presence[:last_seen]) < Legion::Gaia.settings[:offline_threshold]
+          (Time.now - presence[:last_seen]) < Legion::Settings[:gaia][:offline_threshold]
         end
 
         def record_presence(worker_id:, **)

@@ -79,7 +79,8 @@ RSpec.describe Legion::Gaia::DeathProtocol do
     expect(result).to include(terminated: true, durable: true)
     expect(result[:receipt][:local_snapshots]).to include(erased: true, durable: true)
     expect(result[:receipt][:preferences]).to include(erased: true)
-    expect(db[:local_knowledge].where(expires_at: '9999-12-31T23:59:59.999Z').count).to eq(1)
+    knowledge = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+    expect(knowledge.where(expires_at: '9999-12-31T23:59:59.999Z').count).to eq(1)
     bonds.reset!
     behavior.reset!
     expect(persistence.hydrate_all(store: store)).to be true
@@ -158,7 +159,7 @@ RSpec.describe Legion::Gaia::DeathProtocol do
 
   it 'loads consent revocations even if a historical storage TTL has expired' do
     expect(bonds.persist_lifecycle(identity: 'a', state: :revoked, store: store)).to be true
-    db[:local_knowledge].update(expires_at: '2000-01-01T00:00:00.000Z')
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).update(expires_at: '2000-01-01T00:00:00.000Z')
     bonds.reset!
     behavior.reset!
     expect(persistence.hydrate_all(store: store)).to be true

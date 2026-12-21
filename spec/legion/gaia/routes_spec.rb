@@ -164,7 +164,7 @@ RSpec.describe Legion::Gaia::Routes do
       it 'clamps a larger value to the default history capacity of 200' do
         ctx = build_route_context(gaia_up: true, params: { limit: '9999' })
         result = ctx.instance_exec(&ticks_block)
-        expect(result[:body][:events].size).to eq(Legion::Gaia.settings[:tick][:history_capacity])
+        expect(result[:body][:events].size).to eq(Legion::Settings[:gaia][:tick][:history_capacity])
       end
 
       it 'clamps limit to 1 when 0 or negative is requested' do
@@ -274,6 +274,10 @@ RSpec.describe Legion::Gaia::Routes do
   end
 
   describe 'router ingress over HTTP' do
+    around do |example|
+      Legion::Settings.with_overlay(gaia: { router: { allowed_worker_ids: ['worker-a'] } }) { example.run }
+    end
+
     let(:session) { Legion::Extensions::Mesh::Helpers::GaiaRouter.session(role: :router) }
     let(:routing) { Legion::Gaia.router_bridge.worker_routing }
     let(:teams) { Legion::Gaia::Channels::TeamsAdapter.new(app_id: 'fixture') }
@@ -288,9 +292,6 @@ RSpec.describe Legion::Gaia::Routes do
 
     before do
       Legion::Gaia::BondRegistry.reset!
-      settings = Legion::Gaia::Settings.default
-      settings[:router][:allowed_worker_ids] = ['worker-a']
-      allow(Legion::Gaia).to receive(:settings).and_return(settings)
       Legion::Gaia.boot(mode: :router)
       allow(described_class).to receive(:teams_adapter).and_return(teams)
       allow(teams).to receive(:validate_inbound).with(token: 'verified-token').and_return(valid: true)

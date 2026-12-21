@@ -10,6 +10,9 @@
 - Include a disposable offline restart example, recorded multilingual fixtures and a decision explorer.
 
 ### Changed
+- Register GAIA defaults with Legion Settings and read live operator overrides directly. Move heartbeat cadence to `extensions.tick.heartbeat_interval`. Set tracker flush, absence and proactive delivery limits under `gaia`.
+- Require `legion-data >= 1.11.12` for named local models bound to each SQLite connection. Use Apollo's transaction for scoped tracker, search index and source link erasure.
+- Use Social's scoped calibration client and snapshot restore API and call Synapse with named confidence arguments.
 - Use the host's human principal for native input, response observations and personal routes. Preserve the same owner when a display name differs from the principal ID.
 - Allow follow-up windows up to the 128-record snapshot limit. Configure per-owner proposal, receipt and correction limits while retaining replay checks and interrupted claims.
 - Apply the configured history, signal and pending outcome capacities, per-source workspace limits, route salience, concept page size and memory matching limits. Use Coldstart 0.1.7 to honor the observation window.
@@ -27,6 +30,7 @@
 - Preserve original exceptions in framework reporting. Use the public structured model interface with standard routing, auditing and metering.
 
 ### Fixed
+- Validate feedback limits before updating proposals or claims, and remove only the selected owner's Self relationship arc on erasure.
 - Clean up a routed input only after its reservation succeeds. Preserve the original error and let an uncommitted delivery retry.
 - Keep feedback replay protection and ambiguous delivery detection after receipt eviction and restart. Erasure removes the retained owner-scoped digests.
 - Reject stale results after cancellation, corrections, revoked access, shutdown and lease expiry. Keep model calls outside database transactions.

@@ -125,7 +125,7 @@ module Legion
         entry[:evidence_trace_ids] = evidence_ids(values: parsed[:evidence_trace_ids])
         # The live decision always rechecks evidence. Remember whether a
         # previous policy already established confidence for this directive.
-        entry[:observe_only] = parsed.fetch(:observe_only) { observe_only?(entry, Legion::Gaia.settings[:behavior]) }
+        entry[:observe_only] = parsed.fetch(:observe_only) { observe_only?(entry, Legion::Settings[:gaia][:behavior]) }
         entry
       end
 
@@ -143,31 +143,6 @@ module Legion
       TO_APOLLO_TAGS = %w[self-knowledge behavior].freeze
       MAX_EVIDENCE = 32
 
-      # Translate GAIA's keyword API to the task router's confidence API.
-      module Math
-        extend Legion::Logging::Helper
-
-        module_function
-
-        def starting_score(origin:, **)
-          Legion::Extensions::Synapse::Helpers::Confidence.starting_score(origin)
-        end
-
-        def adjust(confidence:, event:, consecutive_successes: 0, **)
-          Legion::Extensions::Synapse::Helpers::Confidence.adjust(
-            confidence, event.to_sym, consecutive_successes: consecutive_successes
-          )
-        end
-
-        def decay(confidence:, hours: 1, **)
-          Legion::Extensions::Synapse::Helpers::Confidence.decay(confidence, hours: hours)
-        end
-
-        def autonomy_mode(confidence:, **)
-          Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence)
-        end
-      end
-
       @store = Concurrent::Hash.new
       @revision = 0
       @clean_revision = 0
@@ -176,10 +151,6 @@ module Legion
       class << self
         include Legion::Logging::Helper
         include Legion::Gaia::BehavioralSnapshots
-        extend Forwardable
-
-        def_delegators Legion::Gaia::BehavioralSynapse::Math, :starting_score, :adjust
-        def_delegator Legion::Gaia::BehavioralSynapse::Math, :decay, :decay_confidence
 
         def for(identity:, domain:, **)
           @mutex.synchronize do
@@ -188,7 +159,7 @@ module Legion
             entry = @store[store_key(identity, domain)]
             return nil unless entry
 
-            policy = Legion::Gaia.settings[:behavior]
+            policy = Legion::Settings[:gaia][:behavior]
             visible_entry(apply_lazy_decay(entry, policy), policy)
           end
         end
@@ -205,7 +176,7 @@ module Legion
           @mutex.synchronize do
             return nil if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
-            policy = Legion::Gaia.settings[:behavior]
+            policy = Legion::Settings[:gaia][:behavior]
             evidence = evidence_ids(values: evidence_trace_ids).last(policy[:max_evidence])
             existing = @store[key]
             if existing && !supersedes?(existing: existing, origin: origin, directive: directive)
@@ -231,7 +202,7 @@ module Legion
             entry = find_by_id(id)
             return { found: false } unless entry && entry[:identity] == identity.to_s
 
-            policy = Legion::Gaia.settings[:behavior]
+            policy = Legion::Settings[:gaia][:behavior]
             return { found: false } if observe_only?(entry, policy) || entry[:status] != 'active'
 
             apply_lazy_decay(entry, policy)
@@ -257,7 +228,7 @@ module Legion
           @mutex.synchronize do
             return [] if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
-            policy = Legion::Gaia.settings[:behavior]
+            policy = Legion::Settings[:gaia][:behavior]
             @store.values.filter_map do |entry|
               next if entry[:identity] != identity.to_s
 
@@ -286,7 +257,10 @@ module Legion
         private
 
         def adjusted_confidence(confidence, event, streak, multiplier)
-          delta = adjust(confidence: confidence, event: event, consecutive_successes: streak) - confidence
+          adjusted = Legion::Extensions::Synapse::Helpers::Confidence.adjust(
+            confidence: confidence, event: event, consecutive_successes: streak
+          )
+          delta = adjusted - confidence
           (confidence + (delta * multiplier)).clamp(0.0, 1.0)
         end
 
@@ -297,7 +271,7 @@ module Legion
             identity: identity.to_s.dup,
             domain: domain.to_s.dup,
             origin: origin.to_s.dup,
-            confidence: starting_score(origin: origin.to_sym),
+            confidence: Legion::Extensions::Synapse::Helpers::Confidence.starting_score(origin: origin.to_sym),
             observe_only: origin.to_s == 'emergent' && evidence.size < policy[:min_confirmations],
             emotional_valence: 0.0,
             emotional_intensity: 0.0,
@@ -327,7 +301,7 @@ module Legion
           existing[:evidence_trace_ids] = merged
           if existing[:observe_only] && !observe_only?(existing, policy)
             existing[:observe_only] = false
-            existing[:confidence] = starting_score(origin: :emergent)
+            existing[:confidence] = Legion::Extensions::Synapse::Helpers::Confidence.starting_score(origin: :emergent)
             existing[:last_reinforced_at] = Time.now.utc
             existing.delete(:last_decay_at)
           end
@@ -348,7 +322,9 @@ module Legion
           intensity = entry[:emotional_intensity].to_f
           effective_hours = hours / (1 + (intensity * policy[:emotion_weight]))
 
-          entry[:confidence] = decay_confidence(confidence: entry[:confidence], hours: effective_hours)
+          entry[:confidence] = Legion::Extensions::Synapse::Helpers::Confidence.decay(
+            confidence: entry[:confidence], hours: effective_hours
+          )
           entry[:last_decay_at] = checkpoint + (hours * 3600)
           @revision += 1
           entry

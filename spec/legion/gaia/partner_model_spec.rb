@@ -90,6 +90,18 @@ RSpec.describe Legion::Gaia::PartnerModel do
     end
   end
 
+  it 'applies the configured preference weights to the available working-memory slots' do
+    preferences = [
+      { identity: identity, domain: 'tone', source: 'observation', content: 'friendly' },
+      { identity: identity, domain: 'format', source: 'observation', content: 'text' }
+    ]
+    policy = { max_candidates: 1, source_confidence: { observation: 0.25 } }
+    Legion::Settings.with_overlay(gaia: { partner_model: policy }) do
+      expect(described_class.preference_candidates(preferences: preferences, identity: identity))
+        .to contain_exactly(hash_including(domain: 'tone', strength: 0.25))
+    end
+  end
+
   it 'does not let a setting bypass the working-memory hard bound' do
     candidates = 20.times.map { |index| synapse(id: "s#{index}", domain: "d#{index}") }
     Legion::Settings.with_overlay(gaia: { partner_model: { max_slots: 1000 } }) do

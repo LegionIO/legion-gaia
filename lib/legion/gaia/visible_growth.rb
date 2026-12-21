@@ -161,7 +161,8 @@ module Legion
         return false unless synapse.is_a?(Hash)
         return true if synapse[:observe_only]
 
-        Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(confidence: synapse[:confidence].to_f) == :observe
+        mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: synapse[:confidence].to_f)
+        mode == :observe
       end
 
       def observe_qualifier(domain)

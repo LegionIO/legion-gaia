@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/executive/goal_management/initiative_claims'
-require 'legion/extensions/agentic/language/helpers/partner_settings'
+require 'legion/extensions/agentic/language/settings'
 require 'legion/gaia/mind/partnership'
 require 'legion/gaia/mind/reasoning'
 require 'legion/logging/helper'
@@ -19,7 +19,9 @@ module Legion
           return unless valid_turn?(identity, conversation, exchange, params[:project])
           return unless valid_event_key?(params[:event_key])
 
-          limit = Legion::Extensions::Agentic::Language::Helpers::PartnerSettings.current[:max_input_bytes]
+          language = Legion::Settings[:extensions][:agentic][:language][:partner]
+          Legion::Extensions::Agentic::Language.validate_partner!(partner: language)
+          limit = language[:max_input_bytes]
           return unless frame.content.is_a?(String) && frame.content.valid_encoding? && frame.content.bytesize <= limit
           return if @store.observed?(identity: identity, event: ['input', conversation, exchange],
                                      replay_key: params[:event_key])

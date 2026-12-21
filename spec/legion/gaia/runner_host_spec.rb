@@ -1,6 +1,25 @@
 # frozen_string_literal: true
 
 RSpec.describe Legion::Gaia::RunnerHost do
+  it 'resolves the mounted runner’s own settings namespace on every invocation' do
+    runner = Module.new do
+      include Legion::Settings::Helper
+
+      def read_limit(**)
+        settings[:limit]
+      end
+    end
+    stub_const('Legion::Extensions::GaiaFixture::Runners::Sample', runner)
+    host = described_class.new(runner_module: runner)
+    Legion::Settings.with_overlay(extensions: { gaia_fixture: { limit: 7 }, runner_host: { limit: 99 } }) do
+      expect(host.read_limit).to eq(7)
+      Legion::Settings.with_overlay(extensions: { gaia_fixture: { limit: 0 } }) do
+        expect(host.read_limit).to eq(0)
+      end
+      expect(host.read_limit).to eq(7)
+    end
+  end
+
   it 'calls singleton methods defined on the runner module' do
     singleton_module = Module.new do
       def self.retrieve(text:, **)

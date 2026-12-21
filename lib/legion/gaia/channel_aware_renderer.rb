@@ -1,21 +1,26 @@
 # frozen_string_literal: true
 
+require 'legion/gaia/settings'
+require 'legion/logging/helper'
+
 module Legion
   module Gaia
     class ChannelAwareRenderer
+      include Legion::Logging::Helper
+
       DEFAULTS = {
-        cli: { max_length: nil, detail_level: :full },
-        teams_desktop: { max_length: 4000, detail_level: :moderate },
-        teams_mobile: { max_length: 500, detail_level: :concise },
-        slack: { max_length: 3000, detail_level: :moderate },
-        voice: { max_length: 200, detail_level: :terse }
+        cli: { max_length: nil, detail_level: :full }.freeze,
+        teams_desktop: { max_length: 4000, detail_level: :moderate }.freeze,
+        teams_mobile: { detail_level: :concise }.freeze,
+        slack: { max_length: 3000, detail_level: :moderate }.freeze,
+        voice: { max_length: 200, detail_level: :terse }.freeze
       }.freeze
 
-      def initialize(settings: {})
-        @settings = settings
+      def initialize(settings: {}, **)
+        @output = Legion::Settings.with_overlay(gaia: settings) { Legion::Settings[:gaia][:output] }
       end
 
-      def render(output_frame)
+      def render(output_frame:, **)
         profile = resolve_profile(output_frame)
         max_length = profile[:max_length]
 
@@ -32,15 +37,16 @@ module Legion
       def truncate_frame(output_frame, content, max_length)
         should_suggest = suggest_switch?(output_frame, content.length)
         suggestion = should_suggest ? transition_suggestion(output_frame) : nil
+        suggestion = nil if suggestion && suggestion.length + 2 >= max_length
         suffix = suggestion ? "\n\n#{suggestion}" : ''
         truncated_content = content[0, max_length - suffix.length] + suffix
 
         hints = output_frame.channel_hints.merge(
           truncated: true, original_length: content.length,
-          suggest_channel_switch: should_suggest, transition_suggestion: suggestion
+          suggest_channel_switch: !suggestion.nil?, transition_suggestion: suggestion
         )
 
-        OutputFrame.new(
+        Legion::Gaia::OutputFrame.new(
           content: truncated_content, channel_id: output_frame.channel_id,
           id: output_frame.id, in_reply_to: output_frame.in_reply_to,
           content_type: output_frame.content_type,
@@ -62,15 +68,15 @@ module Legion
                         channel_id
                       end
 
+        return DEFAULTS[:teams_mobile].merge(max_length: @output[:mobile_max_length]) if profile_key == :teams_mobile
+
         DEFAULTS[profile_key] || DEFAULTS[channel_id] || DEFAULTS[:cli]
       end
 
       def suggest_switch?(output_frame, original_length)
         return false if output_frame.channel_id == :cli
 
-        mobile_max = @settings.dig(:output, :mobile_max_length) || 500
-        suggest = @settings.dig(:output, :suggest_channel_switch)
-        suggest != false && original_length > mobile_max
+        @output[:suggest_channel_switch] && original_length > @output[:mobile_max_length]
       end
 
       def transition_suggestion(output_frame)

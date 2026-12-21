@@ -64,11 +64,7 @@ module Legion
           weights, history = latest_snapshots(rows: rows)
           return false unless weights
 
-          view = Legion::Gaia::CalibrationTracker::QueryView.new(entries: [weights])
-          return false unless @tracker.from_apollo(store: view) == true
-
-          @tracker.history.replace(history)
-          true
+          @tracker.restore!(snapshot: weights, history: history) == true
         end
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.calibration_tracker.from_apollo')
@@ -90,7 +86,7 @@ module Legion
           next unless content.is_a?(Hash) && content[:identity] == @identity && content[:identity_key] == @identity_tag
 
           if valid_weights?(content: content)
-            weights ||= entry
+            weights ||= content
           elsif valid_history?(content: content)
             history[content[:advisory_type]] ||= content[:events].map { |event| event.transform_keys(&:to_s) }
           end
@@ -113,23 +109,6 @@ module Legion
 
         content[:baselines].is_a?(Hash) && content[:baselines].values.all? do |value|
           value.nil? || (value.is_a?(Numeric) && value.finite? && value >= 0)
-        end
-      end
-
-      # Read-only provider query view. It cannot fall through to a global query.
-      class QueryView
-        include Legion::Logging::Helper
-
-        def initialize(entries:, **)
-          @entries = entries.map do |entry|
-            tags = entry[:tags].is_a?(String) ? Legion::JSON.load(entry[:tags]) : Array(entry[:tags])
-            entry.merge(tags: tags)
-          end
-        end
-
-        def query(tags: [], **)
-          results = @entries.select { |entry| Array(tags).all? { |tag| entry[:tags].include?(tag) } }
-          { success: true, results: results }
         end
       end
     end

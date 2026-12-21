@@ -158,9 +158,6 @@ RSpec.describe Legion::Gaia::PhaseWiring do
     end
 
     it 'keeps prior evidence available when the just-stored interaction would fill the retrieval limit' do
-      policy = Legion::Gaia::Settings.effective(configured: { knowledge: { memory_retrieval_limit: 1 } },
-                                                connected: true)
-      allow(Legion::Gaia).to receive(:settings).and_return(policy)
       current = { content: 'review build', exchange_id: 'now' }
       history = { content: 'review build', exchange_id: 'earlier' }
       memory = memory_provider(traces: [
@@ -170,8 +167,10 @@ RSpec.describe Legion::Gaia::PhaseWiring do
       handlers = described_class.build_phase_handlers(
         runner_instances: { Memory_Traces: memory }, identity: 'alice'
       )
-      result = phase_call(handlers: handlers, phase: :memory_retrieval, identity: 'alice', exchange_id: 'now',
-                          signals: [{ value: 'review build' }])
+      result = Legion::Settings.with_overlay(gaia: { knowledge: { memory_retrieval_limit: 1 } }) do
+        phase_call(handlers: handlers, phase: :memory_retrieval, identity: 'alice', exchange_id: 'now',
+                   signals: [{ value: 'review build' }])
+      end
 
       expect(result).to include(status: :completed, count: 1)
       expect(memory.ranked_ids).to eq(['prior'])

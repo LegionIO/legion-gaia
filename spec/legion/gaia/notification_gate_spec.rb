@@ -18,7 +18,7 @@ RSpec.describe Legion::Gaia::NotificationGate do
   end
 
   describe 'outside quiet hours' do
-    subject(:gate) { described_class.new(settings: { notifications: { enabled: true } }) }
+    subject(:gate) { described_class.new }
 
     before { allow(gate.schedule_evaluator).to receive(:quiet?).and_return(false) }
 
@@ -32,9 +32,18 @@ RSpec.describe Legion::Gaia::NotificationGate do
   end
 
   describe 'during quiet hours' do
-    subject(:gate) { described_class.new(settings: { notifications: { enabled: true, priority_override: :urgent } }) }
+    subject(:gate) { described_class.new }
 
     before { allow(gate.schedule_evaluator).to receive(:quiet?).and_return(true) }
+
+    it 'honors the configured string priority and preserves unrelated notification defaults' do
+      local = described_class.new(settings: { notifications: { priority_override: 'critical' } })
+      allow(local.schedule_evaluator).to receive(:quiet?).and_return(true)
+      expect(local.evaluate(frame: frame_urgent)).to eq(:delay)
+      expect(local.evaluate(frame: frame_critical)).to eq(:deliver)
+      expect(local.delay_queue.max_size).to eq(Legion::Settings[:gaia][:notifications][:delay_queue_max])
+      expect(gate.evaluate(frame: frame_urgent)).to eq(:deliver)
+    end
 
     it 'returns :delay for normal priority' do
       expect(gate.evaluate(frame: frame_normal)).to eq(:delay)
@@ -68,7 +77,7 @@ RSpec.describe Legion::Gaia::NotificationGate do
   end
 
   describe '#process_delayed' do
-    subject(:gate) { described_class.new(settings: { notifications: { enabled: true } }) }
+    subject(:gate) { described_class.new }
 
     context 'when quiet hours end' do
       before do
@@ -131,7 +140,9 @@ RSpec.describe Legion::Gaia::NotificationGate do
   end
 
   describe 'identity-scoped lifecycle barriers' do
-    subject(:gate) { described_class.new(settings: { notifications: { enabled: false } }) }
+    subject(:gate) do
+      Legion::Settings.with_overlay(gaia: { notifications: { enabled: false } }) { described_class.new }
+    end
 
     before { Legion::Gaia::BondRegistry.reset! }
     after { Legion::Gaia::BondRegistry.reset! }
@@ -184,7 +195,9 @@ RSpec.describe Legion::Gaia::NotificationGate do
   end
 
   describe 'when enabled: false' do
-    subject(:gate) { described_class.new(settings: { notifications: { enabled: false } }) }
+    subject(:gate) do
+      Legion::Settings.with_overlay(gaia: { notifications: { enabled: false } }) { described_class.new }
+    end
 
     before { allow(gate.schedule_evaluator).to receive(:quiet?).and_return(true) }
 

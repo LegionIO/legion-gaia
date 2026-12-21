@@ -3,22 +3,20 @@
 require 'timeout'
 require 'legion/logging/helper'
 require 'legion/llm'
+require 'legion/gaia/settings'
 
 module Legion
   module Gaia
     class ProactiveDispatcher
       include Legion::Logging::Helper
 
-      MAX_PER_DAY     = 3
-      MIN_INTERVAL    = 7200     # 2 hours
-      IGNORE_COOLDOWN = 86_400   # 24 hours
-      MAX_PENDING     = 5
-      DAY_WINDOW      = 86_400   # 24 hours
+      DAY_WINDOW = 86_400 # 24 hours
 
       attr_reader :max_per_day, :min_interval, :ignore_cooldown, :pending_buffer
 
-      def initialize(max_per_day: MAX_PER_DAY, min_interval: MIN_INTERVAL,
-                     ignore_cooldown: IGNORE_COOLDOWN)
+      def initialize(max_per_day: Legion::Settings[:gaia][:proactive][:max_per_day],
+                     min_interval: Legion::Settings[:gaia][:proactive][:min_interval],
+                     ignore_cooldown: Legion::Settings[:gaia][:proactive][:ignore_cooldown], **)
         @max_per_day     = max_per_day
         @min_interval    = min_interval
         @ignore_cooldown = ignore_cooldown
@@ -60,10 +58,11 @@ module Legion
         end
       end
 
-      def queue_intent(intent)
+      def queue_intent(intent:, **)
+        capacity = Legion::Settings[:gaia][:proactive][:max_pending]
         pending = @mutex.synchronize do
           @pending_buffer << intent
-          @pending_buffer.shift while @pending_buffer.size > MAX_PENDING
+          @pending_buffer.shift(@pending_buffer.size - capacity) if @pending_buffer.size > capacity
           @pending_buffer.size
         end
         log.info("ProactiveDispatcher queued intent reason=#{intent.dig(:trigger,
@@ -97,7 +96,7 @@ module Legion
         target_failure = validate_dispatch_target(intent, partner_id: partner_id, channel_id: channel_id)
         return target_failure if target_failure
 
-        result = proactive_module.send_notification(
+        result = Legion::Gaia::Proactive.send_notification(
           content: content,
           priority: intent.dig(:trigger, :priority) || :low,
           channel_id: channel_id,
@@ -122,10 +121,6 @@ module Legion
       def prune_old_dispatches!
         cutoff = Time.now.utc - DAY_WINDOW
         @dispatch_log.reject! { |entry| entry[:at] < cutoff }
-      end
-
-      def proactive_module
-        Legion::Gaia::Proactive
       end
 
       def generate_content(intent)

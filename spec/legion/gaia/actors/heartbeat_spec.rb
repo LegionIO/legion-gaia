@@ -10,23 +10,23 @@ RSpec.describe Legion::Gaia::Actors::Heartbeat do
     expect(described_class.instance_methods(false)).to be_empty
   end
 
-  it 'exposes the configured heartbeat interval even with learning disabled' do
-    allow(Legion::Settings).to receive(:[]).and_call_original
-    allow(Legion::Settings).to receive(:[]).with(:gaia).and_return(
-      { heartbeat_interval: 2.5, learning: { enabled: false } }
-    )
-    Legion::Gaia.boot
-    expect(Legion::Gaia.settings[:heartbeat_interval]).to eq(2.5)
-    expect(Legion::Gaia.mind).to be_nil
-    Legion::Gaia.shutdown
+  it 'leaves the configured Tick interval intact even with learning disabled' do
+    Legion::Settings.with_overlay(gaia: { learning: { enabled: false } },
+                                  extensions: { tick: { heartbeat_interval: 2.5 } }) do
+      Legion::Gaia.boot
+      expect(Legion::Settings[:extensions][:tick][:heartbeat_interval]).to eq(2.5)
+      expect(Legion::Gaia.mind).to be_nil
+      Legion::Gaia.shutdown
+    end
   ensure
     Legion::Gaia.shutdown if Legion::Gaia.started?
   end
 
-  it 'normalizes invalid periods before a host can construct a timer' do
+  it 'cannot override the Tick schedule through a malformed legacy GAIA interval' do
     [nil, 0, -1, Float::INFINITY, 'bad'].each do |interval|
-      settings = Legion::Gaia::Settings.effective(configured: { heartbeat_interval: interval }, connected: false)
-      expect(settings[:heartbeat_interval]).to eq(Legion::Gaia::Settings.default[:heartbeat_interval])
+      Legion::Settings.with_overlay(gaia: { heartbeat_interval: interval }) do
+        expect(Legion::Settings[:extensions][:tick][:heartbeat_interval]).to eq(1)
+      end
     end
   end
 

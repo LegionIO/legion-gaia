@@ -9,12 +9,12 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
 
   describe '#enqueue + #size + #pending' do
     it 'tracks enqueued frames' do
-      queue.enqueue(frame)
+      queue.enqueue(frame: frame)
       expect(queue.size).to eq(1)
     end
 
     it 'returns entries with expected keys from pending' do
-      queue.enqueue(frame)
+      queue.enqueue(frame: frame)
       entries = queue.pending
       expect(entries.size).to eq(1)
       entry = entries.first
@@ -24,7 +24,7 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
     end
 
     it 'enqueues multiple frames' do
-      3.times { queue.enqueue(frame) }
+      3.times { queue.enqueue(frame: frame) }
       expect(queue.size).to eq(3)
     end
   end
@@ -33,29 +33,29 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
     subject(:queue) { described_class.new(max_size: 5) }
 
     it 'does not exceed max_size' do
-      6.times { queue.enqueue(frame) }
+      6.times { queue.enqueue(frame: frame) }
       expect(queue.size).to eq(5)
     end
 
     it 'returns the evicted entry on overflow' do
       oldest = Legion::Gaia::OutputFrame.new(content: 'oldest', channel_id: :cli)
-      queue.enqueue(oldest)
-      4.times { queue.enqueue(frame) }
+      queue.enqueue(frame: oldest)
+      4.times { queue.enqueue(frame: frame) }
 
-      evicted = queue.enqueue(frame)
+      evicted = queue.enqueue(frame: frame)
       expect(evicted).not_to be_nil
       expect(evicted[:frame]).to eq(oldest)
     end
 
     it 'returns nil when queue is not full' do
-      result = queue.enqueue(frame)
+      result = queue.enqueue(frame: frame)
       expect(result).to be_nil
     end
   end
 
   describe '#drain_expired' do
     it 'returns expired entries and removes them from the queue' do
-      queue.enqueue(frame)
+      queue.enqueue(frame: frame)
 
       # Backdating the queued_at to simulate expiry
       entry = queue.pending.first
@@ -67,7 +67,7 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
     end
 
     it 'does not remove non-expired entries' do
-      queue.enqueue(frame)
+      queue.enqueue(frame: frame)
       expired = queue.drain_expired
       expect(expired).to be_empty
       expect(queue.size).to eq(1)
@@ -77,8 +77,8 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
       old_frame = Legion::Gaia::OutputFrame.new(content: 'old', channel_id: :cli)
       new_frame = Legion::Gaia::OutputFrame.new(content: 'new', channel_id: :cli)
 
-      queue.enqueue(old_frame)
-      queue.enqueue(new_frame)
+      queue.enqueue(frame: old_frame)
+      queue.enqueue(frame: new_frame)
 
       queue.pending.first[:queued_at] = Time.now.utc - 14_401
 
@@ -103,13 +103,13 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
 
   describe '#flush' do
     it 'returns all entries' do
-      3.times { queue.enqueue(frame) }
+      3.times { queue.enqueue(frame: frame) }
       all = queue.flush
       expect(all.size).to eq(3)
     end
 
     it 'clears the queue after flush' do
-      3.times { queue.enqueue(frame) }
+      3.times { queue.enqueue(frame: frame) }
       queue.flush
       expect(queue.size).to eq(0)
     end
@@ -121,13 +121,13 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
 
   describe '#clear' do
     it 'discards all entries' do
-      3.times { queue.enqueue(frame) }
+      3.times { queue.enqueue(frame: frame) }
       queue.clear
       expect(queue.size).to eq(0)
     end
 
     it 'returns empty array after clear' do
-      3.times { queue.enqueue(frame) }
+      3.times { queue.enqueue(frame: frame) }
       queue.clear
       expect(queue.pending).to be_empty
     end

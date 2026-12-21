@@ -95,14 +95,14 @@ RSpec.describe Legion::Gaia::BondRegistry do
   end
 
   it 'uses the merged partner settings when weighting reinforcement and checking eligibility' do
-    overrides = Legion::Gaia::Settings.default_partner.merge(partner_threshold: 0.8, r_amount: 0.2,
-                                                             direct_address_weight: 2.0, corroboration_weight: 1.5)
-    allow(Legion::Gaia).to receive(:settings).and_return(partner: overrides)
-    described_class.register(identity: 'alice', bond: :partner, strength: 0.6, future_signal: :unused)
-    expect(described_class.partner?(identity: 'alice', trace_id: 'trace')).to be false
-    result = described_class.reinforce(identity: 'alice', direct_address: true, new_channel: true)
-    expect(result[:strength]).to be_within(0.0001).of(0.84)
-    expect(described_class.partner?(identity: 'alice')).to be true
+    overrides = { partner_threshold: 0.8, r_amount: 0.2, direct_address_weight: 2.0, corroboration_weight: 1.5 }
+    Legion::Settings.with_overlay(gaia: { partner: overrides }) do
+      described_class.register(identity: 'alice', bond: :partner, strength: 0.6, future_signal: :unused)
+      expect(described_class.partner?(identity: 'alice', trace_id: 'trace')).to be false
+      result = described_class.reinforce(identity: 'alice', direct_address: true, new_channel: true)
+      expect(result[:strength]).to be_within(0.0001).of(0.84)
+      expect(described_class.partner?(identity: 'alice')).to be true
+    end
   end
 
   it 'propagates programmer errors without reopening the relationship when hydration is interrupted' do

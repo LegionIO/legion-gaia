@@ -43,13 +43,14 @@ module Legion
         private
 
         def understand?
-          started? && !router_mode? && mind && @persistence_ready && settings[:learning][:enabled] == true &&
-            settings[:learning][:understand_conversations] == true && Legion::Gaia::Mind::Reasoning.enabled? &&
+          started? && !router_mode? && mind && @persistence_ready &&
+            Legion::Settings[:gaia][:learning][:understand_conversations] == true &&
+            Legion::Gaia::Mind::Reasoning.enabled? &&
             private_capability?(capability: :reason)
         end
 
         def idle_dream(identity:, context_key:, **)
-          unless understand? && Legion::Gaia::BondRegistry.lifecycle_ready? && settings[:learning][:prepare_on_idle]
+          unless understand? && Legion::Gaia::BondRegistry.lifecycle_ready? && Legion::Settings[:gaia][:learning][:prepare_on_idle]
             return
           end
 
@@ -84,15 +85,20 @@ module Legion
               end
             end
             lock.synchronize do
-              return { ingested: false, reason: :learning_paused } unless settings[:learning][:enabled]
-              return { ingested: false, reason: :stale_session } unless active.equal?(mind) && started?
-              if result&.dig(:status) == :stale || (view && !current_policy?(view))
-                return { ingested: false, reason: :policy_changed }
-              end
+              reason = interpretation_rejection(active: active, view: view, result: result)
+              return { ingested: false, reason: reason } if reason
 
               yield(understand? ? result : nil)
             end
           end
+        end
+
+        def interpretation_rejection(active:, view:, result:)
+          config = Legion::Settings[:gaia]
+          return :learning_paused unless config[:enabled] == true && config[:learning][:enabled] == true
+          return :stale_session unless active.equal?(mind) && started?
+
+          :policy_changed if result&.dig(:status) == :stale || (view && !current_policy?(view))
         end
 
         def current_policy?(view, capability: :reason)
@@ -139,14 +145,14 @@ module Legion
         end
 
         def idle_work_allowed?
-          started? && @persistence_ready && @sensory_buffer.empty? && settings[:learning][:enabled] == true &&
-            settings[:learning][:prepare_on_idle] == true && private_capability?(capability: :learn) &&
+          started? && @persistence_ready && @sensory_buffer.empty? && mind &&
+            Legion::Settings[:gaia][:learning][:prepare_on_idle] == true && private_capability?(capability: :learn) &&
             private_capability?(capability: :pursue) && Legion::Gaia::BondRegistry.lifecycle_ready?
         end
 
         def work_policy_revision
-          return unless understand? && settings[:learning][:prepare_on_idle] == true &&
-                        settings[:learning][:pursue_goals] == true && Legion::Gaia::BondRegistry.lifecycle_ready?
+          return unless understand? && Legion::Settings[:gaia][:learning][:prepare_on_idle] == true &&
+                        Legion::Settings[:gaia][:learning][:pursue_goals] == true && Legion::Gaia::BondRegistry.lifecycle_ready?
 
           policy = Legion::Extensions::Extinction::Containment.status(agent_id: @agent_id)
           policy[:revision] if policy[:available] && policy[:level].zero?

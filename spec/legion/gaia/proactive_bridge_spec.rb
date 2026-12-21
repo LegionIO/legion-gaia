@@ -54,14 +54,14 @@ RSpec.describe 'Dream-to-Proactive Bridge' do
     end
 
     it 'dispatches pending intents when gate allows' do
-      dispatcher.queue_intent({ type: :proactive_outreach, trigger: { reason: :insight } })
+      dispatcher.queue_intent(intent: { type: :proactive_outreach, trigger: { reason: :insight } })
       gaia_module.send(:try_dispatch_pending)
       expect(dispatcher.pending_buffer).to be_empty
     end
 
     it 'stops on first rate-limited result' do
       allow(dispatcher).to receive(:dispatch_with_gate).and_return({ dispatched: false, reason: :rate_limited })
-      dispatcher.queue_intent({ type: :proactive_outreach, trigger: { reason: :insight } })
+      dispatcher.queue_intent(intent: { type: :proactive_outreach, trigger: { reason: :insight } })
       gaia_module.send(:try_dispatch_pending)
       # Buffer re-queued since dispatch failed
       expect(dispatcher.pending_buffer.size).to eq(1)
@@ -72,9 +72,9 @@ RSpec.describe 'Dream-to-Proactive Bridge' do
       second_intent = { id: 2, type: :proactive_outreach, trigger: { reason: :check_in } }
       third_intent = { id: 3, type: :proactive_outreach, trigger: { reason: :curiosity } }
 
-      dispatcher.queue_intent(first_intent)
-      dispatcher.queue_intent(second_intent)
-      dispatcher.queue_intent(third_intent)
+      dispatcher.queue_intent(intent: first_intent)
+      dispatcher.queue_intent(intent: second_intent)
+      dispatcher.queue_intent(intent: third_intent)
 
       allow(dispatcher).to receive(:dispatch_with_gate).and_return(
         { dispatched: true },

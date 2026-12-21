@@ -75,12 +75,12 @@ module Legion
       def remember_outcomes(results:, identity:, conversation_id:, exchange_id:, **)
         return unless identity && exchange_id
 
-        limit = Legion::Gaia.settings[:tick][:pending_outcome_limit]
+        limit = Legion::Settings[:gaia][:tick][:pending_outcome_limit]
         pending = (@pending_outcomes[identity] ||= {})
         correlation = { agent_id: Legion::Gaia.agent_id, exchange_id: exchange_id, conversation_id: conversation_id }
         remember_prediction(pending: pending, prediction: results[:prediction_engine], correlation: correlation)
         remember_intentions(pending: pending, actions: results[:action_selection], correlation: correlation)
-        pending.shift while pending.size > limit
+        (pending.size - limit).times { pending.shift }
       end
 
       def remember_prediction(pending:, prediction:, correlation:, **)
@@ -364,7 +364,7 @@ module Legion
 
         @idle_contexts.delete(identity)
         @idle_contexts[identity] = context_key if context_key
-        excess = @idle_contexts.size - Legion::Gaia.settings[:tick][:signal_capacity]
+        excess = @idle_contexts.size - Legion::Settings[:gaia][:tick][:signal_capacity]
         excess.times { @idle_contexts.shift }
       end
 

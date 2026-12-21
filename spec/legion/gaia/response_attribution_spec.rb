@@ -168,6 +168,17 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     end
   end
 
+  it 'rejects invalid proposal and receipt limits before changing the pending proposal' do
+    propose
+    with_attribution(max_proposals: 0) do
+      expect { propose(advisory_id: 'another') }.to raise_error(ArgumentError, /max_proposals/)
+    end
+    with_attribution(max_recent_receipts: 0) do
+      expect { deliver }.to raise_error(ArgumentError, /max_recent_receipts/)
+    end
+    expect(deliver).to include(recorded: true)
+  end
+
   it 'validates the index limit before claiming or persisting feedback' do
     propose
     deliver

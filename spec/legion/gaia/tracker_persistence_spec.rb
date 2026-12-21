@@ -65,7 +65,7 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     expect(bonds.partner?(identity: 'shared')).to be false
     expect(behavior.all_for(identity: 'shared')).to be_empty
     record_state(directive: 'markdown')
-    expect(db[:local_knowledge].count).to eq(4)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(4)
 
     switch_agent(agent_id: 'agent-one')
     expect(bonds.partner?(identity: 'shared')).to be true
@@ -84,7 +84,7 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     expect(bonds.persist_lifecycle(identity: 'shared', state: :revoked, store: store)).to be true
     expect(described_class.erase_identity_entries(identity: 'shared', store: store))
       .to include(erased: true, durable: true, count: 2)
-    expect(db[:local_knowledge].where(id: public_record[:id]).count).to eq(1)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(id: public_record[:id]).count).to eq(1)
     switch_agent(agent_id: 'agent-one')
     expect(bonds.blocked?(identity: 'shared')).to be false
     expect(bonds.partner?(identity: 'shared')).to be true
@@ -94,12 +94,27 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     expect(behavior.all_for(identity: 'shared')).to be_empty
   end
 
+  it 'erases only the requested owner’s Self relationship arc and preserves the lifecycle barrier' do
+    tags = %w[bond relationship_arc]
+    %w[first second].each do |person|
+      entry = described_class.snapshot_entry(identity: person, payload: { milestones: [person] }, tags: tags)
+      expect(described_class.write_entry(entry: entry, store: store)).to be(true)
+    end
+    expect(bonds.persist_lifecycle(identity: 'first', state: :revoked, store: store)).to be(true)
+    expect(described_class.erase_identity_entries(identity: 'first', store: store))
+      .to include(erased: true, durable: true, count: 1)
+    remaining = described_class.entries_for(store: store, tags: tags)
+    expect(remaining.map { |row| Legion::JSON.load(row[:content])[:identity] }).to eq(['second'])
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.blocked?(identity: 'first')).to be(true)
+  end
+
   it 'never imports an agentless snapshot or reassigns a previously captured snapshot to a new agent' do
     record_state(directive: 'plain')
     stale = bonds.to_apollo_entries.fetch(0)
     row = described_class.entries_for(store: store, tags: Legion::Gaia::BondRegistry::TO_APOLLO_TAGS).fetch(0)
     tags = Legion::JSON.load(row[:tags]).reject { |tag| tag.start_with?('a:') }
-    db[:local_knowledge].where(id: row[:id]).update(tags: Legion::JSON.dump(tags))
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(id: row[:id]).update(tags: Legion::JSON.dump(tags))
     switch_agent(agent_id: 'agent-one')
     expect(bonds.partner?(identity: 'shared')).to be false
     switch_agent(agent_id: 'agent-two')
@@ -112,7 +127,7 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     result = store.write_entry(tags: ['gaia_lifecycle', key], source_channel: 'gaia', access_scope: 'private',
                                content: payload)
     expect(result[:success]).to be true
-    db[:local_knowledge].update(expires_at: '2000-01-01T00:00:00.000Z')
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).update(expires_at: '2000-01-01T00:00:00.000Z')
     switch_agent(agent_id: 'agent-one')
     expect(bonds.blocked?(identity: 'Alice')).to be true
     expect(bonds.blocked?(identity: 'alice')).to be false
@@ -121,14 +136,14 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     switch_agent(agent_id: 'agent-two')
     expect(bonds.blocked?(identity: 'Alice')).to be true
     expect(bonds.entry(identity: 'Alice')).to be_nil
-    expect(db[:local_knowledge].select_map(:content)).to eq([payload])
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).select_map(:content)).to eq([payload])
   end
 
   it 'refuses to hydrate a corrupt lifecycle record rather than silently dropping a revocation' do
     expect(bonds.persist_lifecycle(identity: 'shared', state: :revoked, store: store)).to be true
-    row = db[:local_knowledge].first
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first
     payload = Legion::JSON.load(row[:content]).merge(identity: 'other')
-    db[:local_knowledge].where(id: row[:id]).update(content: Legion::JSON.dump(payload))
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(id: row[:id]).update(content: Legion::JSON.dump(payload))
     bonds.reset!
     expect(described_class.hydrate_all(store: store)).to be false
     expect(bonds.blocked?(identity: 'shared')).to be true
@@ -139,7 +154,7 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     bonds.register(identity: 'alice', bond: :partner, strength: 0.8)
     expect(described_class.flush_all(store: store)).to be false
     expect(described_class.hydrate_all(store: store)).to be false
-    expect(db[:local_knowledge].count).to eq(0)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(0)
   end
 
   it 'does not rehydrate another agents receipt or share duplicate advisory identifiers across agents' do
@@ -255,7 +270,7 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     bonds.register(identity: 'alice', bond: :partner)
     expect(described_class.flush_all(store: nil)).to be false
     expect(bonds.dirty?).to be true
-    expect(db[:local_knowledge].count).to eq(0)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(0)
   end
 
   it 'fails closed without storage and immediately retries once local storage appears' do
@@ -274,7 +289,7 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     expect(described_class.hydrate_all(store: unavailable)).to be false
     expect(bonds.lifecycle_ready?).to be false
     expect(described_class.hydration_due?).to be false
-    allow(Time).to receive(:now).and_return(now + Legion::Gaia::TrackerPersistence::FLUSH_INTERVAL)
+    allow(Time).to receive(:now).and_return(now + Legion::Settings[:gaia][:persistence][:flush_interval])
     expect(described_class.hydration_due?).to be true
   end
 end

@@ -21,18 +21,19 @@ module Legion
                       replay replayed generated system_generated].freeze
 
         def mind(**)
-          @mind if @mind && settings[:learning][:enabled]
+          config = Legion::Settings[:gaia]
+          @mind if config[:enabled] == true && config[:learning][:enabled] == true
         end
 
         def observe_turn(identity:, conversation_id:, exchange_id:, content:, channel_id: :api, project: nil,
                          in_reply_to: nil, previous_response: nil, **metadata)
           return { observed: false, reason: :unavailable } unless started? && @mind && !router_mode?
-          return { observed: false, reason: :learning_paused } unless settings[:learning][:enabled]
+          return { observed: false, reason: :learning_paused } unless mind
           return { observed: false, reason: :invalid_input } unless content.is_a?(String) && !content.strip.empty?
           return { observed: false, reason: :not_human } if excluded_turn?(metadata)
 
           context = metadata.slice(:advisory_id, :response_exchange_id, :domain, :corrected_constraint, :event_key)
-          context.merge!(source_type: :human_direct, salience: settings[:learning][:turn_salience],
+          context.merge!(source_type: :human_direct, salience: Legion::Settings[:gaia][:learning][:turn_salience],
                          conversation_id: conversation_id,
                          exchange_id: exchange_id, project: project, in_reply_to: in_reply_to)
           frame = Legion::Gaia::InputFrame.new(content: content, channel_id: channel_id,
@@ -116,7 +117,7 @@ module Legion
         def with_mind(identity, fallback, capability = :read, allow_paused: false)
           Legion::Gaia::TrackerPersistence.write_lock.synchronize do
             return fallback.merge(reason: :unavailable) unless started? && @mind && @persistence_ready
-            return fallback.merge(reason: :learning_paused) unless allow_paused || settings[:learning][:enabled]
+            return fallback.merge(reason: :learning_paused) unless allow_paused || mind
             return fallback.merge(reason: :invalid_identity) unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
             return fallback.merge(reason: :contained) unless private_capability?(capability: capability)
             return fallback.merge(reason: :identity_blocked) if identity_lifecycle_blocked?(identity: identity)
@@ -142,7 +143,7 @@ module Legion
 
           # The optional host agent ID has no GAIA default. With neither ID,
           # the local store supplies its durable installation identity.
-          configured = settings[:agent_id] || Legion::Settings.dig(:agent, :id)
+          configured = Legion::Settings[:gaia][:agent_id] || Legion::Settings[:agent]&.[](:id)
           configured&.to_s unless configured.to_s == 'default'
         end
 

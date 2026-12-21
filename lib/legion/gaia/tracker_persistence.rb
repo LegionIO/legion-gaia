@@ -38,13 +38,12 @@ module Legion
       def legacy_barrier_keys(store:, **)
         return {} unless apollo_local?(store: store)
 
-        selector = 'EXISTS (SELECT 1 FROM json_each(local_knowledge.tags) WHERE json_each.value = ?)'
-        rows = Legion::Data::Local.connection[:local_knowledge]
-                                  .where(source_channel: 'gaia', access_scope: %w[private local])
-                                  .where(Sequel.lit(selector, 'gaia_lifecycle'))
+        knowledge = Legion::Data::Model::Local::Apollo::Knowledge.on(database: Legion::Data::Local.connection)
+        rows = knowledge.where(source_channel: 'gaia', access_scope: %w[private local])
+                        .matching_tags(tags: ['gaia_lifecycle'])
         rows.select_map(:tags).each_with_object({}) do |encoded, keys|
           tags = read_tags(row: { tags: encoded })
-          next if tags.any?(/\Aa:/)
+          next unless tags.include?('gaia_lifecycle') && tags.none?(/\Aa:/)
 
           owner = tags.find { |tag| tag.match?(/\Ai:[0-9a-f]{62}\z/) }
           keys[owner] = true if owner
@@ -131,23 +130,18 @@ module Legion
         return false if tags.include?('gaia_lifecycle')
         return true if tags.include?('gaia') && tags.include?('response-attribution')
         return true if tags.include?('gaia_calibration') && tags.include?('calibration')
+        return true if tags.include?('bond') && tags.include?('relationship_arc')
 
         tags.include?('self-knowledge') && tags.intersect?(%w[bond behavior])
       end
 
-      def owned_entries(db:, identity:)
-        owner = identity_tag(identity: identity)
-        selector = 'EXISTS (SELECT 1 FROM json_each(local_knowledge.tags) WHERE json_each.value = ?)'
-        records = db[:local_knowledge].where(source_channel: 'gaia', access_scope: %w[private local])
-        records = records.where(Sequel.lit(selector, agent_tag)).where(Sequel.lit(selector, owner))
-        records.all.select do |row|
-          tags = read_tags(row: row)
-          next false unless erasable_family?(tags: tags)
+      def owned_entry?(row:, identity:)
+        tags = read_tags(row: row)
+        return false unless erasable_family?(tags: tags)
 
-          payload = Legion::JSON.load(row[:content])
-          validate_owner!(tags: tags, payload: payload)
-          payload[:identity] == identity.to_s
-        end
+        payload = Legion::JSON.load(row[:content])
+        validate_owner!(tags: tags, payload: payload)
+        payload[:identity] == identity.to_s
       end
     end
 
@@ -155,7 +149,6 @@ module Legion
       extend Legion::Logging::Helper
       extend Legion::Gaia::TrackerOwnership
 
-      FLUSH_INTERVAL = 300
       STORAGE_ERRORS = [IOError, SystemCallError, Timeout::Error, Sequel::Error, Legion::JSON::ParseError].freeze
 
       @write_lock = Monitor.new
@@ -227,9 +220,10 @@ module Legion
       end
 
       def hydration_due?(**)
+        interval = Legion::Settings[:gaia][:persistence][:flush_interval]
         @mutex.synchronize do
           !@hydration_succeeded &&
-            (@last_hydration_attempt_at.nil? || Time.now.utc - @last_hydration_attempt_at >= FLUSH_INTERVAL)
+            (@last_hydration_attempt_at.nil? || Time.now.utc - @last_hydration_attempt_at >= interval)
         end
       end
 
@@ -238,7 +232,8 @@ module Legion
       end
 
       def should_flush?(**)
-        @mutex.synchronize { @last_flush_at.nil? || Time.now.utc - @last_flush_at >= FLUSH_INTERVAL }
+        interval = Legion::Settings[:gaia][:persistence][:flush_interval]
+        @mutex.synchronize { @last_flush_at.nil? || Time.now.utc - @last_flush_at >= interval }
       end
 
       def reset!(**)
@@ -288,24 +283,22 @@ module Legion
         [entry[:updated_at].to_s, entry[:created_at].to_s, entry[:id].to_i, entry[:content].to_s]
       end
 
-      # Apollo has no public erasure API. Use its existing Data Local transaction,
-      # including the FTS index and source links; never pretend a missing delete worked.
+      # Apollo owns the atomic removal of index entries and source links.
+      # GAIA checks the family and payload under that same transaction.
       def erase_identity_entries(identity:, store:, **)
         unless apollo_local?(store: store) && agent_tag && !identity.to_s.strip.empty? && Legion::Data::Local.connected?
           return { erased: false, durable: false, reason: :local_erasure_unavailable }
         end
 
         write_lock.synchronize do
-          db = Legion::Data::Local.connection
-          count = 0
-          db.transaction do
-            owned_entries(db: db, identity: identity).each do |row|
-              db.run("DELETE FROM local_knowledge_fts WHERE rowid = #{Integer(row[:id])}")
-              db[:local_source_links].where(entry_id: row[:id]).delete if db.table_exists?(:local_source_links)
-              count += db[:local_knowledge].where(id: row[:id]).delete
-            end
+          result = store.delete_gaia_entries(tags: [agent_tag, identity_tag(identity: identity)]) do |row|
+            owned_entry?(row: row, identity: identity)
           end
-          { erased: true, durable: true, count: count }
+          unless result.is_a?(Hash) && result[:success] == true && result[:count].is_a?(Integer) && result[:count] >= 0
+            return { erased: false, durable: false, reason: :local_erasure_failed }
+          end
+
+          { erased: true, durable: true, count: result[:count] }
         end
       rescue *STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.tracker_persistence.erase_identity_entries')

@@ -11,19 +11,23 @@ require 'legion/extensions/agentic/memory/trace'
 require 'legion/extensions/agentic/social/calibration'
 require File.join(Gem.loaded_specs.fetch('legion-gaia').full_gem_path, 'examples/earned_individuality/idle_tick')
 
+RSpec.shared_context 'a migrated GAIA database' do
+  let(:db) { Sequel.sqlite }
+
+  before do
+    allow(Legion::Data::Local).to receive(:connection).and_return(db)
+    Sequel::TimestampMigrator.new(db, Legion::Gaia::Mind::Store.migrations_path).run
+    require 'legion/gaia/mind/models'
+  end
+
+  after { db.disconnect }
+end
+
 RSpec.shared_context 'a verified GAIA partnership' do
   let(:person) { 'reader-1' }
   let(:agent) { 'instance-1' }
   let(:task) { 'release_review' }
   let(:db) { Sequel.sqlite }
-
-  # These examples boot GAIA without the host's extension discovery pass.
-  around do |example|
-    reference = { max_cues: 8, max_cue_bytes: 96, max_passages: 6, excerpt_bytes: 320, overlap_bytes: 64 }
-    language = Legion::Extensions::Agentic::Language.default_settings
-    Legion::Settings.with_overlay(extensions: { knowledge: { local_reference: reference },
-                                                agentic: { language: language } }) { example.run }
-  end
 
   before do
     allow(Legion::LLM).to receive(:started?).and_return(false)
@@ -36,6 +40,7 @@ RSpec.shared_context 'a verified GAIA partnership' do
     Legion::Data::Local.register_migrations(
       name: :memory, path: File.join(trace_root, 'lib/legion/extensions/agentic/memory/trace/local_migrations')
     )
+    require 'legion/extensions/agentic/memory/trace/models/trace'
     Legion::Apollo::Local.reset!
     Legion::Apollo::Local.start
     Legion::Gaia.boot(agent_id: agent)

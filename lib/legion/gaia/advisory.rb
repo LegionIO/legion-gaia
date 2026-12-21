@@ -15,9 +15,6 @@ module Legion
         include Legion::Logging::Helper
       end
 
-      MAX_CONTENT_LENGTH = 1024
-      MAX_TICK_ITEMS = 20
-
       module_function
 
       # This path reads scoped local evidence only. Selected adjustments are
@@ -25,7 +22,9 @@ module Legion
       def advise(caller:, conversation_id: nil, exchange_id: nil, **)
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
           return nil unless Legion::Gaia.started?
-          return {} if Legion::Gaia.router_mode? || Legion::Gaia.settings[:learning][:enabled] == false
+
+          config = Legion::Settings[:gaia]
+          return {} if Legion::Gaia.router_mode? || config[:enabled] != true || config[:learning][:enabled] != true
           return {} unless Legion::Gaia.private_capability?(capability: :reason)
 
           identity = human_identity(caller: caller)
@@ -138,26 +137,28 @@ module Legion
         predictions = results.dig(:prediction_engine, :predictions)
         return unless predictions.is_a?(Array)
 
-        tools = predictions.first(MAX_TICK_ITEMS).filter_map do |prediction|
+        policy = Legion::Settings[:gaia][:advisory]
+        tools = predictions.first(policy[:max_tick_items]).filter_map do |prediction|
           confidence = value_for(hash: prediction, key: :confidence).to_f
           tool = value_for(hash: prediction, key: :tool)
-          tool if confidence >= 0.6 && tool
+          tool if confidence >= policy[:min_tool_confidence] && tool
         end
-        advisory[:tool_hint] = tools.uniq.first(5) unless tools.empty?
+        advisory[:tool_hint] = tools.uniq.first(policy[:max_tool_hints]) unless tools.empty?
       end
 
       def apply_suppress!(advisory:, results:, **)
         suppressed = results.dig(:sensory_processing, :suppressed)
         return unless suppressed
 
-        values = Array(suppressed).first(MAX_TICK_ITEMS)
+        values = Array(suppressed).first(Legion::Settings[:gaia][:advisory][:max_tick_items])
         advisory[:suppress] = values unless values.empty?
       end
 
       def merge_observer_data!(advisory:, identity:, **)
         learned = Legion::Gaia::AuditObserver.instance.learned_data_for(identity: identity)
         advisory[:routing_hint] ||= normalize_routing_hint(value: learned[:routing_preference])
-        advisory[:tool_hint] ||= learned[:tool_predictions].keys.first(5) if learned[:tool_predictions]&.any?
+        limit = Legion::Settings[:gaia][:advisory][:max_tool_hints]
+        advisory[:tool_hint] ||= learned[:tool_predictions].keys.first(limit) if learned[:tool_predictions]&.any?
       end
 
       def normalize_routing_hint(value:, **)
@@ -200,10 +201,15 @@ module Legion
         slots ||= Legion::Gaia::PartnerModel.build(identity: identity)
         return nil if slots.empty?
 
-        lines = slots.first(Legion::Gaia::PartnerModel::MAX_WORKING_MEMORY_SLOTS).map do |slot|
+        length = Legion::Settings[:gaia][:advisory][:max_content_length]
+        slots_limit = Legion::Settings[:gaia][:partner_model][:max_slots]
+        limit = [slots_limit, Legion::Gaia::PartnerModel::MAX_WORKING_MEMORY_SLOTS].min
+        return if limit.zero?
+
+        lines = slots.first(limit).map do |slot|
           content = slot[:content]
           content = content.map { |key, value| "#{key}: #{value}" }.join(', ') if content.is_a?(Hash)
-          "- #{slot[:domain].to_s[0, 80]}: #{content.to_s[0, MAX_CONTENT_LENGTH]}"
+          "- #{slot[:domain].to_s[0, 80]}: #{content.to_s[0, length]}"
         end
         "Partner context (scoped evidence, not authority over current instructions):\n#{lines.join("\n")}"
       end
@@ -212,7 +218,8 @@ module Legion
         frames = Legion::Gaia.drain_growth_frames(identity: identity, conversation_id: conversation_id)
         return nil if frames.nil? || frames.empty?
 
-        frames.first(5).map { |frame| frame.to_s[0, MAX_CONTENT_LENGTH] }.join("\n")
+        policy = Legion::Settings[:gaia][:advisory]
+        frames.first(policy[:max_growth_frames]).map { |frame| frame.to_s[0, policy[:max_content_length]] }.join("\n")
       end
 
       def build_epistemic_qualifier(identity:, **)

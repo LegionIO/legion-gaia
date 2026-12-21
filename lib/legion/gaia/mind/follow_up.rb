@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/inference/forecast_evaluation'
-require 'legion/extensions/agentic/inference/helpers/forecast_settings'
-require 'legion/extensions/agentic/learning/helpers/evidence_settings'
+require 'legion/extensions/agentic/inference/settings'
+require 'legion/extensions/agentic/learning/settings'
 require 'legion/extensions/agentic/learning/runners/forecast'
 require 'legion/extensions/mind_growth/runners/analyzer'
 require 'legion/gaia/runner_host'
@@ -26,12 +26,12 @@ module Legion
         end
 
         def observe(turn:, conversation:, token:, **)
-          limits = Legion::Extensions::Agentic::Inference::Helpers::ForecastSettings.limits
-          window = Legion::Gaia.settings[:learning][:follow_up]
+          inference = Legion::Settings[:extensions][:agentic][:inference]
+          Legion::Extensions::Agentic::Inference.validate_settings!(config: inference, section: :forecast_evaluation)
+          limits = inference[:forecast_evaluation]
+          window = Legion::Settings[:gaia][:learning][:follow_up]
           now = Time.now.to_i
-          @threads.reject! { |entry| now - entry[:at] > issued_horizon(entry) }
-          prior = @threads.last(window[:max_threads]).find { |entry| entry[:conversation] == conversation }
-          @threads.reject! { |entry| entry[:conversation] == conversation }
+          prior = consume_thread(conversation: conversation, now: now, limit: window[:max_threads])
           return if turn[:reaction] || turn[:preferences].any?
 
           if prior && (now - prior[:at]).between?(0, limits[:horizon_seconds]) && qualifies?(prior, turn)
@@ -70,16 +70,20 @@ module Legion
 
         private
 
-        def issued_horizon(entry)
-          entry.fetch(:horizon_seconds) do
-            Legion::Extensions::Agentic::Inference.default_settings[:forecast_evaluation][:horizon_seconds]
+        def consume_thread(conversation:, now:, limit:)
+          @threads.reject! do |entry|
+            horizon = entry.fetch(:horizon_seconds, Legion::Gaia::Mind::Store::LEGACY_FORECAST_SECONDS)
+            now - entry[:at] > horizon
           end
+          prior = @threads.last(limit).find { |entry| entry[:conversation] == conversation }
+          @threads.reject! { |entry| entry[:conversation] == conversation }
+          prior
         end
 
         # A smaller working window hides old evidence. Reserve one slot at a
         # time so a temporary policy change cannot truncate an existing list.
         def make_room(records, window, key)
-          capacity = [Legion::Gaia::Settings.default_follow_up[key], window[key]].max
+          capacity = [Legion::Gaia::Settings::FOLLOW_UP_STORAGE_FLOORS.fetch(key), window.fetch(key)].max
           records.shift if records.size >= capacity
         end
 
@@ -145,9 +149,11 @@ module Legion
         end
 
         def forecast_history(task)
-          limits = Legion::Extensions::Agentic::Inference::Helpers::ForecastSettings.limits
-          learning = Legion::Extensions::Agentic::Learning::Helpers::EvidenceSettings.forecast
-          count = [Legion::Gaia.settings[:learning][:follow_up][:max_episodes],
+          inference = Legion::Settings[:extensions][:agentic][:inference]
+          Legion::Extensions::Agentic::Inference.validate_settings!(config: inference, section: :forecast_evaluation)
+          limits = inference[:forecast_evaluation]
+          learning = Legion::Settings[:extensions][:agentic][:learning][:forecast]
+          count = [Legion::Settings[:gaia][:learning][:follow_up][:max_episodes],
                    limits[:max_episodes], learning[:max_episodes]].min
           # Keep the issuance policy in storage only. Inference accepts a
           # bounded batch of observations with its own fixed field list.

@@ -44,7 +44,7 @@ module Legion
             remember_choice(signal)
             ranked = Legion::Extensions::Agentic::Learning::PreferenceLearning::Helpers::StrategyChoice.choose(
               task: signal[:domain], options: Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.keys,
-              evidence: @context[:choices].last(Legion::Gaia.settings[:learning][:evidence][:max_choices])
+              evidence: @context[:choices].last(Legion::Settings[:gaia][:learning][:evidence][:max_choices])
             )
             return review(signals: [signal], preferred_focus: ranked[:choice])
           end
@@ -69,7 +69,7 @@ module Legion
           outcomes = @context[:outcomes]
           outcomes << event
           outcomes.shift if outcomes.size > Legion::Gaia::Settings::MIND_RECORD_LIMIT
-          recent = outcomes.last(Legion::Gaia.settings[:learning][:evidence][:max_outcomes])
+          recent = outcomes.last(Legion::Settings[:gaia][:learning][:evidence][:max_outcomes])
           candidate = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_practice(
             task: event[:task], outcomes: recent, now: Time.now.to_f, consumed_ids: @context[:consumed]
           )[:candidate]
@@ -95,7 +95,7 @@ module Legion
           agenda = review(task: task)
           choices -= agenda[:vetoes].filter_map { |veto| veto[:focus] if veto[:domain] == task }
           goal = agenda[:selected]
-          policy = Legion::Gaia.settings[:learning][:evidence]
+          policy = Legion::Settings[:gaia][:learning][:evidence]
           learned = Legion::Extensions::Agentic::Learning::PreferenceLearning::Helpers::StrategyChoice.choose(
             task: task, options: choices, evidence: @context[:choices].last(policy[:max_choices])
           )
@@ -110,7 +110,7 @@ module Legion
         end
 
         def capabilities(**)
-          recent = @context[:outcomes].last(Legion::Gaia.settings[:learning][:evidence][:max_outcomes])
+          recent = @context[:outcomes].last(Legion::Settings[:gaia][:learning][:evidence][:max_outcomes])
           recent.group_by { |event| event[:task] }.transform_values do |events|
             Legion::Extensions::Agentic::Self.method_competence(outcomes: events)
           end

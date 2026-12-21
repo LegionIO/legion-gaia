@@ -10,7 +10,7 @@ module Legion
     #
     # Reads pending predictions from the current human's live inference runner.
     # Actionable predictions (confidence >= threshold) trigger pre-staged RAG retrieval,
-    # capped at 25% of total entries.
+    # capped at 25% of total entries by default.
     #
     # Emotional modulation: negative-valence anticipations defer when the partner's affect
     # baseline is low.
@@ -20,9 +20,6 @@ module Legion
       class << self
         include Legion::Logging::Helper
       end
-
-      # Cap on pre-staged entries as a fraction of total RAG entries.
-      PRESTAGE_CAP_RATIO = 0.25
 
       module_function
 
@@ -71,11 +68,11 @@ module Legion
                                                                             methods: [:pending_predictions])
 
         result = runner.pending_predictions(identity: scope[:identity], agent_id: scope[:agent_id])
-        threshold = Legion::Gaia.settings[:anticipation][:actionable_threshold]
-        actionable = Array(result[:predictions]).first(100).select do |prediction|
+        policy = Legion::Settings[:gaia][:anticipation]
+        actionable = Array(result[:predictions]).first(policy[:max_predictions]).select do |prediction|
           prediction_matches?(prediction: prediction, scope: scope, conversation_id: conversation_id,
                               context_key: context_key) && prediction[:status].to_s == 'pending' &&
-            prediction[:confidence].to_f >= threshold
+            prediction[:confidence].to_f >= policy[:actionable_threshold]
         end
         actionable.max_by { |prediction| prediction[:confidence].to_f }
       end
@@ -134,14 +131,15 @@ module Legion
         Legion::Gaia.registry&.runner_instances_for(identity: identity.to_s)&.dig(:Prediction_Prediction)
       end
 
-      # Builds pre-staged RAG entries capped at 25% of total context entries.
+      # Limit pre-staged entries to the configured fraction of the current context.
       def build_prestaged(context:, prediction:, **)
         return [] unless context.is_a?(Hash)
 
         rag_count = context[:rag_entry_count].to_i
         return [] if rag_count.zero?
 
-        cap = (rag_count * PRESTAGE_CAP_RATIO).floor.clamp(0, 20)
+        policy = Legion::Settings[:gaia][:anticipation]
+        cap = (rag_count * policy[:prestage_ratio]).floor.clamp(0, policy[:max_prestaged])
         prediction_context = prediction[:context]
         return [] unless prediction_context.is_a?(Hash) && prediction_context[:pre_stage_entries].is_a?(Array)
 
@@ -203,7 +201,7 @@ module Legion
         return true if result[:status] == :failed
         return false unless Legion::Gaia::PhaseWiring.meaningful_result?(result: result)
 
-        threshold = Legion::Gaia.settings[:identity][:high_entropy_threshold]
+        threshold = Legion::Settings[:gaia][:identity][:high_entropy_threshold]
         result[:entropy].to_f >= threshold
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.anticipation.high_entropy')
