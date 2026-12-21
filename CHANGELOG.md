@@ -32,6 +32,7 @@
 - Preserve original exceptions in framework reporting. Use the public structured model interface with standard routing, auditing and metering.
 
 ### Fixed
+- Let the offline restart example find path-installed gems in isolated workers while keeping parent configuration and credentials out of the child environment.
 - Validate feedback limits before updating proposals or claims, and remove only the selected owner's Self relationship arc on erasure.
 - Honor the active evidence limit when several observations confirm a habit together. Limit candidates before ranking and preserve vetoes from corrections outside that window.
 - Clean up a routed input only after its reservation succeeds. Preserve the original error and let an uncommitted delivery retry.

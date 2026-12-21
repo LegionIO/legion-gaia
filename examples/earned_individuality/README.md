@@ -156,6 +156,10 @@ need the reverse direction. Nothing about this preference changes permission to 
 ## Try it without a provider
 
 From the local `legion-gaia` directory run `bundle exec ruby examples/earned_individuality.rb`.
+If Bundler installs dependencies under a project-specific path, the workers use
+that same install directory. Each worker keeps a temporary home and ignores
+Bundler configuration files.
+
 The [proof](../earned_individuality.rb) uses the real installed development bundle,
 including the CLI ingestion contract, goals, learner, heartbeat, private SQLite migrations and
 Apollo Local. No goal or preferred method is injected into the learner. The historical fixtures

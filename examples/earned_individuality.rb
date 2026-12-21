@@ -29,6 +29,10 @@ module IndividualityProof
             'BUNDLE_LOCKFILE' => Bundler.default_lockfile.expand_path.to_s,
             'BUNDLE_FROZEN' => 'true', 'BUNDLE_IGNORE_CONFIG' => 'true',
             'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite' }
+    # Bundler adds the Ruby-specific directory itself. Resolve the configured
+    # base before changing into the worker's temporary home.
+    path = Bundler.settings.path
+    env['BUNDLE_PATH'] = File.expand_path(path.base_path, Bundler.root) unless path.use_system_gems?
     command = [RbConfig.ruby, '-rbundler/setup', File.expand_path(__FILE__), '--worker', phase, agent]
     command.push(history, order) if phase == 'learn'
     output, error, status = Open3.capture3(env, *command, chdir: dir, unsetenv_others: true, stdin_data: input)
