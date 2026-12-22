@@ -467,7 +467,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 
 PR checks install published dependencies from RubyGems. CI and the dependency
 scan use the same 17 companion revisions under `.ci-dependencies`, including
-`legion-llm 0.16.84`. The minimum remains `0.16.83`.
+`legion-llm 0.16.85`. The minimum remains `0.16.83`.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.
