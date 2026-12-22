@@ -86,7 +86,7 @@ module Legion
             end
             lock.synchronize do
               reason = interpretation_rejection(active: active, view: view, result: result)
-              return { ingested: false, reason: reason } if reason
+              return { ingested: false, learned: false, reason: reason } if reason
 
               yield(understand? ? result : nil)
             end
@@ -110,7 +110,7 @@ module Legion
         def reason_about?(frame, identity)
           frame.human_direct? && frame.text? && Legion::Gaia::Mind::Store.valid_id?(value: identity) &&
             (frame.resolved_principal_id || %w[slack teams].include?(frame.channel_id.to_s)) &&
-            !excluded_turn?(frame.metadata) && understand?
+            !excluded_turn?(metadata: frame.metadata) && understand?
         end
 
         def frame_reader(active, frame, identity, previous_response)

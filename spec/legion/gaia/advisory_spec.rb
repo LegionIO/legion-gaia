@@ -73,6 +73,29 @@ RSpec.describe Legion::Gaia::Advisory do
     expect(advise(exchange_id: 'new')).to eq({})
   end
 
+  it 'does not apply a tick with no exchange to an explicitly scoped request' do
+    allow(Legion::Gaia).to receive(:tick_result_for).and_return(
+      results: { sensory_processing: { suppressed: ['search'] } }
+    )
+    expect(advise(exchange_id: 'new')).to be_empty
+  end
+
+  it 'offers only the sources that fit in the rendered prompt' do
+    Legion::Gaia::BondRegistry.register(identity: 'alice', bond: :partner, strength: 0.9)
+    slots = [{ type: :synapse, source_id: 'rule-a', domain: 'tone', content: 'use direct wording' },
+             { type: :trace, source_id: 'fact-b', domain: 'format', content: 'use a chart' }]
+    allow(Legion::Gaia::PartnerModel).to receive(:build).and_return(slots)
+    Legion::Settings.with_overlay(gaia: { partner_model: { max_slots: 1 } }) do
+      proposal = advise
+      expect(proposal[:system_prompt]).to include('use direct wording')
+      expect(proposal[:system_prompt]).not_to include('use a chart')
+      expect(proposal[:selected]).to include(behavioral_synapse_ids: ['rule-a'], trace_ids: [])
+    end
+    Legion::Settings.with_overlay(gaia: { partner_model: { max_slots: 0 } }) do
+      expect(advise[:selected]).to include(sources: [], behavioral_synapse_ids: [], trace_ids: [])
+    end
+  end
+
   it 'returns selected provenance without claiming those adjustments were applied' do
     Legion::Gaia::BondRegistry.register(identity: 'alice', bond: :partner, strength: 0.8)
     Legion::Gaia::BehavioralSynapse.crystallize(identity: 'alice', domain: 'brevity', directive: 'Keep it concise',

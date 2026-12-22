@@ -69,9 +69,9 @@ module Legion
         @proactive_dispatcher ||= Legion::Gaia::ProactiveDispatcher.new
       end
 
-      def advise(conversation_id:, caller:, messages: [], exchange_id: nil, **)
+      def advise(conversation_id:, caller:, messages: [], exchange_id: nil, context_key: nil, **)
         Legion::Gaia::Advisory.advise(conversation_id: conversation_id, messages: messages, caller: caller,
-                                      exchange_id: exchange_id)
+                                      exchange_id: exchange_id, context_key: context_key)
       end
 
       def boot(mode: nil, agent_id: nil, **)
@@ -162,21 +162,21 @@ module Legion
       def ingest(frame = nil, input_frame: frame, previous_response: nil, mesh_session: nil, **)
         raise ArgumentError, 'input_frame is required' unless input_frame
 
-        return { ingested: false, reason: :not_started } unless started?
+        return { ingested: false, learned: false, reason: :not_started } unless started?
 
         Legion::Gaia::Settings.validate!(values: Legion::Settings[:gaia])
         if mesh_session
           if router_mode? || !@agent_bridge&.current_session?(session: mesh_session)
-            return { ingested: false, reason: :stale_session }
+            return { ingested: false, learned: false, reason: :stale_session }
           end
         elsif router_mode?
           bridge = @router_bridge
-          return { ingested: false, reason: :not_started } unless bridge
-          if input_frame.human_direct? && excluded_turn?(input_frame.metadata)
-            return { ingested: false, reason: :excluded }
+          return { ingested: false, learned: false, reason: :not_started } unless bridge
+          if input_frame.human_direct? && excluded_turn?(metadata: input_frame.metadata)
+            return { ingested: false, learned: false, reason: :excluded }
           end
 
-          return bridge.route_inbound(input_frame: input_frame).merge(ingested: false)
+          return bridge.route_inbound(input_frame: input_frame).merge(ingested: false, learned: false)
         end
 
         understand_frame(input_frame, previous_response) do |interpretation|
@@ -186,15 +186,15 @@ module Legion
 
       def commit_input(input_frame:, interpretation:, mesh_session: nil, **)
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          return { ingested: false, reason: :not_started } unless started?
-          return { ingested: false, reason: :router_only } if router_mode?
+          return { ingested: false, learned: false, reason: :not_started } unless started?
+          return { ingested: false, learned: false, reason: :router_only } if router_mode?
 
           rejection = mesh_input_rejection(input_frame: input_frame, mesh_session: mesh_session)
-          return { ingested: false, reason: rejection } if rejection
+          return { ingested: false, learned: false, reason: rejection } if rejection
 
           identity = input_frame.authenticated_identity
           rejection = input_rejection(input_frame: input_frame, identity: identity)
-          return { ingested: false, reason: rejection } if rejection
+          return { ingested: false, learned: false, reason: rejection } if rejection
 
           result = accept_frame(input_frame, identity, interpretation)
           if mesh_session
@@ -206,14 +206,20 @@ module Legion
       private :commit_input
 
       def input_rejection(input_frame:, identity:, **)
-        return :contained if input_frame.human_direct? && !private_capability?(capability: :learn)
-        return :identity_blocked if identity && identity_lifecycle_blocked?(identity: identity)
-        return unless input_frame.human_direct?
+        if input_frame.human_direct?
+          return :contained unless private_capability?(capability: :learn)
+          return :excluded if excluded_turn?(metadata: input_frame.metadata)
 
-        config = Legion::Settings[:gaia]
-        return :learning_paused if identity && (config[:enabled] != true || config[:learning][:enabled] != true)
+          config = Legion::Settings[:gaia]
+          return :learning_paused if identity && (config[:enabled] != true || config[:learning][:enabled] != true)
 
-        :excluded if excluded_turn?(input_frame.metadata)
+          if input_frame.text?
+            native = %w[slack teams].include?(input_frame.channel_id.to_s)
+            return :unattributed_identity unless identity && (input_frame.resolved_principal_id || native)
+            return :storage_unavailable unless @persistence_ready && @mind
+          end
+        end
+        :identity_blocked if identity && identity_lifecycle_blocked?(identity: identity)
       end
       private :input_rejection
 
@@ -296,6 +302,43 @@ module Legion
         { recorded: false, reason: :calibration_failed }
       end
 
+      # Resolve a reply-only continuation from a prior delivery without
+      # treating the supplied response ID as a conversation or principal.
+      def response_conversation(identity:, response_id:, project: nil, conversation_id: nil, **)
+        return unless Legion::Gaia::Mind::Store.valid_id?(value: response_id)
+        return unless project.nil? || Legion::Gaia::Mind::Store.valid_id?(value: project)
+
+        result = with_mind(identity, {}) do
+          key = project ? @mind_store.digest(parts: ['project', project]) : Legion::Gaia::Mind::Experience::GLOBAL
+          conversation = Legion::Gaia::ResponseAttribution.response_conversation(
+            identity: identity, response_id: response_id, context_key: key,
+            dialogue_scope: @mind_store.dialogue_scope(identity: identity)
+          )
+          { conversation_id: conversation }
+        end
+        return if conversation_id && conversation_id != result[:conversation_id]
+
+        result[:conversation_id] if Legion::Gaia::Mind::Store.valid_id?(value: result[:conversation_id])
+      end
+
+      def advisory_current?(advisory_id:, identity:, conversation_id:, exchange_id:, context_key:, agent_id: nil, **)
+        return false unless [advisory_id, conversation_id, exchange_id, context_key].all? do |value|
+          Legion::Gaia::Mind::Store.valid_id?(value: value)
+        end
+
+        result = with_mind(identity, {}) do
+          next {} unless private_capability?(capability: :reason)
+          next {} if agent_id && agent_id != @agent_id
+
+          scope = { conversation_id: conversation_id, exchange_id: exchange_id, context_key: context_key,
+                    dialogue_scope: @mind_store.dialogue_scope(identity: identity) }
+          { current: Legion::Gaia::ResponseAttribution.advisory_current?(
+            advisory_id: advisory_id, identity: identity, scope: scope
+          ) }
+        end
+        result[:current] == true
+      end
+
       def record_response_applied(advisory_id:, identity:, applied:, **)
         return { recorded: false, reason: :not_started } unless started?
         return { recorded: false, reason: :contained } unless private_capability?(capability: :learn)
@@ -307,8 +350,12 @@ module Legion
           return { recorded: false, reason: :learning_paused } if config[:enabled] != true ||
                                                                   config[:learning][:enabled] != true
 
-          result = Legion::Gaia::ResponseAttribution.record_applied(advisory_id: advisory_id, identity: identity,
-                                                                    applied: applied, store: apollo_local_store)
+          return { recorded: false, reason: :contained } unless private_capability?(capability: :reason)
+
+          result = Legion::Gaia::ResponseAttribution.record_applied(
+            advisory_id: advisory_id, identity: identity, applied: applied, store: apollo_local_store,
+            dialogue_scope: dialogue_scope(identity: identity)
+          )
           mind&.record_exposure(identity: identity, receipt: result[:receipt]) if result[:durable] && result[:receipt]
           result
         end
@@ -429,26 +476,33 @@ module Legion
         session = input_session(frame, identity)
         conversation_id = frame.metadata[:conversation_id] || session&.id
         exchange_id = frame.metadata[:exchange_id] || frame.id
-        lesson = learn_input(frame, identity, conversation_id, exchange_id, interpretation)
-        return { ingested: false, reason: lesson[:reason], session_id: session&.id } if lesson && !lesson[:recorded]
-
-        if identity && !lesson && !mark_pipeline_observation(identity: identity, exchange_id: exchange_id, kind: :input)
-          return { ingested: false, reason: :duplicate, session_id: session&.id }
+        if frame.human_direct? && frame.text?
+          lesson = learn_input(frame, identity, conversation_id, exchange_id, interpretation)
+          unless lesson[:recorded] == true
+            return { ingested: false, learned: false, session_id: session&.id, **lesson.slice(:reason, :same_turn) }
+          end
+        elsif identity && !mark_pipeline_observation(identity: identity, exchange_id: exchange_id, kind: :input)
+          return { ingested: false, learned: false, reason: :duplicate, session_id: session&.id }
         end
 
         @session_store.touch(session_id: session.id, channel_id: frame.channel_id) if session
         scope = { conversation_id: conversation_id, exchange_id: exchange_id }
-        observe_interlocutor(frame, identity, **scope, lesson: lesson) if identity
         remember_input_route(input_frame: frame, identity: identity)
-        outcome = record_confirmed_outcome(input_frame: frame, identity: identity, conversation_id: conversation_id,
-                                           context_key: lesson&.dig(:scope))
         signal = frame.to_signal.merge(scope, identity: identity)
-        signal.merge!(domain: lesson[:task], context_key: lesson[:scope]) if lesson
+        if lesson
+          observe_interlocutor(frame, identity, **scope, lesson: lesson)
+          outcome = record_confirmed_outcome(input_frame: frame, identity: identity, conversation_id: conversation_id,
+                                             context_key: lesson[:scope])
+          signal.merge!(domain: lesson[:task], context_key: lesson[:scope])
+        else
+          signal[:signal_only] = true
+        end
         @sensory_buffer.push(signal: signal)
-        { ingested: true, buffer_depth: @sensory_buffer.size, session_id: session&.id, exchange_id: exchange_id,
-          cognitive_outcome: outcome, learned: lesson&.dig(:recorded), task: lesson&.dig(:task),
-          interpreted: lesson&.dig(:interpreted), history_scope: lesson&.dig(:history_scope),
-          history_changed: lesson&.dig(:history_changed) }.compact
+        receipt = { ingested: true, learned: !lesson.nil?, status: lesson ? :accepted : :signal_only,
+                    buffer_depth: @sensory_buffer.size, session_id: session&.id, exchange_id: exchange_id,
+                    cognitive_outcome: outcome }.compact
+        receipt.merge!(lesson.slice(:task, :interpreted, :history_scope, :history_changed).compact) if lesson
+        receipt
       end
 
       def tick_execution_mutex
@@ -704,35 +758,24 @@ module Legion
         )
       end
 
-      def applied_advisory_types(receipt)
-        applied_sources_for_receipt(receipt: receipt).map do |source|
-          (source[:advisory_type] || :partner_hint).to_sym
-        end.uniq
-      end
-
       def applied_sources_for_receipt(receipt:)
         behavior_ids = Array(receipt[:behavioral_synapse_ids]).map(&:to_s)
         trace_ids = Array(receipt[:trace_ids]).map(&:to_s)
         adjustment_ids = Array(receipt[:adjustment_ids]).map(&:to_s)
         selected = receipt[:selected] || {}
-        prompt_applied = Array(selected[:adjustments]).any? do |adjustment|
-          adjustment[:field].to_s == 'system_prompt' && adjustment_ids.include?(adjustment[:adjustment_id].to_s)
+        adjustments = Array(selected[:adjustments]).select do |adjustment|
+          adjustment_ids.include?(adjustment[:adjustment_id].to_s)
         end
-        types = Array(selected[:sources]).filter_map do |source|
-          used = case source[:type].to_s
-                 when 'synapse' then behavior_ids.include?(source[:source_id].to_s)
-                 when 'trace' then trace_ids.include?(source[:source_id].to_s)
-                 when 'preference' then prompt_applied
-                 else false
-                 end
-          source if used
+        # Count the content of a rendered prompt once.
+        prompts, decisions = adjustments.partition { |adjustment| adjustment[:field].to_s == 'system_prompt' }
+        sources = Array(selected[:sources]).select do |source|
+          case source[:type].to_s
+          when 'synapse' then behavior_ids.include?(source[:source_id].to_s)
+          when 'trace' then trace_ids.include?(source[:source_id].to_s)
+          when 'preference' then prompts.any?
+          end
         end
-        Array(selected[:adjustments]).each do |adjustment|
-          next unless adjustment_ids.include?(adjustment[:adjustment_id].to_s)
-
-          types << adjustment
-        end
-        types
+        sources + decisions
       end
 
       def drain_partner_observations(identity:, conversation_id:, exchange_id:)
@@ -1024,8 +1067,7 @@ module Legion
         end
         @absence_state&.delete(identity_str)
         if lesson || Legion::Gaia::BondRegistry.partner?(identity: identity_str)
-          run_partner_deep_learning(identity_str,
-                                    observation)
+          run_partner_deep_learning(identity_str, observation.merge(dialogue_scope: lesson&.dig(:dialogue_scope)))
         end
         observation
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
@@ -1126,9 +1168,10 @@ module Legion
 
           receipt = claim[:receipt]
           mind&.grade(identity: identity, receipt: receipt, reaction: observation[:reaction])
-          types = calibration_targets(receipt, observation)
-          runner = calibration_runner_for(identity: identity) if types.any? && feedback != :neutral
-          apply_claimed_feedback(runner: runner, receipt: receipt, observation: observation, store: store, types: types)
+          targets = calibration_targets(receipt, observation)
+          runner = calibration_runner_for(identity: identity) if targets.any? && feedback != :neutral
+          apply_claimed_feedback(runner: runner, receipt: receipt, observation: observation, store: store,
+                                 targets: targets)
         end
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.evaluate_calibration')
@@ -1139,16 +1182,18 @@ module Legion
       # Explicit human preferences can change on their own, without a receipt.
       def calibration_targets(receipt, observation)
         sources = applied_sources_for_receipt(receipt: receipt)
-        return applied_advisory_types(receipt) if sources.one? && sources.first[:source].to_s != 'mind'
+        if observation[:corrected_constraint] && observation[:domain]
+          sources = sources.select { |source| source[:domain].to_s == observation[:domain].to_s }
+        end
+        return sources if sources.one? && sources.first[:source].to_s != 'mind'
 
-        targets = Array(observation[:target_domains])
-        sources.filter_map do |source|
-          source[:advisory_type].to_sym if source[:field].to_s == 'working_preference' &&
-                                           targets.include?(source[:domain])
-        end.uniq
+        domains = Array(observation[:target_domains])
+        sources.select do |source|
+          source[:field].to_s == 'working_preference' && domains.include?(source[:domain])
+        end
       end
 
-      def apply_claimed_feedback(runner:, receipt:, observation:, store:, types:)
+      def apply_claimed_feedback(runner:, receipt:, observation:, store:, targets:)
         identity = receipt[:identity]
         if observation[:explicit_feedback] == :negative || observation[:corrected_constraint]
           record_correction_trace(identity: identity, applied: receipt, observation: observation)
@@ -1159,8 +1204,11 @@ module Legion
           ).merge(graded: false, reason: :scoped_calibration_unavailable)
         end
 
-        runner.record_advisory_meta(advisory_id: receipt[:advisory_id], identity: identity, agent_id: @agent_id,
-                                    advisory_types: types, applied: receipt)
+        types = targets.map { |source| (source[:advisory_type] || :partner_hint).to_sym }.uniq
+        recorded = runner.record_advisory_meta(advisory_id: receipt[:advisory_id], identity: identity,
+                                               agent_id: @agent_id, advisory_types: types, applied: receipt)
+        return { graded: false, reason: :unmatched_calibration } unless recorded[:success]
+
         correlation = receipt.slice(:advisory_id, :exchange_id, :conversation_id, :response_id)
         result = runner.update_calibration(identity: identity, agent_id: @agent_id,
                                            observation: observation.merge(correlation))
@@ -1169,7 +1217,7 @@ module Legion
           return { graded: false, reason: :unmatched_calibration, advisory_id: receipt[:advisory_id] }
         end
 
-        grade_behavioral_synapses(calibration_result: result, receipt: receipt)
+        grade_behavioral_synapses(calibration_result: result, receipt: receipt, targets: targets)
         unless Legion::Gaia::TrackerPersistence.flush_dirty(store: store)
           return { graded: true, persisted: false, reason: :learning_flush_failed, advisory_id: receipt[:advisory_id] }
         end
@@ -1178,16 +1226,18 @@ module Legion
                                                             feedback_id: observation[:feedback_id], store: store)
       end
 
-      def grade_behavioral_synapses(calibration_result:, receipt:)
+      def grade_behavioral_synapses(calibration_result:, receipt:, targets:)
         outcome = calibration_outcome(calibration_result[:reaction_score].to_f)
         return unless outcome
 
         identity = receipt[:identity]
         return if identity_lifecycle_blocked?(identity: identity)
 
-        Array(receipt[:behavioral_synapse_ids]).each do |sid|
-          grade_single_synapse(sid, outcome: outcome, identity: identity, multiplier: 1.0,
-                                    conversation_id: receipt[:conversation_id])
+        targets.each do |source|
+          next unless source[:type].to_s == 'synapse'
+
+          grade_single_synapse(source[:source_id], outcome: outcome, identity: identity, multiplier: 1.0,
+                                                   conversation_id: receipt[:conversation_id])
         end
       end
 
@@ -1255,20 +1305,11 @@ module Legion
         runner = @registry&.runner_instances_for(identity: identity)&.dig(:Memory_Traces)
         return { stored: false, reason: :memory_unavailable } unless runner
 
-        sources = Array(applied.dig(:selected, :sources))
-        domain = observation[:domain] || sources.filter_map { |source| source[:domain] if source.is_a?(Hash) }.first
-        negative_feedback = observation[:explicit_feedback] == :negative
+        evidence = applied.fetch(:feedback_evidence)
         result = runner.store_trace(
           type: :episodic, identity: identity, agent_id: @agent_id,
-          content_payload: {
-            correction_type: negative_feedback ? :explicit_negative_feedback : :explicit_correction,
-            identity: identity,
-            applied_synapse_ids: Array(applied[:behavioral_synapse_ids]), advisory_id: applied[:advisory_id],
-            conversation_id: applied[:conversation_id], exchange_id: applied[:exchange_id],
-            feedback_id: observation[:feedback_id], corrected_constraint: observation[:corrected_constraint],
-            domain: domain, context_key: observation[:context_key],
-            channel: observation[:channel], content_type: observation[:content_type]
-          },
+          content_payload: evidence.merge(identity: identity, channel: observation[:channel],
+                                          content_type: observation[:content_type]),
           domain_tags: ['correction', "partner:#{identity}"], origin: :direct_experience,
           emotional_valence: -0.5, emotional_intensity: 0.6, confidence: 0.9
         )

@@ -23,10 +23,7 @@ RSpec.shared_context 'a migrated GAIA database' do
   after { db.disconnect }
 end
 
-RSpec.shared_context 'a verified GAIA partnership' do
-  let(:person) { 'reader-1' }
-  let(:agent) { 'instance-1' }
-  let(:task) { 'release_review' }
+RSpec.shared_context 'a local GAIA input store' do
   let(:db) { Sequel.sqlite }
 
   before do
@@ -41,6 +38,23 @@ RSpec.shared_context 'a verified GAIA partnership' do
       name: :memory, path: File.join(trace_root, 'lib/legion/extensions/agentic/memory/trace/local_migrations')
     )
     require 'legion/extensions/agentic/memory/trace/models/trace'
+  end
+
+  around do |example|
+    example.run
+  ensure
+    db.disconnect
+  end
+end
+
+RSpec.shared_context 'a verified GAIA partnership' do
+  include_context 'a local GAIA input store'
+
+  let(:person) { 'reader-1' }
+  let(:agent) { 'instance-1' }
+  let(:task) { 'release_review' }
+
+  before do
     Legion::Apollo::Local.reset!
     Legion::Apollo::Local.start
     Legion::Gaia.boot(agent_id: agent)
@@ -53,7 +67,6 @@ RSpec.shared_context 'a verified GAIA partnership' do
     Legion::Gaia::BondRegistry.reset!
     Legion::Gaia::BehavioralSynapse.reset!
     Legion::Gaia::ResponseAttribution.reset!
-    db.disconnect
   end
 
   def restart(id: agent, **)

@@ -240,7 +240,7 @@ RSpec.describe Legion::Gaia::Routes do
         .and_return(input_frame)
       allow(Legion::Gaia).to receive(:sensory_buffer).and_return(instance_double(Legion::Gaia::SensoryBuffer))
 
-      expect(Legion::Gaia).to receive(:ingest).with(input_frame: input_frame).and_return(ingested: true)
+      expect(Legion::Gaia).to receive(:ingest).with(input_frame: input_frame).and_return(ingested: true, learned: true)
       expect(Legion::Gaia.sensory_buffer).not_to receive(:push)
 
       ctx = build_post_route_context(body: Legion::JSON.dump(activity),
@@ -248,7 +248,7 @@ RSpec.describe Legion::Gaia::Routes do
       result = ctx.instance_exec(&webhook_block)
 
       expect(result[:status]).to eq(200)
-      expect(result[:body]).to eq({ status: 'accepted', frame_id: 'frame-1' })
+      expect(result[:body]).to eq({ status: 'accepted', frame_id: 'frame-1', ingested: true, learned: true })
     end
 
     it 'halts with 503 when teams adapter is unavailable' do
@@ -381,6 +381,8 @@ RSpec.describe Legion::Gaia::Routes do
   end
 
   describe 'POST /api/gaia/ingest identity boundary' do
+    include_context 'a local GAIA input store'
+
     let(:ingest_block) do
       capture_route(registration: :register_ingest_route, verb: :post,
                     path: '/api/gaia/ingest')
@@ -404,7 +406,7 @@ RSpec.describe Legion::Gaia::Routes do
                                  channel_id: 'teams', exchange_id: 'exchange-a', session_continuity_id: 'session-a' })
       ctx = build_post_route_context(body: body, env: owner_env)
       result = ctx.instance_exec(&ingest_block)
-      expect(result[:body]).to include(ingested: true, status: 'accepted')
+      expect(result[:body]).to include(ingested: true, learned: true, status: 'accepted')
       expect(result[:body][:session_id]).not_to eq('session-a')
       expect(Legion::Gaia.sensory_buffer.drain.first).to include(identity: 'human-a', channel_id: :api,
                                                                  principal_id: 'human-a',
@@ -418,6 +420,19 @@ RSpec.describe Legion::Gaia::Routes do
       expect(catch(:halt) { ctx.instance_exec(&ingest_block) }.first).to eq(401)
       expect(Legion::Gaia.sensory_buffer.drain).to be_empty
       expect(Legion::Gaia::BondRegistry.entry(identity: 'victim')).to be_nil
+    end
+
+    it 'returns a conflict for a replay and no accepted receipt if the private write fails' do
+      send_turn = lambda do |id|
+        body = Legion::JSON.dump({ content: 'Hello', conversation_id: 'thread', exchange_id: id })
+        build_post_route_context(body: body, env: owner_env).instance_exec(&ingest_block)
+      end
+      expect(send_turn.call('a')).to include(status: 200, body: include(ingested: true, learned: true))
+      expect(send_turn.call('a')).to include(status: 409, body: include(ingested: false, reason: :duplicate))
+      allow(Legion::Gaia.mind).to receive(:observe).and_raise(IOError, 'offline')
+      expect(send_turn.call('b')).to include(status: 503, body: include(ingested: false, reason: :storage_unavailable))
+      expect(Legion::Gaia.sensory_buffer.size).to eq(1)
+      expect(Legion::Gaia.mind_report(identity: 'human-a')[:observations]).to eq(1)
     end
 
     it 'keeps correction and forecast evidence under the authenticated owner' do
@@ -458,7 +473,7 @@ RSpec.describe Legion::Gaia::Routes do
       }
       expect(Legion::Gaia).to receive(:ingest) do |input_frame:, **|
         expect(input_frame.metadata).to eq(source_type: :human_direct, salience: 0.8)
-        { ingested: true }
+        { ingested: true, learned: true }
       end
       ctx = build_post_route_context(body: Legion::JSON.dump(body), env: owner_env)
       expect(ctx.instance_exec(&ingest_block)[:status]).to eq(200)
@@ -467,6 +482,8 @@ RSpec.describe Legion::Gaia::Routes do
     it 'does not turn quoted, tool, replayed, or incognito content into human evidence' do
       expect(Legion::Gaia).not_to receive(:ingest)
       [{ incognito: true }, { incognito: false, metadata: { incognito: true } },
+       { private: true }, { private: false, metadata: { private: true } }, { gaia_private: true },
+       { access_scope: 'team' }, { metadata: { access_scope: 'local' } }, { metadata: { generated: true } },
        { role: 'assistant' }, { source_type: 'system' }, { metadata: { role: 'tool' } },
        { metadata: { tool_call_id: 'call-1' } }, { content_type: 'file' }, { document: true },
        { quoted: true }, { forwarded: true }, { replayed: true }].each do |flags|

@@ -10,6 +10,18 @@ module Legion
       module Receipts
         include Legion::Logging::Helper
 
+        def advisory_current?(advisory_id:, identity:, scope:, **)
+          @mutex.synchronize do
+            next false if @hydration_failed || scope.values.any?(&:nil?)
+
+            state = @states[identity.to_s]
+            next false unless state&.dig(:proposals, advisory_id, :dialogue_scope)
+
+            receipt_rejection(identity: identity, state: state, advisory_id: advisory_id,
+                              applied: scope).nil?
+          end
+        end
+
         private
 
         def prepare_receipt(advisory_id:, identity:, applied:, policy:, **)
@@ -26,11 +38,11 @@ module Legion
           return { recorded: false, reason: reason } if reason
 
           receipt = delivered_receipt(proposal: proposal, applied: applied, ids: ids)
-          state[:receipts][id] = receipt
+          state[:receipts][id] = copy(value: receipt)
           state[:proposals].delete(id)
           compact_receipts(identity: identity, state: state, policy: policy)
           changed!(state: state)
-          { recorded: true, advisory_id: id, receipt: copy(value: receipt) }
+          { recorded: true, advisory_id: id, receipt: receipt }
         end
 
         # Never turn an interrupted claim back into a creditable response.
@@ -64,6 +76,7 @@ module Legion
           proposal = state[:proposals][advisory_id]
           return :unknown_advisory unless proposal
           return :correlation_mismatch unless matching_scope?(proposal: proposal, applied: applied)
+          return :duplicate_receipt if delivered_turn?(identity: identity, state: state, proposal: proposal)
 
           nil
         end
@@ -74,8 +87,12 @@ module Legion
             (values - Array(proposal[:selected][field]).map(&:to_s)).empty?
           end
 
-          status = applied[:delivery_status] || applied[:outcome]
-          return :not_delivered unless Legion::Gaia::ResponseAttribution::DELIVERED_OUTCOMES.include?(status.to_s)
+          return :not_delivered if applied[:error] || applied.values_at(:success, :delivered).include?(false)
+
+          outcomes = applied.values_at(:delivery_status, :outcome).compact.map(&:to_s)
+          if outcomes.empty? || (outcomes - Legion::Gaia::ResponseAttribution::DELIVERED_OUTCOMES).any?
+            return :not_delivered
+          end
 
           nil
         end
@@ -83,28 +100,26 @@ module Legion
         def delivered_receipt(proposal:, applied:, ids:)
           receipt = proposal.merge(ids).merge(
             status: 'pending', delivery_status: (applied[:delivery_status] || applied[:outcome]).to_s,
-            conversation_id: identifier(value: applied[:conversation_id]) || proposal[:conversation_id],
-            exchange_id: identifier(value: applied[:exchange_id]) || proposal[:exchange_id],
             response_id: identifier(value: applied[:response_id])
           )
-          applied_ids = ids[:behavioral_synapse_ids] + ids[:trace_ids]
-          domains = Array(proposal[:selected][:sources]).filter_map do |source|
-            source[:domain].to_s if applied_ids.include?(source[:source_id].to_s) && source[:domain]
-          end
-          receipt[:domains] = domains.uniq
+          receipt[:selected] = applied_provenance(selected: proposal[:selected], ids: ids)
+          receipt[:domains] = receipt[:selected][:sources].filter_map { |source| source[:domain]&.to_s }.uniq
           receipt[:domain] = receipt[:domains].first if receipt[:domains].one?
-          receipt[:selected] = applied_provenance(selected: proposal[:selected], ids: ids, applied_ids: applied_ids)
           receipt
         end
 
         # Keep only the adjustments and sources eligible for a later reaction.
-        def applied_provenance(selected:, ids:, applied_ids:)
+        def applied_provenance(selected:, ids:)
           adjustments = Array(selected[:adjustments]).select do |entry|
             ids[:adjustment_ids].include?(entry[:adjustment_id].to_s)
           end
           rendered = adjustments.any? { |entry| entry[:field].to_s == 'system_prompt' }
           sources = Array(selected[:sources]).select do |source|
-            applied_ids.include?(source[:source_id].to_s) || (rendered && source[:type].to_s == 'preference')
+            case source[:type].to_s
+            when 'synapse' then ids[:behavioral_synapse_ids].include?(source[:source_id].to_s)
+            when 'trace' then ids[:trace_ids].include?(source[:source_id].to_s)
+            when 'preference' then rendered
+            end
           end
           { adjustments: adjustments, sources: sources }
         end
@@ -146,7 +161,7 @@ module Legion
             return :duplicate_feedback
           end
 
-          references = observation.values_at(:advisory_id, :in_reply_to, :exchange_id)
+          references = observation.values_at(:advisory_id, :in_reply_to, :exchange_id, :response_id)
           return :missing_correlation if state[:compacted] && references.none? { |ref| identifier(value: ref) }
 
           nil
@@ -161,10 +176,11 @@ module Legion
         end
 
         def feedback_match(identity:, state:, observation:)
-          correlation = observation.slice(:advisory_id, :in_reply_to, :exchange_id, :conversation_id)
+          correlation = observation.slice(:advisory_id, :in_reply_to, :exchange_id, :conversation_id, :response_id)
                                    .transform_values { |value| identifier(value: value) }.compact
           return { reason: :missing_correlation } if correlation.empty?
 
+          correlation[:context_key] = observation[:context_key] if observation[:context_key]
           # Completed tombstones still count toward ambiguity. Delayed feedback cannot jump receipts.
           matching = state[:receipts].values.select { |row| correlated?(receipt: row, correlation: correlation) }
           retired = retired_match(identity: identity, state: state, correlation: correlation)
@@ -174,6 +190,7 @@ module Legion
           receipt = matching.first
           return { reason: :uncertain } if receipt[:status] == 'claimed'
           return { reason: :completed } unless receipt[:status] == 'pending'
+          return { reason: :stale_dialogue } if receipt[:dialogue_scope] != observation[:dialogue_scope]
 
           { receipt: receipt }
         end
@@ -181,16 +198,22 @@ module Legion
         def feedback_evidence(receipt:, observation:)
           constraint = corrected_constraint(observation: observation)
           explicit_negative = observation[:explicit_feedback].to_s == 'negative'
+          domain = observation[:domain] || receipt[:domain]
+          sources = Array(receipt.dig(:selected, :sources))
+          sources = sources.select { |source| source[:domain].to_s == domain.to_s } if domain
+          sources = [] unless domain || sources.one?
           {
             feedback_id: receipt[:feedback_id],
+            advisory_id: receipt[:advisory_id], exchange_id: receipt[:exchange_id], response_id: receipt[:response_id],
             context_key: receipt.fetch(:context_key, 'global'),
-            conversation_id: receipt[:conversation_id], domain: observation[:domain] || receipt[:domain],
+            conversation_id: receipt[:conversation_id], domain: domain,
             corrected_constraint: copy(value: constraint),
             correction_type: explicit_negative ? 'explicit_negative_feedback' : 'explicit_correction',
             source: explicit_negative || constraint ? 'explicit' : 'unassigned',
-            applied_synapse_ids: Array(receipt[:behavioral_synapse_ids]),
-            applied_trace_ids: Array(receipt[:trace_ids]),
-            blocked_domains: explicit_negative ? Array(receipt[:domains]) : []
+            applied_synapse_ids: sources.filter_map { |row| row[:source_id] if row[:type].to_s == 'synapse' },
+            applied_trace_ids: sources.filter_map { |row| row[:source_id] if row[:type].to_s == 'trace' },
+            applied_adjustment_ids: Array(receipt[:adjustment_ids]),
+            blocked_domains: explicit_negative ? Array(receipt[:domains]) & [domain] : []
           }
         end
 
@@ -213,10 +236,11 @@ module Legion
         end
 
         def matching_scope?(proposal:, applied:)
-          %i[identity conversation_id exchange_id].all? do |key|
-            expected = proposal[key]
-            actual = identifier(value: applied[key])
-            actual.nil? || expected.nil? || expected == actual
+          return false if applied[:agent_id] && applied[:agent_id].to_s != Legion::Gaia.agent_id
+          return false if proposal[:dialogue_scope] && applied[:dialogue_scope] != proposal[:dialogue_scope]
+
+          %i[advisory_id identity conversation_id exchange_id context_key].all? do |key|
+            !applied.key?(key) || proposal[key] == identifier(value: applied[key])
           end
         end
 

@@ -80,6 +80,21 @@ module Legion
 
         private
 
+        def with_pending_delivery(identity:, response_id:, context_key:, dialogue_scope:, conversation_id: nil)
+          return unless identifier(value: response_id) && context_key && dialogue_scope
+          return if Legion::Gaia::BondRegistry.blocked?(identity: identity)
+
+          @mutex.synchronize do
+            state = @states[identity.to_s]
+            next unless state && !state[:erased] && !@hydration_failed && @revision == @clean_revision
+
+            observation = { response_id: response_id, context_key: context_key, conversation_id: conversation_id,
+                            dialogue_scope: dialogue_scope }
+            receipt = feedback_match(identity: identity, state: state, observation: observation)[:receipt]
+            yield receipt if receipt
+          end
+        end
+
         def journal_entry(identity:, state:)
           # Persist rows, not dynamic digest keys that a JSON reader would intern.
           payload = state.merge(proposals: {}, tombstones: state[:tombstones].values)
@@ -107,6 +122,18 @@ module Legion
         def recorded_advisory?(identity:, state:, advisory_id:)
           state[:receipts].key?(advisory_id) ||
             state[:tombstones].key?(reference_digest(identity: identity, value: advisory_id))
+        end
+
+        # A scoped turn can have several transport attempts. Older proposals
+        # without a project binding retain their explicit ambiguity checks.
+        def delivered_turn?(identity:, state:, proposal:)
+          unless proposal[:selected].key?(:context_key) && proposal[:conversation_id] && proposal[:exchange_id]
+            return false
+          end
+
+          scope = proposal.slice(:conversation_id, :exchange_id, :context_key)
+          state[:receipts].each_value.any? { |receipt| correlated?(receipt: receipt, correlation: scope) } ||
+            !retired_match(identity: identity, state: state, correlation: scope).nil?
         end
 
         def retired_match(identity:, state:, correlation:)

@@ -249,7 +249,7 @@ module Legion
           marks(owner_key(identity: identity)).where(event_key: keys).any?
         end
 
-        def update(identity:, event: nil, replay_key: nil, **)
+        def update(identity:, event: nil, replay_key: nil, retry_digest: nil, **)
           key = owner_key(identity: identity)
           write_transaction(savepoint: true) do
             config = Legion::Settings[:gaia]
@@ -262,7 +262,14 @@ module Legion
 
             token = event && digest(parts: event)
             keys = [token, replay_key && digest(parts: ['replay', replay_key])].compact
-            next { recorded: false, reason: :duplicate } if keys.any? && marks(key).where(event_key: keys).any?
+            # Either original key still rejects a duplicate. Only the full
+            # owner, event, project and text binding can authorize re-advisory.
+            if token && replay_key && retry_digest
+              proof = digest(parts: ['same_turn', key, token, replay_key, retry_digest])
+              keys << proof
+            end
+            duplicate = duplicate_event(owner: key, keys: keys, proof: row && proof)
+            next duplicate if duplicate
 
             state = row ? decode_snapshot(row: row) : initial_state(key)
             result = yield(state, token)
@@ -323,6 +330,17 @@ module Legion
         def marks(key)
           Legion::Data::Model::Local::Gaia::Observation.on(database: @db)
                                                        .where(agent_key: @agent_key, owner_key: key)
+        end
+
+        def duplicate_event(owner:, keys:, proof:)
+          return if keys.empty?
+
+          seen = marks(owner).where(event_key: keys).select_map(:event_key)
+          return if seen.empty?
+
+          duplicate = { recorded: false, reason: :duplicate }
+          duplicate[:same_turn] = true if proof && (keys - seen).empty?
+          duplicate
         end
 
         def generation(key)

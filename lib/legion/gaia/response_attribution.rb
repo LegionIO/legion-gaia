@@ -31,7 +31,8 @@ module Legion
 
       module_function
 
-      def register_advisory(advisory_id:, identity:, conversation_id:, selected:, exchange_id: nil, **)
+      def register_advisory(advisory_id:, identity:, conversation_id:, selected:, exchange_id: nil,
+                            dialogue_scope: nil, **)
         return { registered: false, reason: :missing_identity } if identity.to_s.empty?
         return { registered: false, reason: :hydration_failed } if @mutex.synchronize { @hydration_failed }
         return { registered: false, reason: :invalid_advisory } if advisory_id.to_s.empty? || !selected.is_a?(Hash)
@@ -51,20 +52,25 @@ module Legion
             return { registered: false, reason: :duplicate_advisory }
           end
 
-          proposals = state[:proposals]
-          (proposals.size - limit + 1).times { proposals.shift }
-          proposals[advisory_id.to_s] = {
+          proposal = {
             advisory_id: advisory_id.to_s, identity: identity.to_s,
             conversation_id: identifier(value: conversation_id), exchange_id: identifier(value: exchange_id),
-            context_key: selected.fetch(:context_key, 'global'),
-            selected: copy(value: selected)
+            context_key: selected.fetch(:context_key, 'global'), dialogue_scope: dialogue_scope,
+            selected: selected
           }
+          if delivered_turn?(identity: identity, state: state, proposal: proposal)
+            return { registered: false, reason: :duplicate_receipt }
+          end
+
+          proposals = state[:proposals]
+          (proposals.size - limit + 1).times { proposals.shift }
+          proposals[advisory_id.to_s] = copy(value: proposal)
           # An in-flight proposal has no durable delivery and is never resumed.
           { registered: true, advisory_id: advisory_id.to_s }
         end
       end
 
-      def record_applied(advisory_id:, identity:, applied:, store: nil, **)
+      def record_applied(advisory_id:, identity:, applied:, store: nil, dialogue_scope: nil, **)
         return { recorded: false, reason: :invalid_receipt } unless applied.is_a?(Hash) && !identity.to_s.empty?
         return { recorded: false, reason: :hydration_failed } if @mutex.synchronize { @hydration_failed }
 
@@ -77,7 +83,8 @@ module Legion
           policy = Legion::Settings[:gaia][:learning][:attribution]
           Legion::Gaia::Settings.validate_attribution!(policy: policy)
           result = @mutex.synchronize do
-            prepare_receipt(advisory_id: advisory_id, identity: identity, applied: applied, policy: policy)
+            prepare_receipt(advisory_id: advisory_id, identity: identity,
+                            applied: applied.merge(dialogue_scope: dialogue_scope), policy: policy)
           end
           return result unless result[:recorded]
 
@@ -169,28 +176,26 @@ module Legion
         end
       end
 
+      # A wire response can identify a conversation only while the exact
+      # delivery is unambiguous and the owner's dialogue is still current.
+      def response_conversation(identity:, response_id:, context_key:, dialogue_scope:, **)
+        with_pending_delivery(identity: identity, response_id: response_id, context_key: context_key,
+                              dialogue_scope: dialogue_scope) do |receipt|
+          receipt[:conversation_id]&.dup
+        end
+      end
+
       # A model's assessment of a reaction cannot prove the person ever saw
       # a draft. Only an unambiguous delivered adjustment in this conversation
       # and project can be evaluated through natural-language feedback.
-      def delivered_goals(identity:, conversation_id:, context_key:, response_id:, **)
-        return [] unless identifier(value: response_id) && identifier(value: conversation_id)
-        return [] if Legion::Gaia::BondRegistry.blocked?(identity: identity)
+      def delivered_goals(identity:, conversation_id:, context_key:, response_id:, dialogue_scope: nil, **)
+        return [] unless identifier(value: conversation_id)
 
-        @mutex.synchronize do
-          state = @states[identity.to_s]
-          next [] unless state && !state[:erased] && !@hydration_failed
-
-          receipts = state[:receipts].values.select do |row|
-            row[:response_id] == response_id && row[:conversation_id] == conversation_id &&
-              row.fetch(:context_key, 'global') == context_key
-          end
-          next [] unless receipts.one? && receipts.first[:status] == 'pending'
-
-          correlation = { response_id: response_id, conversation_id: conversation_id, context_key: context_key }
-          next [] if retired_match(identity: identity, state: state, correlation: correlation)
-
-          artifact_ids(receipt: receipts.first, context_key: context_key)
+        ids = with_pending_delivery(identity: identity, response_id: response_id, context_key: context_key,
+                                    conversation_id: conversation_id, dialogue_scope: dialogue_scope) do |receipt|
+          artifact_ids(receipt: receipt, context_key: context_key)
         end
+        Array(ids)
       end
 
       def artifact_ids(receipt:, context_key:, **)

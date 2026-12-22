@@ -264,6 +264,38 @@ parser stays available and model work waits.
 The host can report which guidance reached a delivered answer. A delivery receipt makes
 feedback eligible for attribution. It cannot establish that a person agreed or a task succeeded.
 
+### Input and delivery receipts
+
+GAIA checks source and privacy flags before interpreting a turn. The host supplies a
+verified human principal, or the authenticated Teams or Slack adapter supplies its
+tenant-scoped identity. A display name alone cannot establish a person’s history.
+The private Mind requires local SQLite and the local lifecycle store. Learning
+works without a shared SQL server.
+
+| Input | Local result | Effect |
+|---|---|---|
+| Accepted human text | `status: :accepted, ingested: true, learned: true` | The observation committed and a signal entered the buffer. A neutral turn can yield no new preferences. `interpreted` reports whether model interpretation succeeded. |
+| Ambient or non-text signal | `status: :signal_only, ingested: true, learned: false` | The buffer received a signal. The person’s observations and bond strength stay unchanged. |
+| Failed, excluded or duplicate human text | `ingested: false, learned: false` and a reason | No new signal or human observation. |
+| Confirmed router handoff | `routed: true, ingested: false` | Only the receiving worker can report a local commit. |
+
+The trusted in-process adapter can supply a stable 64-character lowercase hexadecimal
+`event_key` to `Legion::Gaia.observe_turn`. Reusing either that key or the conversation
+and exchange IDs rejects a second observation. For an exact match on all three identifiers,
+agent, person, project and text, a rejected duplicate also reports `same_turn: true`.
+The host can then retry an undelivered answer using the returned `context_key` and
+current preferences. Keep this scope key inside the process. Older records without
+the matching digest cannot authorize this retry.
+
+Report only selected source and adjustment IDs actually used in a returned, sent or
+acknowledged answer. An interrupted response earns no delivery receipt. A later
+correction must match the owner, project and delivered answer.
+
+When a client supplies a previous response ID without a conversation, the host
+can resolve it against one pending delivery in the same project and dialogue.
+An ambiguous, consumed, foreign or revoked receipt cannot establish continuity.
+Recheck `advisory_current?` before applying a proposal after a pause or retry.
+
 ## Honest Boundaries
 
 - All measured numbers above come from the maintainer's own development instance, not a benchmark
@@ -290,7 +322,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Local companion versions for 0.13.2
+### Local companion versions for 0.13.3
 
 | Provider | Supported behavior |
 |----------|--------------------|
@@ -306,7 +338,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-social 0.2.3`, `lex-agentic-self 0.1.20` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.15`, `lex-coldstart 0.1.7` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.13`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.14` | Input boundaries and durable containment |
-| `legion-llm 0.16.62`, `lex-llm 0.8.12` | Structured inference and provider routing |
+| `legion-llm 0.16.63`, `lex-llm 0.8.12` | Authenticated turn ingestion, delivery attribution, structured inference and provider routing |
 
 PR checks install published dependencies from RubyGems and stage reviewed
 companion revisions under `.ci-dependencies`. For local testing, sibling checkouts
@@ -333,7 +365,7 @@ begin
     metadata: { conversation_id: 'review', exchange_id: 'turn-1' }
   )
   accepted = Legion::Gaia.ingest(input_frame: frame)
-  raise 'Input rejected' unless accepted[:ingested]
+  raise 'Input rejected' unless accepted[:learned]
 
   tick = Legion::Gaia.heartbeat
   Legion::Gaia.respond(content: 'ack', channel_id: :cli, in_reply_to: frame.id)
@@ -350,12 +382,13 @@ end
 |--------|-------------|
 | `Legion::Gaia.boot(mode: nil, agent_id: nil)` | Resume a stable agent or start a channel-only router. |
 | `Legion::Gaia.observe_turn(identity:, conversation_id:, exchange_id:, content:)` | Record one trusted human turn. Use the host adapter to authenticate external requests. |
+| `Legion::Gaia.excluded_turn?(metadata:)` | Check original source and privacy exclusions before reducing a request to text. A false result alone cannot authorize a caller. |
 | `Legion::Gaia.decide(identity:, task:, options:, methods:)` | Inspect the chosen method for a known task or an exact learned topic, including a non-English label. Unknown, paused or ambiguous open topics cause abstention. |
 | `Legion::Gaia.mind_report(identity:)` | Inspect concepts, hypotheses, pursuits, drafts that passed review, preferences and forecasts. |
 | `Legion::Gaia.record_concept_feedback(identity:, concept_id:, outcome:, evidence_id:)` | Confirm, reject, correct, retain or forget a memory. Deletion requires `confirm: true`. |
 | `Legion::Gaia.record_method_outcome(identity:, task:, focus:, method:, success:, evidence_id:)` | Record a verified local trial. No HTTP route accepts a machine grade from a client. |
 | `Legion::Gaia.record_goal_feedback(identity:, goal_id:, outcome:, evidence_id:)` | Report help, rejection, resolution, cancellation or a confirmed withdrawal. |
-| `Legion::Gaia.ingest(input_frame:)` | Accept trusted input and return `{ ingested:, buffer_depth:, session_id:, exchange_id: }` and any explicit `cognitive_outcome`. Rejections include a reason. |
+| `Legion::Gaia.ingest(input_frame:)` | Return an [input receipt](#input-and-delivery-receipts), local buffer depth and correlation IDs when accepted. Rejections include a reason. |
 | `Legion::Gaia.heartbeat` | Drain one scoped batch and execute one budgeted tick. Includes `phases_scheduled`, results, and correlation. |
 | `Legion::Gaia.respond(content:, channel_id:, ...)` | Preserve the original input owner/destination when replying; apply lifecycle and delivery gates. |
 | `Legion::Gaia.status(identity: nil)` | Runtime state, persistence readiness, and scoped demonstrated capabilities. |
@@ -364,6 +397,8 @@ end
 | `Legion::Gaia.shutdown_retryable?` | Check whether a caller can retry an interrupted shutdown or unacknowledged tracker flush. |
 | `Legion::Gaia.started?` / `Legion::Gaia.shutting_down?` | Lifecycle predicates. |
 | `Legion::Gaia::Advisory.advise(caller:, conversation_id:, exchange_id:)` | Return proposed adjustments with an advisory ID and selected-source provenance, without claiming application. |
+| `Legion::Gaia.advisory_current?(advisory_id:, identity:, conversation_id:, exchange_id:, context_key:)` | Check whether this proposal still belongs to the active owner and conversation before delivery. |
+| `Legion::Gaia.response_conversation(identity:, response_id:, project: nil)` | Recover the verified conversation ID from a pending response receipt, or return `nil`. |
 | `Legion::Gaia.record_response_applied(advisory_id:, identity:, applied:)` | Persist a returned/sent/acknowledged receipt for explicitly selected source IDs. |
 | `Legion::Gaia::Disclosure.report(identity:)` | Describe the same live/restored state used by behavior and the actual privacy/deletion boundaries. |
 | `Legion::Gaia::DeathProtocol.terminate_bond!(identity:, confirm: true)` | Persist the barrier before erasure and return per-store acknowledgments. Partial failures remain blocked and retryable. |
@@ -779,6 +814,14 @@ GAIA registers routes with [`Legion::API`](https://github.com/LegionIO/LegionIO)
 `notification_gate.schedule` is `true` when the current schedule is open for delivery. `presence` is
 the last known Teams presence value when available. `behavioral` is the current 0.0–1.0
 delivery-likelihood score.
+
+### `POST /api/gaia/ingest`
+
+Send a human text turn with stable `conversation_id` and `exchange_id` values.
+A committed turn returns HTTP 200 with `learned: true`. A router handoff returns
+202. Repeated turns return 409, excluded text returns 422 and unavailable
+storage returns 503. The server derives the owner from its authenticated
+request context.
 
 ### `POST /api/channels/teams/webhook`
 

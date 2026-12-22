@@ -23,13 +23,19 @@ module Legion
           projection(identity: identity, conversation_id: conversation_id, exchange_id: exchange_id)[:directives]
         end
 
-        def projection(identity:, conversation_id:, exchange_id:, **)
+        def projection(identity:, conversation_id:, exchange_id:, context_key: nil, **)
           state = @store.read(identity: identity, empty: true)
           return { preferences: [], directives: [] } unless state
 
           turn = @turns[turn_key(identity, conversation_id, exchange_id)]
-          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state,
-                                                       key: turn&.dig(:key) || Legion::Gaia::Mind::Experience::GLOBAL)
+          # A verified retry may outlive the in-memory turn. Read only the
+          # original project's current preferences, without replaying input.
+          if context_key
+            return unless state[:contexts].any? { |context| context[:key] == context_key }
+            return if turn && turn[:key] != context_key
+          end
+          key = turn&.dig(:key) || context_key || Legion::Gaia::Mind::Experience::GLOBAL
+          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: key)
           seeds = mesh_preferences(identity)
           partner = profile.partnership
           evidence = partner.recalled(turn: turn, conversation: turn&.dig(:conversation))
@@ -39,7 +45,8 @@ module Legion
           items = [] if turn&.dig(:withdrawal)
           prompt = optional_question(partner, turn) if items.empty?
           items << prompt if prompt
-          { scope: profile.context[:key], preferences: as_slots(preferences, identity), items: items,
+          { scope: profile.context[:key], dialogue_scope: state[:history_epoch] || state[:generation],
+            preferences: as_slots(preferences, identity), items: items,
             directives: directions_for(profile, turn, preferences) }
         end
 

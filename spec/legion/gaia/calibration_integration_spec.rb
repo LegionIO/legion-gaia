@@ -4,6 +4,8 @@ require 'spec_helper'
 require 'legion/extensions/agentic/social/calibration'
 
 RSpec.describe 'GAIA calibration integration' do
+  include_context 'a local GAIA input store'
+
   let(:gaia) { Legion::Gaia }
   let(:owner) { 'person-one' }
   let(:store) { double('PrivateStore', gaia_entries: { success: true, results: [] }, write_entry: { success: true }) }

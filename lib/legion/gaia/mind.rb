@@ -60,8 +60,9 @@ module Legion
         replay_key = metadata[:event_key]
         return { recorded: false, reason: :invalid_event_key } unless valid_event_key?(replay_key)
 
-        delivered = prior_artifacts(identity, conversation_id, project, metadata[:in_reply_to])
-        result = @store.update(identity: identity, event: event, replay_key: replay_key) do |state, token|
+        retry_digest = @store.digest(parts: [project, content]) if replay_key
+        result = @store.update(identity: identity, event: event, replay_key: replay_key,
+                               retry_digest: retry_digest) do |state, token|
           profile = experience(state, project)
           next { recorded: false, reason: :project_capacity } unless profile
 
@@ -70,15 +71,17 @@ module Legion
           next { recorded: false, reason: :stale_interpretation } if stale_view?(interpretation, partner, conversation)
 
           epoch = state[:history_epoch]
+          dialogue = epoch || state[:generation]
+          scope = profile.context[:key]
+          delivered = prior_artifacts(identity: identity, conversation: conversation_id, context_key: scope,
+                                      reply: metadata[:in_reply_to], dialogue: dialogue)
           insights = interpretation&.dig(:turn)
           turn = parse_turn(content, content_type, metadata, project, insights)
           status = profile.accept(turn: turn, token: token, conversation: conversation)
           learn_conversation(profile, turn, token, conversation, interpretation, delivered)
           status.merge!(history_changed: true, history_scope: state[:history_epoch]) if state[:history_epoch] != epoch
-          turn[:key] = profile.context[:key]
-          turn[:conversation] = conversation
-          turn[:input_id] = token
-          status.merge(imprint: profile.imprint, scope: turn[:key], reaction: turn[:reaction],
+          turn.merge!(key: scope, conversation: conversation, input_id: token)
+          status.merge(imprint: profile.imprint, scope: scope, reaction: turn[:reaction], dialogue_scope: dialogue,
                        interpreted: interpretation&.dig(:status) == :interpreted,
                        target_domains: turn[:preferences].map { |preference| preference[:domain] })
         end
@@ -194,12 +197,12 @@ module Legion
         (@turns.size - limit).times { @turns.shift }
       end
 
-      def prior_artifacts(identity, conversation, project, reply)
+      def prior_artifacts(identity:, conversation:, context_key:, reply:, dialogue:)
         return [] unless Legion::Gaia::Mind::Store.valid_id?(value: reply)
 
         Legion::Gaia::ResponseAttribution.delivered_goals(
           identity: identity, conversation_id: conversation, response_id: reply,
-          context_key: project ? @store.digest(parts: ['project', project]) : Legion::Gaia::Mind::Experience::GLOBAL
+          context_key: context_key, dialogue_scope: dialogue
         )
       end
 

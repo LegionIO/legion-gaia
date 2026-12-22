@@ -19,7 +19,7 @@ module Legion
 
       # This path reads scoped local evidence only. Selected adjustments are
       # proposals; only the final-output receipt can report that they were applied.
-      def advise(caller:, conversation_id: nil, exchange_id: nil, **)
+      def advise(caller:, conversation_id: nil, exchange_id: nil, context_key: nil, **)
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
           return nil unless Legion::Gaia.started?
 
@@ -31,7 +31,7 @@ module Legion
           return {} unless identity
           return {} if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
-          build_advisory(identity: identity, conversation_id: conversation_id,
+          build_advisory(identity: identity, conversation_id: conversation_id, context_key: context_key,
                          exchange_id: exchange_id || value_for(hash: caller, key: :exchange_id))
         end
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
@@ -47,14 +47,17 @@ module Legion
         identity if Legion::Gaia::Mind::Store.valid_id?(value: identity)
       end
 
-      def build_advisory(identity:, conversation_id:, exchange_id:, **)
+      def build_advisory(identity:, conversation_id:, exchange_id:, context_key: nil, **)
+        context = Legion::Gaia.mind&.projection(identity: identity, conversation_id: conversation_id,
+                                                exchange_id: exchange_id, context_key: context_key)
+        return {} if context_key && context&.dig(:scope) != context_key
+
+        context ||= { directives: [] }
         tick = scoped_tick(identity: identity, conversation_id: conversation_id, exchange_id: exchange_id)
         advisory, origins = tick_advisory(tick: tick)
         merge_observer_data!(advisory: advisory, identity: identity)
         advisory.compact.each_key { |field| origins[field] ||= { source: :audit_observer } }
 
-        context = Legion::Gaia.mind&.projection(identity: identity, conversation_id: conversation_id,
-                                                exchange_id: exchange_id) || { directives: [] }
         slots = if Legion::Gaia::BondRegistry.partner?(identity: identity)
                   Legion::Gaia::PartnerModel.build(
                     identity: identity, traces: tick&.dig(:results, :memory_retrieval, :traces),
@@ -63,7 +66,11 @@ module Legion
                 else
                   []
                 end
-        prompt = build_partner_system_prompt(identity: identity, conversation_id: conversation_id, slots: slots)
+        rendered = []
+        prompt = build_partner_system_prompt(identity: identity, conversation_id: conversation_id,
+                                             slots: slots) do |used|
+          rendered = used
+        end
         if prompt
           advisory[:system_prompt] = prompt
           origins[:system_prompt] = { source: :partner_context }
@@ -71,14 +78,14 @@ module Legion
         advisory.compact!
         return {} if advisory.empty? && context[:directives].empty? && Array(context[:items]).empty?
 
-        register_selection(advisory: advisory, slots: slots, origins: origins, identity: identity,
+        register_selection(advisory: advisory, slots: rendered, origins: origins, identity: identity,
                            conversation_id: conversation_id, exchange_id: exchange_id, context: context)
       end
 
       def scoped_tick(identity:, conversation_id:, exchange_id:, **)
         tick = Legion::Gaia.tick_result_for(identity: identity, conversation_id: conversation_id)
         return unless tick
-        return if exchange_id && tick[:exchange_id] && tick[:exchange_id].to_s != exchange_id.to_s
+        return if exchange_id && tick[:exchange_id].to_s != exchange_id.to_s
 
         tick
       end
@@ -96,7 +103,7 @@ module Legion
         advisory_id = SecureRandom.uuid
         selected = selected_provenance(advisory_id: advisory_id, advisory: advisory, slots: slots,
                                        identity: identity, conversation_id: conversation_id, origins: origins)
-        selected[:context_key] = context[:scope] if context[:scope]
+        selected[:context_key] = context.fetch(:scope, 'global')
         if context[:directives].any?
           advisory[:partner_directives] = context[:directives].each_with_index.map do |direction, index|
             id = "#{advisory_id}:working:#{index}"
@@ -117,7 +124,7 @@ module Legion
         end
         registered = Legion::Gaia::ResponseAttribution.register_advisory(
           advisory_id: advisory_id, identity: identity, conversation_id: conversation_id,
-          exchange_id: exchange_id, selected: selected
+          exchange_id: exchange_id, selected: selected, dialogue_scope: context[:dialogue_scope]
         )
         registered[:registered] ? advisory.merge(advisory_id: advisory_id, selected: selected) : {}
       end
@@ -183,12 +190,12 @@ module Legion
         hash[key.to_s]
       end
 
-      def build_partner_system_prompt(identity:, conversation_id: nil, slots: nil, **)
+      def build_partner_system_prompt(identity:, conversation_id: nil, slots: nil, **, &)
         return nil unless Legion::Gaia::BondRegistry.partner?(identity: identity.to_s)
 
         slots ||= Legion::Gaia::PartnerModel.build(identity: identity, conversation_id: conversation_id)
         parts = ['|gaia:active|']
-        rendered = build_partner_slots(identity: identity, slots: slots)
+        rendered = build_partner_slots(identity: identity, slots: slots, &)
         parts << rendered if rendered
         growth = drain_growth_content(identity: identity, conversation_id: conversation_id)
         parts << growth if growth
@@ -206,7 +213,9 @@ module Legion
         limit = [slots_limit, Legion::Gaia::PartnerModel::MAX_WORKING_MEMORY_SLOTS].min
         return if limit.zero?
 
-        lines = slots.first(limit).map do |slot|
+        visible = slots.first(limit)
+        yield visible if block_given?
+        lines = visible.map do |slot|
           content = slot[:content]
           content = content.map { |key, value| "#{key}: #{value}" }.join(', ') if content.is_a?(Hash)
           "- #{slot[:domain].to_s[0, 80]}: #{content.to_s[0, length]}"

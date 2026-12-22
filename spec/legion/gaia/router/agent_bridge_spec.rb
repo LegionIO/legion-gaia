@@ -51,6 +51,8 @@ RSpec.describe Legion::Gaia::Router::AgentBridge do
   end
 
   context 'with a live agent' do
+    include_context 'a local GAIA input store'
+
     subject(:bridge) { Legion::Gaia.agent_bridge }
 
     around do |example|

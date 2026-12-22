@@ -151,7 +151,7 @@ module Legion
           return if results.values.any? { |phase| phase.is_a?(Hash) && phase[:reason] == :gaia_shutting_down }
 
           human = signals.first
-          return unless human.is_a?(Hash) && human[:source_type] == :human_direct
+          return unless human.is_a?(Hash) && human[:source_type] == :human_direct && !human[:signal_only]
           return unless human.values_at(:identity, :principal_id).compact.uniq == [identity]
 
           turn = @turns[turn_key(identity, human[:conversation_id], human[:exchange_id])]

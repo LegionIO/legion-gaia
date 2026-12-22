@@ -56,7 +56,7 @@ module Legion
         limit = Legion::Settings[:gaia][:partner_model][:max_candidates]
         candidates.concat(trace_candidates(traces: traces.first(limit)))
         candidates.concat(preference_candidates(preferences: preferences, identity: identity_str))
-        candidates.reject! { |candidate| rejected_ids.include?(candidate[:source_id].to_s) }
+        candidates.reject! { |candidate| rejected_ids.include?([candidate[:type], candidate[:source_id].to_s]) }
         candidates.each { |candidate| candidate[:advisory_type] = advisory_type_for(candidate: candidate) }
         apply_calibration_weights!(candidates: candidates, identity: identity_str)
         select_slots(candidates: candidates)
@@ -67,8 +67,9 @@ module Legion
           payload = trace[:content_payload]
           next [] unless Array(trace[:domain_tags]).include?('correction') && payload.is_a?(Hash)
 
-          Array(payload[:applied_synapse_ids]) + Array(payload[:applied_trace_ids])
-        end.map(&:to_s)
+          Array(payload[:applied_synapse_ids]).map { |id| [:synapse, id.to_s] } +
+            Array(payload[:applied_trace_ids]).map { |id| [:trace, id.to_s] }
+        end.to_set
       end
 
       def select_slots(candidates:, **)

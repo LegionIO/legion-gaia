@@ -24,13 +24,15 @@ module Legion
       LOCAL_RECEIPT_FIELDS = %i[ingested buffer_depth session_id exchange_id cognitive_outcome learned task
                                 interpreted history_changed].freeze
       INGEST_FAILURE_CODES = {
-        unauthorized: 403, unauthorized_identity: 403, not_allowed: 403, worker_mismatch: 403,
+        unauthorized: 403, unauthorized_identity: 403, unattributed_identity: 403,
+        not_allowed: 403, worker_mismatch: 403,
         duplicate: 409, identity_blocked: 409, contained: 409, learning_paused: 409, policy_changed: 409,
         project_capacity: 409,
-        stale_interpretation: 409, invalid_frame: 422, excluded: 422, invalid_scope: 422, invalid_event_key: 422,
+        stale_interpretation: 409, invalid_frame: 422, invalid_input: 422, excluded: 422,
+        invalid_scope: 422, invalid_event_key: 422,
         no_transport: 503, publish_failed: 503, untrusted_sender: 503, delivery_failed: 503, worker_not_found: 503,
         not_started: 503, stale_session: 503,
-        router_only: 503, storage_unavailable: 503, unavailable: 503
+        router_only: 503, storage_unavailable: 503, not_recorded: 503, unavailable: 503
       }.freeze
 
       def channel_info(channel_id:, adapter:, **)
@@ -68,7 +70,11 @@ module Legion
         return rejected_receipt(reason: result[:reason]) if result[:reason] || result[:error] || result[:queued]
 
         if result[:ingested] == true && !result[:routed] && result.fetch(:success, true) == true
-          { status: 200, type: :message_ingested, frame_id: frame_id }
+          signal_only = result[:status] == :signal_only
+          return rejected_receipt(reason: :not_recorded) unless result[:learned] == !signal_only
+
+          { status: 200, type: signal_only ? :signal_only : :message_ingested, frame_id: frame_id,
+            ingested: true, learned: result[:learned] }
         elsif result[:ingested] == false && result[:routed] == true && result[:success] == true
           { status: 202, type: :message_routed, routed: true, ingested: false }
         else
@@ -79,8 +85,9 @@ module Legion
       def ingest_data(receipt:, local_result: nil, **)
         case receipt[:status]
         when 200
-          details = local_result ? local_result.slice(*LOCAL_RECEIPT_FIELDS) : {}
-          details.merge(status: 'accepted', frame_id: receipt[:frame_id])
+          details = (local_result || receipt).slice(*LOCAL_RECEIPT_FIELDS)
+          details.merge(status: receipt[:type] == :signal_only ? 'signal_only' : 'accepted',
+                        frame_id: receipt[:frame_id])
         when 202
           { status: 'routed', routed: true, ingested: false }
         else
@@ -131,13 +138,9 @@ module Legion
       # Inspect both layers before merging. An outer false must never turn an
       # incognito or replayed observation into a new authenticated human turn.
       def direct_turn?(body:, **)
-        [body, body.fetch(:metadata, {})].all? do |layer|
-          layer.is_a?(Hash) && %w[user human].include?(layer.fetch(:role, 'user').to_s) &&
-            layer.fetch(:source_type, 'human_direct').to_s == 'human_direct' &&
-            %w[user human human_direct].include?(layer.fetch(:source, 'human').to_s) &&
-            layer.fetch(:content_type, 'text').to_s == 'text' &&
-            layer.values_at(*Legion::Gaia::Mind::Interface::EXCLUDED).none?
-        end
+        return false if Legion::Gaia.excluded_turn?(metadata: body)
+
+        [body, body.fetch(:metadata, {})].all? { |layer| layer.fetch(:content_type, 'text').to_s == 'text' }
       end
 
       def human_outcome(report:, **)

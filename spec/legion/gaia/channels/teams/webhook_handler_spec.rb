@@ -25,7 +25,7 @@ RSpec.describe Legion::Gaia::Channels::Teams::WebhookHandler do
   describe '#handle' do
     context 'with message activity' do
       it 'translates and returns success' do
-        expect(Legion::Gaia).to receive(:ingest).once.and_return(ingested: true)
+        expect(Legion::Gaia).to receive(:ingest).once.and_return(ingested: true, learned: true)
         result = handler.handle(request_body: message_activity, auth_header: 'Bearer verified-token')
         expect(result[:status]).to eq(200)
         expect(result[:type]).to eq(:message_ingested)
@@ -40,9 +40,21 @@ RSpec.describe Legion::Gaia::Channels::Teams::WebhookHandler do
         expect(result).to eq(status: 202, type: :message_routed, routed: true, ingested: false)
       end
 
+      it 'requires a definite learning receipt or an explicit signal-only disposition' do
+        [{ ingested: true }, { ingested: true, learned: false }, { ingested: true, learned: nil }].each do |result|
+          allow(Legion::Gaia).to receive(:ingest).and_return(result)
+          expect(handler.handle(request_body: message_activity, auth_header: 'Bearer verified-token'))
+            .to include(status: 503, ingested: false, reason: :not_recorded)
+        end
+        allow(Legion::Gaia).to receive(:ingest).and_return(ingested: true, learned: false, status: :signal_only)
+        receipt = handler.handle(request_body: message_activity, auth_header: 'Bearer verified-token')
+        expect(receipt).to include(status: 200, type: :signal_only, ingested: true, learned: false)
+        expect(Legion::Gaia::Routes.ingest_data(receipt: receipt)).to include(status: 'signal_only', learned: false)
+      end
+
       it 'never acknowledges an unconfirmed, inconsistent, or locally retained message' do
         failures = [
-          nil, {}, { ingested: 'yes' }, { success: false, ingested: true },
+          nil, {}, { ingested: 'yes' }, { success: false, ingested: true, learned: true },
           { routed: true, ingested: false }, { routed: true, success: false, ingested: false },
           { routed: true, success: true, ingested: true }, { routed: false, ingested: false, reason: 'private' },
           { routed: false, ingested: false, queued: true, reason: :worker_not_found, identity: 'private' }
@@ -70,7 +82,7 @@ RSpec.describe Legion::Gaia::Channels::Teams::WebhookHandler do
         expect(Legion::Gaia).to receive(:ingest) do |input_frame:, **|
           expect(input_frame.authenticated_identity).to eq('teams:tid-1:oid-1')
           expect(input_frame.metadata).to include(conversation_id: 'conv-1', tenant_id: 'tid-1', exchange_id: 'act-1')
-          { ingested: true }
+          { ingested: true, learned: true }
         end
         result = handler.handle(request_body: json_body, auth_header: 'Bearer verified-token')
         expect(result[:status]).to eq(200)

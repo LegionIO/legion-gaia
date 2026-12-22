@@ -92,6 +92,59 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
                                                                               reason: :correlation_mismatch)
   end
 
+  it 'checks supplied owner, agent, advisory, project, exchange and delivery assertions before consuming a proposal' do
+    propose
+    [{ identity: 'other' }, { agent_id: 'other-agent' }, { advisory_id: 'elsewhere' },
+     { context_key: 'other-project' }, { exchange_id: 'other-turn' }].each do |changed|
+      receipt = { behavioral_synapse_ids: ['alice-brief'], delivery_status: 'sent' }.merge(changed)
+      expect(described_class.record_applied(advisory_id: 'a1', identity: 'alice', applied: receipt, store: store))
+        .to include(recorded: false, reason: :correlation_mismatch)
+    end
+    expect(deliver(delivered: false)).to include(recorded: false, reason: :not_delivered)
+    expect(deliver(outcome: 'failed')).to include(recorded: false, reason: :not_delivered)
+    expect(feedback).to include(claimed: false)
+    expect(store.rows).to be_empty
+    expect(deliver).to include(recorded: true, durable: true)
+  end
+
+  it 'links a correction only to the applied source kind when a trace and a synapse share an ID' do
+    selected = { context_key: 'global', behavioral_synapse_ids: ['same'], trace_ids: ['same'],
+                 sources: [{ source_id: 'same', type: :synapse, domain: 'brevity' },
+                           { source_id: 'same', type: :trace, domain: 'tone' }] }
+    described_class.register_advisory(advisory_id: 'a1', identity: 'alice', conversation_id: 'c1',
+                                      exchange_id: 'e1', selected: selected)
+    receipt = deliver(response_id: 'r1', behavioral_synapse_ids: [], trace_ids: ['same']).fetch(:receipt)
+    expect(receipt[:domains]).to eq(['tone'])
+    expect(receipt[:selected][:sources]).to contain_exactly(hash_including(type: :trace))
+    expect(feedback(in_reply_to: 'r1', explicit_feedback: :negative)).to include(claimed: true)
+    correction = described_class.corrections_for(identity: 'alice', conversation_id: 'c1').first
+    expect(correction[:content_payload]).to include(advisory_id: 'a1', exchange_id: 'e1', response_id: 'r1',
+                                                    applied_trace_ids: ['same'], applied_synapse_ids: [])
+    rule = { id: 'same', identity: 'alice', domain: 'brevity', status: 'active', confidence: 0.9,
+             directive: 'Be brief', origin: 'explicit' }
+    model = Legion::Gaia::PartnerModel.build(identity: 'alice', conversation_id: 'c1',
+                                             synapses: [rule], preferences: [])
+    expect(model).to contain_exactly(hash_including(type: :synapse, source_id: 'same'))
+  end
+
+  it 'retains the scoped turn after compaction without suppressing a different person or project' do
+    register = lambda do |id, owner, project|
+      described_class.register_advisory(advisory_id: id, identity: owner, conversation_id: 'c1', exchange_id: 'e1',
+                                        selected: { context_key: project, adjustment_ids: ['directive'] })
+    end
+    with_attribution(max_recent_receipts: 1) do
+      expect(register.call('a1', 'alice', 'blue')).to include(registered: true)
+      expect(deliver(behavioral_synapse_ids: [], adjustment_ids: ['directive'])).to include(recorded: true)
+      propose(advisory_id: 'a2', exchange_id: 'e2')
+      expect(deliver(advisory_id: 'a2')).to include(recorded: true)
+      described_class.reset!
+      expect(described_class.from_apollo(store: store)).to be(true)
+      expect(register.call('a3', 'alice', 'blue')).to include(registered: false, reason: :duplicate_receipt)
+      expect(register.call('a3', 'alice', 'green')).to include(registered: true)
+      expect(register.call('a3', 'other', 'blue')).to include(registered: true)
+    end
+  end
+
   it 'matches A response, B response, A correction without touching B' do
     propose
     deliver
@@ -360,6 +413,30 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
       expect(described_class.from_apollo(store: store)).to be(false)
       expect(feedback).to include(claimed: false, reason: :hydration_failed)
     end
+  end
+
+  it 'withholds a failed delivery write from response and goal lookup until the tracker has persisted it' do
+    selected = { context_key: 'global', adjustment_ids: ['work'], adjustments: [
+      { adjustment_id: 'work', kind: 'artifact', goal_id: 'goal', scope: 'global' }
+    ] }
+    scope = { identity: 'alice', dialogue_scope: 'epoch' }
+    described_class.register_advisory(**scope, advisory_id: 'a1', conversation_id: 'c1', exchange_id: 'e1',
+                                               selected: selected)
+    store.fail_writes = true
+    applied = { adjustment_ids: ['work'], delivery_status: :sent, response_id: 'reply' }
+    result = described_class.record_applied(**scope, advisory_id: 'a1', applied: applied, store: store)
+    expect(result).to include(recorded: false, durable: false)
+    lookup = scope.merge(response_id: 'reply', context_key: 'global')
+    expect(described_class.response_conversation(**lookup)).to be_nil
+    expect(described_class.delivered_goals(**lookup, conversation_id: 'c1')).to be_empty
+    store.fail_writes = false
+    expect(Legion::Gaia::TrackerPersistence.flush_tracker(tracker: described_class, store: store)).to be(true)
+    expect(described_class.response_conversation(**lookup)).to eq('c1')
+    expect(described_class.delivered_goals(**lookup, conversation_id: 'c1')).to eq(['goal'])
+    expect(described_class.delivered_goals(**lookup, conversation_id: 'c1', dialogue_scope: 'later')).to be_empty
+    expect(feedback(in_reply_to: 'reply', conversation_id: 'c1', dialogue_scope: 'later'))
+      .to include(claimed: false, reason: :stale_dialogue)
+    expect(feedback(in_reply_to: 'reply', conversation_id: 'c1', dialogue_scope: 'epoch')).to include(claimed: true)
   end
 
   it 'does not authorize learning before a failed claim write is acknowledged' do

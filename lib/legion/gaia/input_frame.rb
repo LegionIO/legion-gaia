@@ -40,11 +40,11 @@ module Legion
       end
 
       def text?
-        content_type == :text
+        [:text, 'text'].include?(content_type)
       end
 
       def human_direct?
-        metadata[:source_type] == :human_direct
+        [:human_direct, 'human_direct'].include?(metadata[:source_type])
       end
 
       def salience
@@ -84,7 +84,7 @@ module Legion
                           end
         {
           value: content,
-          source_type: metadata[:source_type] || :ambient,
+          source_type: human_direct? ? :human_direct : metadata[:source_type] || :ambient,
           private: private_input?,
           salience: salience,
           channel_id: channel_id,

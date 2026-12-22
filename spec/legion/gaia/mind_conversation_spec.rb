@@ -310,6 +310,33 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(prompts.size).to eq(3)
   end
 
+  it 'withdraws prepared guidance and pending response links when the owner forgets the underlying work' do
+    goal = teach
+    finish_goal
+    say(name: :leaving)
+    expect(acknowledge(name: :leaving, response_id: 'prior')).to include(durable: true)
+    say(name: :return)
+    proposal = advice(id: 'return', thread: 'return')
+    args = { advisory_id: proposal.fetch(:advisory_id), identity: person, conversation_id: 'return',
+             exchange_id: 'return', context_key: 'global' }
+    expect(Legion::Gaia.advisory_current?(**args)).to be(true)
+    expect(Legion::Gaia.response_conversation(identity: person, response_id: 'prior')).to eq('leaving')
+    expect(Legion::Gaia.record_goal_feedback(identity: person, goal_id: goal[:id], evidence_id: 'forget',
+                                             outcome: 'forgotten', confirm: true)).to include(recorded: true)
+    expect(Legion::Gaia.advisory_current?(**args)).to be(false)
+    expect(Legion::Gaia.response_conversation(identity: person, response_id: 'prior')).to be_nil
+    applied = args.slice(:conversation_id, :exchange_id, :context_key).merge(
+      delivery_status: :sent, response_id: 'obsolete', adjustment_ids: proposal[:selected][:adjustment_ids]
+    )
+    expect(Legion::Gaia.record_response_applied(**args.slice(:advisory_id, :identity), applied: applied))
+      .to include(recorded: false, reason: :correlation_mismatch)
+    restart
+    expect(Legion::Gaia.response_conversation(identity: person, response_id: 'prior')).to be_nil
+    submit(text: 'That was helpful.', thread: 'leaving', in_reply_to: 'prior')
+    expect(Legion::Gaia::ResponseAttribution.status_for(identity: person)).to include(pending: 1, completed: 0)
+    expect(report[:pursuits]).to be_empty
+  end
+
   it 'pauses use on a reviewed withdrawal and requires a verified owner to confirm removal' do
     goal = teach
     finish_goal

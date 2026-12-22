@@ -17,8 +17,19 @@ module Legion
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::Runtime
 
-        EXCLUDED = %i[incognito quoted forwarded document attachment attachments tool_call_id tool_result
-                      replay replayed generated system_generated].freeze
+        EXCLUDED = %i[incognito private gaia_private sensitive internal quoted forwarded document attachment
+                      attachments tool_call_id tool_result replay replayed generated system_generated].freeze
+
+        # A veto only. The host still establishes the human principal and
+        # reconciles action boundaries before submitting a turn.
+        def excluded_turn?(metadata:, **)
+          return true unless metadata.is_a?(Hash)
+          return true if Legion::Apollo::Helpers::GaiaState.restricted?(payload: metadata)
+
+          [metadata, metadata.fetch(:metadata, {}), metadata.fetch('metadata', {})].any? do |layer|
+            !layer.is_a?(Hash) || excluded_source?(layer: layer)
+          end
+        end
 
         def mind(**)
           config = Legion::Settings[:gaia]
@@ -27,10 +38,16 @@ module Legion
 
         def observe_turn(identity:, conversation_id:, exchange_id:, content:, channel_id: :api, project: nil,
                          in_reply_to: nil, previous_response: nil, **metadata)
-          return { observed: false, reason: :unavailable } unless started? && @mind && !router_mode?
-          return { observed: false, reason: :learning_paused } unless mind
-          return { observed: false, reason: :invalid_input } unless content.is_a?(String) && !content.strip.empty?
-          return { observed: false, reason: :not_human } if excluded_turn?(metadata)
+          rejected = { observed: false, ingested: false, learned: false }
+          return rejected.merge(reason: :unavailable) unless started? && !router_mode?
+
+          store = @mind_store
+          return rejected.merge(reason: :storage_unavailable) unless store && @persistence_ready
+          return rejected.merge(reason: :learning_paused) unless mind
+          unless content.is_a?(String) && content.valid_encoding? && !content.strip.empty?
+            return rejected.merge(reason: :invalid_input)
+          end
+          return rejected.merge(reason: :not_human) if excluded_turn?(metadata: metadata)
 
           context = metadata.slice(:advisory_id, :response_exchange_id, :domain, :corrected_constraint, :event_key)
           context.merge!(source_type: :human_direct, salience: Legion::Settings[:gaia][:learning][:turn_salience],
@@ -39,7 +56,12 @@ module Legion
           frame = Legion::Gaia::InputFrame.new(content: content, channel_id: channel_id,
                                                principal_id: identity, metadata: context)
           result = ingest(input_frame: frame, previous_response: previous_response)
-          result.merge(observed: result[:ingested] && result[:learned] == true)
+          observed = result[:ingested] == true && result[:learned] == true
+          if observed || (result[:reason] == :duplicate && result[:same_turn] == true)
+            result[:context_key] =
+              project.nil? ? Legion::Gaia::Mind::Experience::GLOBAL : store.digest(parts: ['project', project])
+          end
+          result.merge(observed: observed)
         end
 
         def mind_report(identity:, project: nil, **)
@@ -129,13 +151,18 @@ module Legion
           fallback.merge(reason: :storage_unavailable)
         end
 
-        def excluded_turn?(metadata)
-          return true unless metadata.fetch(:source_type, :human_direct).to_s == 'human_direct'
-          return true unless %w[user human human_direct].include?(metadata.fetch(:source, :human).to_s)
-          return true unless %w[user human].include?(metadata.fetch(:role, :user).to_s)
-          return true unless %w[text text/plain input_text].include?(metadata.fetch(:content_type, :text).to_s)
+        def excluded_source?(layer:)
+          return true if EXCLUDED.any? { |flag| layer[flag] || layer[flag.to_s] }
 
-          metadata.values_at(*EXCLUDED).any?
+          layer.any? do |field, value|
+            case field.to_s
+            when 'source_type' then value.to_s != 'human_direct'
+            when 'source' then !%w[user human human_direct].include?(value.to_s)
+            when 'role' then !%w[user human].include?(value.to_s)
+            when 'content_type' then !%w[text text/plain input_text].include?(value.to_s)
+            when 'access_scope' then %w[team private local].include?(value.to_s.strip.downcase)
+            end
+          end
         end
 
         def configured_agent_id(explicit)
@@ -167,15 +194,19 @@ module Legion
 
         def learn_input(frame, identity, conversation, exchange, interpretation)
           active = mind
-          return unless active && @persistence_ready && identity && frame.human_direct? && frame.text?
-          return unless frame.resolved_principal_id || %w[slack teams].include?(frame.channel_id.to_s)
-          return if excluded_turn?(frame.metadata)
+          return { recorded: false, reason: :learning_paused } unless active
+          unless frame.content.is_a?(String) && frame.content.valid_encoding? && !frame.content.strip.empty?
+            return { recorded: false, reason: :invalid_input }
+          end
 
           options = frame.metadata.slice(:domain, :project, :event_key, :in_reply_to, :advisory_id,
                                          :response_exchange_id)
-          active.observe(identity: identity, conversation_id: conversation, exchange_id: exchange,
-                         content_type: frame.content_type, content: frame.content,
-                         interpretation: interpretation, **options)
+          result = active.observe(identity: identity, conversation_id: conversation, exchange_id: exchange,
+                                  content_type: frame.content_type, content: frame.content,
+                                  interpretation: interpretation, **options)
+          return result if result.is_a?(Hash) && (result[:recorded] == true || result[:reason])
+
+          { recorded: false, reason: :not_recorded }
         rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
           handle_exception(e, level: :warn, operation: 'gaia.mind.observe')
           { recorded: false, reason: :storage_unavailable }

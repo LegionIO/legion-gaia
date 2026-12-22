@@ -1,0 +1,155 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+
+RSpec.describe Legion::Gaia, 'applied advice and delivered responses' do
+  include_context 'a verified GAIA partnership'
+
+  let(:ledger) { Legion::Gaia::ResponseAttribution }
+  let(:synapses) { Legion::Gaia::BehavioralSynapse }
+  let(:turn) do
+    { identity: person, conversation_id: 'thread', exchange_id: 'original', project: 'blue',
+      event_key: 'a' * 64, content: 'Review this release.' }
+  end
+
+  def offer(context_key:, exchange: 'original', owner: person)
+    described_class.advise(caller: { requested_by: { type: :human, principal_id: owner, identity: 'display' } },
+                           conversation_id: 'thread', exchange_id: exchange, context_key: context_key)
+  end
+
+  def deliver(proposal, **overrides)
+    applied = { conversation_id: 'thread', exchange_id: 'original', response_id: 'wire-reply',
+                delivery_status: :sent, context_key: proposal.dig(:selected, :context_key),
+                **proposal.fetch(:selected).slice(:adjustment_ids, :behavioral_synapse_ids, :trace_ids) }
+    described_class.record_response_applied(advisory_id: proposal.fetch(:advisory_id), identity: person,
+                                            applied: applied.merge(overrides))
+  end
+
+  it 'checks the live proposal, exact turn and privacy state before sending or accepting a delivered receipt' do
+    scope = described_class.observe_turn(**turn, content: 'I prefer short answers.').fetch(:context_key)
+    proposal = offer(context_key: scope)
+    args = turn.slice(:identity, :conversation_id, :exchange_id).merge(advisory_id: proposal[:advisory_id],
+                                                                       context_key: scope)
+    expect(described_class.advisory_current?(**args)).to be(true)
+    args.each_key { |key| expect(described_class.advisory_current?(**args, key => 'other')).to be(false) }
+    expect(described_class.advisory_current?(**args, agent_id: 'other-agent')).to be(false)
+    Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
+      expect(described_class.advisory_current?(**args)).to be(false)
+      expect(deliver(proposal)).to include(recorded: false)
+    end
+    expect(described_class.advisory_current?(**args)).to be(true)
+    Legion::Gaia::BondRegistry.record_bond_state!(identity: person, state: :revoked)
+    expect(described_class.advisory_current?(**args)).to be(false)
+    expect(deliver(proposal)).to include(recorded: false, reason: :identity_blocked)
+    expect(ledger.status_for(identity: person)).to include(pending: 0)
+  end
+
+  it 'resolves only the exact delivered wire ID in the same active agent, owner and project after restart' do
+    scope = described_class.observe_turn(**turn, content: 'I prefer short answers.').fetch(:context_key)
+    proposal = offer(context_key: scope)
+    args = { identity: person, project: 'blue', response_id: 'wire-reply' }
+    expect(described_class.response_conversation(**args)).to be_nil
+    expect(deliver(proposal)).to include(durable: true)
+    restart(id: 'other-agent')
+    expect(described_class.response_conversation(**args)).to be_nil
+    restart
+    expect(described_class.response_conversation(**args)).to eq('thread')
+    expect(described_class.response_conversation(**args, project: 'other')).to be_nil
+    expect(described_class.response_conversation(**args, project: nil)).to be_nil
+    expect(described_class.response_conversation(**args, identity: 'other')).to be_nil
+    expect(described_class.response_conversation(**args, conversation_id: 'other')).to be_nil
+    expect(described_class.response_conversation(**args, response_id: 'original')).to be_nil
+    expect(described_class.response_conversation(**args, response_id: proposal[:advisory_id])).to be_nil
+    expect(described_class.erase_private_mind!(identity: person)).to include(erased: true)
+    expect(described_class.response_conversation(**args)).to be_nil
+  end
+
+  it 'rejects reused wire IDs even after the older receipt leaves the active window' do
+    args = { identity: person, response_id: 'wire-reply' }
+    2.times do |index|
+      thread = "room-#{index}"
+      id = "event-#{index}"
+      submit(text: 'I prefer short answers.', thread: thread, id: id)
+      offer = advice(thread: thread, id: id)
+      expect(deliver(offer, conversation_id: thread, exchange_id: id)).to include(durable: true)
+      expect(described_class.response_conversation(**args)).to eq(thread) if index.zero?
+    end
+    expect(described_class.response_conversation(**args)).to be_nil
+    Legion::Settings.with_overlay(gaia: { learning: { attribution: { max_recent_receipts: 1 } } }) do
+      restart
+      expect(ledger.status_for(identity: person)).to include(pending: 1)
+      expect(described_class.response_conversation(**args)).to be_nil
+    end
+  end
+
+  it 'grades the sole rendered habit once when its prompt and source IDs both reach the wire' do
+    Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
+    habit = synapses.crystallize(identity: person, domain: 'tone', directive: 'Be direct', origin: 'explicit')
+    accepted = described_class.observe_turn(**turn)
+    proposal = offer(context_key: accepted.fetch(:context_key))
+    prompt = proposal[:selected][:adjustments].find { |item| item[:field] == :system_prompt }
+    expect(proposal[:system_prompt]).to include('Be direct')
+    expect(proposal[:selected][:behavioral_synapse_ids]).to eq([habit[:id]])
+    expect(deliver(proposal, delivery_status: :failed)).to include(recorded: false, reason: :not_delivered)
+    expect(ledger.status_for(identity: person)).to include(pending: 0)
+    expect(deliver(proposal, adjustment_ids: [prompt.fetch(:adjustment_id)])).to include(recorded: true, durable: true)
+    restart
+    submit(text: 'That was helpful.', in_reply_to: 'wire-reply', thread: 'thread', project: 'green')
+    expect(ledger.status_for(identity: person)).to include(pending: 1, completed: 0)
+    2.times { submit(text: 'That was helpful.', in_reply_to: 'wire-reply', thread: 'thread', project: 'blue') }
+    expect(ledger.status_for(identity: person)).to include(pending: 0, completed: 1)
+    expect(synapses.for(identity: person, domain: 'tone')[:consecutive_successes]).to eq(1)
+  end
+
+  it 'allows the same undelivered turn to retry after restart, without reading another project or teaching twice' do
+    submit(text: 'I prefer detailed answers.', project: 'green')
+    accepted = described_class.observe_turn(**turn, content: 'I prefer short answers.')
+    scope = accepted.fetch(:context_key)
+    proposal = offer(context_key: scope)
+    expect(deliver(proposal, delivery_status: :interrupted)).to include(recorded: false)
+    restart
+    expect(described_class.observe_turn(**turn)).not_to have_key(:context_key)
+    repeated = described_class.observe_turn(**turn, content: 'I prefer short answers.')
+    expect(repeated).to include(observed: false, same_turn: true, context_key: scope)
+    proposal = offer(context_key: repeated[:context_key])
+    directives = proposal.fetch(:partner_directives)
+    expect(directives.map { |item| item[:text] }.join).to include('brief')
+    expect(deliver(proposal, adjustment_ids: [directives.first[:id]])).to include(recorded: true, durable: true)
+    expect(offer(context_key: scope)).to be_empty
+    expect(report(project: 'blue')[:observations]).to eq(2)
+    restart
+    expect(offer(context_key: scope)).to be_empty
+    expect(ledger.status_for(identity: person)).to include(pending: 1)
+  end
+
+  it 'accepts one delivery if competing responses for the same occurrence were already proposed' do
+    scope = described_class.observe_turn(**turn, content: 'I prefer short answers.').fetch(:context_key)
+    first = offer(context_key: scope)
+    second = offer(context_key: scope)
+    expect(second[:advisory_id]).not_to eq(first[:advisory_id])
+    expect(deliver(second)).to include(recorded: true)
+    expect(deliver(first, response_id: 'other-reply')).to include(recorded: false, reason: :duplicate_receipt)
+    submit(text: 'Wrong answer', in_reply_to: 'other-reply', thread: 'thread', project: 'blue')
+    expect(ledger.status_for(identity: person)).to include(pending: 1, completed: 0)
+  end
+
+  it 'links a named correction to only the applied habit in that domain' do
+    Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
+    tone = synapses.crystallize(identity: person, domain: 'tone', directive: 'Be direct', origin: 'explicit')
+    format = synapses.crystallize(identity: person, domain: 'format', directive: 'Use a table', origin: 'explicit')
+    scope = described_class.observe_turn(**turn).fetch(:context_key)
+    proposal = offer(context_key: scope)
+    expect(proposal[:selected][:behavioral_synapse_ids]).to contain_exactly(tone[:id], format[:id])
+    expect(deliver(proposal)).to include(recorded: true, durable: true)
+    submit(text: 'Wrong answer', in_reply_to: 'wire-reply', thread: 'thread', project: 'blue',
+           corrected_constraint: 'Use prose', domain: 'format')
+    restart
+    entries = ledger.corrections_for(identity: person, conversation_id: 'thread', context_key: scope)
+    expect(entries.size).to eq(1)
+    expect(entries.first[:content_payload]).to include(applied_synapse_ids: [format[:id]], response_id: 'wire-reply')
+    prompt = offer(context_key: scope, exchange: 'next').fetch(:system_prompt)
+    expect(prompt).to include('Use prose', 'Be direct')
+    expect(prompt).not_to include('Use a table')
+    expect(synapses.for(identity: person, domain: 'tone')[:consecutive_failures]).to eq(0)
+  end
+end

@@ -62,8 +62,20 @@ RSpec.describe Legion::Gaia do
                                                    auth_context: { principal_id: 'A' })
       public_frame = Legion::Gaia::InputFrame.new(content: 'public', channel_id: :cli)
       expect(described_class.ingest(input_frame: private_frame)[:ingested]).to be false
-      expect(described_class.ingest(input_frame: public_frame)[:ingested]).to be true
+      expect(described_class.ingest(input_frame: public_frame)).to include(ingested: true, learned: false,
+                                                                           status: :signal_only)
       expect(described_class.sensory_buffer.drain.map { |signal| signal[:value] }).to eq(['public'])
+    end
+
+    it 'does not accept a human text turn when local Mind storage is absent' do
+      allow(Legion::Data::Local).to receive(:connected?).and_return(false)
+      described_class.boot
+      frame = Legion::Gaia::InputFrame.new(content: 'hello', channel_id: :api, principal_id: 'reader',
+                                           metadata: { source_type: :human_direct, exchange_id: 'one' })
+      expect(described_class.ingest(frame)).to include(ingested: false, learned: false, reason: :storage_unavailable)
+      expect(described_class.sensory_buffer).to be_empty
+      expect(described_class.partner_observations).to be_empty
+      expect(Legion::Gaia::BondRegistry.entry(identity: 'reader')).to be_nil
     end
   end
 
@@ -357,6 +369,8 @@ RSpec.describe Legion::Gaia do
   end
 
   describe 'authenticated first contact and observation ownership' do
+    include_context 'a local GAIA input store'
+
     before { described_class.boot }
 
     def human_frame(identity:, exchange_id:, **metadata)

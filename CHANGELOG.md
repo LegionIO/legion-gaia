@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.13.3] - 2026-12-22
+
+### Fixed
+- A direct human text turn now reports success only after the owner’s local Mind commits it. Missing attribution, private or excluded input, storage failure and replay return a reason without another signal or bond update. Ambient and non-text signals report `signal_only`.
+- Apply the same checks to serialized text and source labels. Keep a non-text signal from reusing an older human observation when a channel repeats an exchange ID.
+- Check the original source and privacy flags before interpreting a turn or stripping request metadata. The native API and Teams webhook distinguish confirmed learning, signal-only input and routed handoffs.
+- Bind retry evidence to the agent, owner, conversation, exchange, event key, project and text. An exact retry can recover the same project after restart without adding observations. Store only an opaque digest of the binding.
+- Attribute feedback to the applied sources of one delivered response. Reject failed delivery, duplicate receipts and mismatched owner or project references.
+- Apply a correction only to its matching domain when an answer used several preferences.
+- Resolve a prior response only through one pending delivery in the same owner, project and dialogue. Recheck the original proposal before dispatch and credit to reject stale sessions.
+
+### Changed
+- Require `legion-llm >= 0.16.63` for the shared human-turn and response delivery paths.
+
 ## [0.13.2] - 2026-12-18
 
 ### Added
