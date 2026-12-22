@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'legion/json'
 require 'net/http'
 require 'openssl'
@@ -9,6 +10,7 @@ require 'legion/logging/helper'
 require 'legion/gaia/channel_adapter'
 require 'legion/gaia/input_frame'
 require 'legion/gaia/channels/slack/signing_verifier'
+require 'legion/gaia/channels/slack/webhook_handler'
 
 module Legion
   module Gaia
@@ -22,7 +24,7 @@ module Legion
 
         def self.from_settings(settings:, **)
           channel = settings[:channels][:slack]
-          return nil unless channel[:enabled]
+          return nil unless channel[:enabled] == true
 
           new(
             signing_secret: channel[:signing_secret],
@@ -38,7 +40,7 @@ module Legion
           @default_webhook = default_webhook
         end
 
-        def translate_inbound(raw_input:, auth_context: {}, **)
+        def translate_inbound(raw_input:, auth_context: {}, event_id: nil, **)
           return nil unless raw_input.is_a?(Hash)
 
           event = raw_input['event'] || raw_input[:event] || raw_input
@@ -46,6 +48,13 @@ module Legion
 
           team_id = event['team'] || event[:team] || raw_input['team_id'] || raw_input[:team_id]
           user = event['user'] || event[:user]
+          metadata = build_slack_metadata(event)
+          if event_id
+            # Keep Slack's event retry key independent of the native message timestamp.
+            # Two different conversations can have a thread with the same timestamp.
+            metadata[:event_key] = Digest::SHA256.hexdigest(Legion::JSON.dump(['slack', team_id, event_id]))
+            metadata[:conversation_id] = metadata.values_at(:slack_channel, :slack_thread_ts).compact.join(':')
+          end
           Legion::Gaia::InputFrame.new(
             content: strip_bot_mention(event['text'] || event[:text] || ''),
             channel_id: :slack,
@@ -53,7 +62,7 @@ module Legion
             channel_capabilities: CAPABILITIES,
             device_context: { platform: :desktop, input_method: :keyboard },
             auth_context: { user_id: user, team_id: team_id }.merge(auth_context),
-            metadata: build_slack_metadata(event)
+            metadata: metadata
           )
         end
 
@@ -64,12 +73,18 @@ module Legion
 
           result = { text: content }
           result[:thread_ts] = thread_ts if thread_ts
-          result[:channel] = channel if channel
+          # A reply with a lost destination cannot fall through to a configured webhook.
+          result[:channel] = channel if channel || output_frame.in_reply_to
           result
         end
 
         def deliver(rendered_content:, webhook: nil, **)
-          return deliver_via_api(rendered_content) if rendered_content.is_a?(Hash) && rendered_content[:channel]
+          if rendered_content.is_a?(Hash) && rendered_content.key?(:channel)
+            destination = rendered_content[:channel]
+            return { error: :no_target_channel } unless destination.is_a?(String) && !destination.strip.empty?
+
+            return deliver_via_api(rendered_content)
+          end
 
           target_webhook = webhook || @default_webhook
           log.info(

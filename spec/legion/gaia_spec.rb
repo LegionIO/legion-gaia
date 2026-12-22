@@ -455,6 +455,7 @@ RSpec.describe Legion::Gaia do
       described_class.record_response_applied(
         advisory_id: advisory.fetch(:advisory_id), identity: 'A',
         applied: { behavioral_synapse_ids: [synapse[:id]], delivery_status: :returned,
+                   context_key: advisory.dig(:selected, :context_key), response_id: 'wire-reply',
                    conversation_id: 'c1', exchange_id: 'response' }
       )
       described_class.ingest(input_frame: human_frame(

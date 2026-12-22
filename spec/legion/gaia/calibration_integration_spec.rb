@@ -52,6 +52,7 @@ RSpec.describe 'GAIA calibration integration' do
     result = gaia.record_response_applied(
       identity: owner, advisory_id: proposed.fetch(:advisory_id),
       applied: { behavioral_synapse_ids: [synapse[:id]], delivery_status: :returned,
+                 context_key: proposed.dig(:selected, :context_key),
                  conversation_id: 'thread', exchange_id: 'e1', response_id: 'r1' }
     )
     expect(result).to include(recorded: true, durable: true)

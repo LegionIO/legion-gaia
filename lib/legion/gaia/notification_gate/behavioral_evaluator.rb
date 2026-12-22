@@ -1,13 +1,19 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+require 'legion/gaia/settings'
+
 module Legion
   module Gaia
     class NotificationGate
       class BehavioralEvaluator
-        PRIORITY_BASE_THRESHOLD = { critical: 0.0, urgent: 0.0, normal: 0.3, low: 0.5, ambient: 0.7 }.freeze
-        THRESHOLD_MODIFIER = 0.3
+        include Legion::Logging::Helper
 
-        def initialize
+        def initialize(policy: Legion::Settings[:gaia][:notifications], **)
+          @values = policy.fetch(:priority_values)
+          @thresholds = policy.fetch(:behavioral_thresholds)
+          @modifier = policy.fetch(:threshold_modifier)
+          @idle_window = policy.fetch(:idle_window)
           @arousal = nil
           @idle_seconds = nil
         end
@@ -30,10 +36,15 @@ module Legion
           signals.sum / signals.size
         end
 
-        def should_deliver?(priority: :normal)
-          base = PRIORITY_BASE_THRESHOLD[priority] || PRIORITY_BASE_THRESHOLD[:normal]
-          effective_threshold = base + (notification_score * THRESHOLD_MODIFIER)
-          priority_value(priority) >= effective_threshold
+        # The score and modifier are nonnegative. A priority below its
+        # minimum can never pass, even when the person is completely idle.
+        def reachable?(priority:, **)
+          @values.fetch(priority, @values[:normal]) >= @thresholds.fetch(priority, @thresholds[:normal])
+        end
+
+        def should_deliver?(priority: :normal, **)
+          threshold = @thresholds.fetch(priority, @thresholds[:normal]) + (notification_score * @modifier)
+          @values.fetch(priority, @values[:normal]) >= threshold
         end
 
         private
@@ -43,12 +54,7 @@ module Legion
         end
 
         def idle_signal
-          max_idle = 3600.0
-          [1.0 - (@idle_seconds / max_idle), 0.0].max
-        end
-
-        def priority_value(priority)
-          { critical: 1.0, urgent: 0.8, normal: 0.5, low: 0.2, ambient: 0.0 }[priority] || 0.5
+          (1.0 - (@idle_seconds / @idle_window)).clamp(0.0, 1.0)
         end
       end
     end

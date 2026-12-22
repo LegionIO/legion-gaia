@@ -80,17 +80,33 @@ module Legion
         def review_proposal(state:, profile:, dream:, entry:, pursue:)
           return unless dream[:review]
 
+          report = profile.partnership.report
           goal = profile.agenda.review[:selected]
-          evidence = dream_agenda(profile: profile, goal: goal)
-          current, proposal = dream_review(profile: profile, goal: goal, owner: state[:owner], evidence: evidence,
+          agenda = dream_agenda(profile: profile, goal: goal)
+          current, proposal = dream_review(profile: profile, goal: goal, owner: state[:owner], evidence: agenda,
                                            pursue: pursue)
           return :stale unless current == dream[:review]
           return unless proposal
-          return unless %i[questions next_checks].all? do |field|
-            entry[:fingerprints][field] == @store.digest(parts: evidence.fetch(field))
-          end
+          return if review_held?(context: profile.context)
 
-          proposal
+          evidence = dream_evidence(profile: profile, report: report, agenda: agenda)
+          revision = review_input(profile: profile, scope: dream[:scope], goal: goal, evidence: evidence)
+          return :stale unless revision == dream[:revision]
+
+          packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(tick_results: {}, evidence: evidence)
+          expected = packed.transform_values { |items| @store.digest(parts: items) }
+          return :stale unless entry[:fingerprints] == expected
+
+          proposal if admitted_agenda?(agenda: agenda, packed: packed)
+        end
+
+        # A matching category digest only proves which items reached Language.
+        # The agenda's own question and check must both be among those items.
+        def admitted_agenda?(agenda:, packed:, **)
+          %i[questions next_checks].all? do |field|
+            required = agenda[field]
+            required&.any? && (required - Array(packed[field])).empty?
+          end
         end
 
         def dream_receipt(dream:, entry:, proposal:)

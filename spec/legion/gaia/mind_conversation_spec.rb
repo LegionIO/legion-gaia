@@ -189,6 +189,26 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(report.dig(:understanding, :interpreted)).to eq(5)
   end
 
+  it 'keeps a reused concept feedback ID local to its authenticated project' do
+    turns[:pattern][:checks].each { |check| check[:proposal][:scope] = 'project' }
+    requests_by_project = %w[east west].map do |project|
+      say(name: :pattern, id: "#{project}-first", project: project)
+      concept = report(project: project).fetch(:hypotheses).fetch(0)
+      request = { identity: person, project: project, concept_id: concept.fetch(:id),
+                  outcome: 'confirmed', evidence_id: 'one-evidence-label' }
+      expect(Legion::Gaia.record_concept_feedback(**request)).to include(recorded: true)
+      local = Legion::Gaia::Disclosure.owner_records(identity: person, project: project)
+      expect(local[:concepts]).to contain_exactly(hash_including(id: concept[:id], scope: 'project', tentative: false))
+      expect(Legion::JSON.dump(local)).not_to include('oboe', 'ensayo', 'orquesta')
+      request
+    end
+    restart
+    requests_by_project.each do |request|
+      expect(Legion::Gaia.record_concept_feedback(**request)).to include(recorded: false, reason: :duplicate)
+    end
+    expect(report[:concepts]).to be_empty
+  end
+
   it 'keeps task, hypotheses, work and approval separate between projects, agents and humans' do
     project = 'green'
     # The review must echo the exact trusted project scope on the earlier observation.

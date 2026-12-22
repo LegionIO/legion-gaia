@@ -53,13 +53,44 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
     end
   end
 
+  describe 'owner capacity and single use' do
+    let(:alice) { frame.with(in_reply_to: 'first', metadata: { identity: 'alice' }) }
+    let(:bob) { frame.with(in_reply_to: 'first', metadata: { identity: 'bob' }) }
+    subject(:queue) { described_class.new(max_pending_per_owner: 1, max_size: 2) }
+
+    it 'declines duplicate and excess replies without evicting the other owner' do
+      expect(queue.enqueue(frame: alice)).to be_nil
+      expect(queue.enqueue(frame: alice.with(id: 'retry'))).to include(reason: :duplicate)
+      expect(queue.enqueue(frame: alice.with(in_reply_to: 'second'))).to include(reason: :owner_limit)
+      expect(queue.enqueue(frame: bob)).to be_nil
+      expect(queue.enqueue(frame: frame)).to include(reason: :queue_full)
+      expect(queue.pending.map { |entry| entry[:frame] }).to eq([alice, bob])
+    end
+
+    it 'claims the exact entry once without disturbing the next one' do
+      queue.enqueue(frame: alice)
+      queue.enqueue(frame: bob)
+      first = queue.pending.first
+      expect(queue.take(entry: first)).to equal(first)
+      expect(queue.take(entry: first)).to be_nil
+      expect(queue.pending).to contain_exactly(a_hash_including(frame: bob))
+    end
+
+    it 'honors zero total, personal and delay limits without retaining an entry' do
+      [{ max_size: 0 }, { max_pending_per_owner: 0 }, { max_delay: 0 }].each do |options|
+        bounded = described_class.new(**options)
+        expect(bounded.enqueue(frame: alice)).to include(frame: alice, reason: be_a(Symbol))
+        expect(bounded.size).to eq(0)
+      end
+    end
+  end
+
   describe '#drain_expired' do
     it 'returns expired entries and removes them from the queue' do
+      start = Time.utc(2026, 1, 5, 12)
+      allow(Time).to receive(:now).and_return(start)
       queue.enqueue(frame: frame)
-
-      # Backdating the queued_at to simulate expiry
-      entry = queue.pending.first
-      entry[:queued_at] = Time.now.utc - 14_401
+      allow(Time).to receive(:now).and_return(start + 14_401)
 
       expired = queue.drain_expired
       expect(expired.size).to eq(1)
@@ -77,10 +108,11 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
       old_frame = Legion::Gaia::OutputFrame.new(content: 'old', channel_id: :cli)
       new_frame = Legion::Gaia::OutputFrame.new(content: 'new', channel_id: :cli)
 
+      start = Time.utc(2026, 1, 5, 12)
+      allow(Time).to receive(:now).and_return(start)
       queue.enqueue(frame: old_frame)
+      allow(Time).to receive(:now).and_return(start + 14_401)
       queue.enqueue(frame: new_frame)
-
-      queue.pending.first[:queued_at] = Time.now.utc - 14_401
 
       expired = queue.drain_expired
       expect(expired.size).to eq(1)
@@ -91,8 +123,14 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
   end
 
   describe '#requeue' do
+    it 'refuses an expired entry even if a caller explicitly resubmits it' do
+      result = queue.requeue(frame: frame, queued_at: Time.now.utc - queue.max_delay, retry_count: 1)
+      expect(result).to include(reason: :expired)
+      expect(queue.pending).to be_empty
+    end
+
     it 'preserves the original queued_at while incrementing retry_count' do
-      queued_at = Time.now.utc - 14_401
+      queued_at = Time.now.utc - 120
       queue.requeue(frame: frame, queued_at: queued_at, retry_count: 2)
 
       entry = queue.pending.first

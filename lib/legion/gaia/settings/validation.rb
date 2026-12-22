@@ -38,7 +38,7 @@ module Legion
         validate_context!(values)
         limits!(values[:persistence], flush_interval: 1.., follow_up_threads: 0..MIND_RECORD_LIMIT,
                                       follow_up_episodes: 0..MIND_RECORD_LIMIT)
-        validate_teams!(policy: values[:channels][:teams])
+        validate_channels!(policy: values[:channels])
         limits!(values[:gut], correction_trace_limit: 0..100, synapse_limit: 0..128)
         validate_partner!(policy: values[:partner])
         limits!(values[:absence], min_intervals: 2.., cooldown: 0.., pattern_cache_ttl: 0..)
@@ -47,7 +47,21 @@ module Legion
                                                                             false].include?(values[:absence][:enabled])
 
         fraction!(values[:absence], :salience)
+        validate_notifications!(policy: values[:notifications])
         limits!(values[:proactive], max_per_day: 0.., min_interval: 0.., ignore_cooldown: 0.., max_pending: 0..)
+        nil
+      end
+
+      def validate_notifications!(policy:, **)
+        limits!(policy, presence_ttl: 0.., delay_queue_max: 0.., max_delay: 0.., max_pending_per_owner: 0..,
+                        idle_window: 1..)
+        fraction!(policy, :threshold_modifier)
+        %i[priority_values behavioral_thresholds].each do |key|
+          values = policy[key]
+          raise ArgumentError, "gaia.notifications.#{key} must be a hash" unless values.is_a?(Hash)
+
+          %i[critical urgent normal low ambient].each { |priority| fraction!(values, priority) }
+        end
         nil
       end
 
@@ -111,8 +125,32 @@ module Legion
       end
 
       def validate_attribution!(policy:, **)
-        limits!(policy, max_proposals: 1.., max_recent_receipts: 1.., max_corrections: 1..)
+        limits!(policy, max_proposals: 1.., max_recent_receipts: 1.., max_corrections: 1..,
+                        max_correction_bytes: 1..CORRECTION_BYTES_LIMIT)
         nil
+      end
+
+      def validate_channels!(policy:, **)
+        raise ArgumentError, 'gaia.channels must be a hash' unless policy.is_a?(Hash)
+
+        validate_cli!(policy: policy[:cli])
+        validate_teams!(policy: policy[:teams])
+      end
+      private_class_method :validate_channels!
+
+      def validate_cli!(policy:, **)
+        raise ArgumentError, 'gaia.channels.cli must be a hash' unless policy.is_a?(Hash)
+
+        timeout, interval = %i[review_wait_timeout review_poll_interval].map do |key|
+          value = policy[key]
+          seconds = value.to_f if value.is_a?(Numeric) && value.real?
+          raise ArgumentError, "invalid gaia.channels.cli.#{key}" unless seconds&.finite? && seconds.positive?
+
+          seconds
+        end
+        return if interval <= timeout
+
+        raise ArgumentError, 'gaia.channels.cli.review_poll_interval exceeds review_wait_timeout'
       end
 
       def validate_teams!(policy:, **)

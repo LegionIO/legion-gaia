@@ -8,18 +8,37 @@
 - Offer in-band clarification and progress notices by default. Respect explicit opt-outs and require visible delivery before recording a question or notice as shown.
 - Schedule private dream reviews and goal steps through Tick and the job engine. Restore project clocks and review fingerprints, reject superseded jobs and defer optional preparation under measured load.
 - Reconsider unresolved needs when a relevant authorization changes. Commit the review, proposed check and completion clock together before acknowledging a dream.
+- Request a due review from the authenticated owner’s project with `POST /api/gaia/dream`. The request uses the usual idle, consent and scheduling checks. A queued receipt means the worker still needs to run.
+- Accept signed Slack one-to-one messages for the matching workspace bot and carry native Teams reply IDs into feedback. Both endpoints acknowledge ingestion without automatically replying.
+- Let Mind Growth verify the installed Attention phase with an isolated synthetic signal after a successful anonymous observation. Leave queued human input and the live schedule untouched.
 - Compare approved local release fixtures and contracts with independent observations. Apply each verified result once and remove its influence when supporting approvals expire or change.
 
 ### Fixed
 - Check owner, source, containment and live database binding before private reads, interpretation or learning. Repeated and regenerated input cannot increment counters.
 - Commit personal evidence and installation replay markers together. Recover pending measurements, contact traces, visible receipts and delivered feedback after interruption without repeating a grade.
 - Filter pending withdrawals at their original scope before composing preferences. Keep claim links through evidence compaction and allow confirmed owner removals during a learning pause.
+- Discard stale familiarity from queued turns after a confirmed task withdrawal. Preserve other tasks, people, projects and independent measurements on the same turn.
+- Distinguish standing goals from current project activity in the owner report. Show only recognized focus and method labels for a selected, permitted project check.
+- Keep project feedback and owner controls in the project selected by the authenticated host. Project detail omits source text and drafts.
+- Allow the same client exchange and evidence IDs in different authenticated projects. Reject ambiguous legacy input instead of learning twice.
+- Bind Memory checkpoints and public maintenance counts to the active installation and boot. Check current worker assignments for scheduled jobs when the host enforces RBAC.
+- Reject a released goal even if Dispatch has yet to return. Wait for the Executive retry interval after a queued job is refused and show the next retry in the owner's Mind report.
+- Recheck Tick and the journal capacity before queued dream work starts and before accepting a result.
+- Check the original input and destination before delayed delivery. Preserve operator queues and cooldowns, withhold unapproved outreach and avoid retrying uncertain sends.
+- Match proposed release checks to the evidence Language actually received. Retain concurrent pursuit steps and reject clipped or stale support.
+- Require the response ID, conversation, exchange and context of a hosted proposal before counting delivery.
+- Recheck read, learning and reasoning permissions before and after a hosted draft check. Keep task-specific corrections out of prompts and draft checks for other work.
 - Isolate attention, reflection, workspace competition, task evidence and diagnostics by owner. Bound tick history fairly across people and projects. Keep optional absence review local and disabled by default.
 - Require durable Memory and managed source erasure receipts before completing relationship termination.
 - Grade the authenticated owner's prediction and intention outcomes through the same typed contract as the original task. Report unresolved decisions in the originating conversation while the process is running.
 
 ### Changed
+- Set the wait timeout and polling interval for the host's `legionio dream --wait` command under `gaia.channels.cli`.
+- Configure reply scores, minimum thresholds, the activity modifier and the idle window under `gaia.notifications`. The defaults preserve current behavior. Only the named priority controls the override.
+- Set `gaia.learning.attribution.max_correction_bytes` to limit new correction text or structured data. The default remains 2,048 bytes. A smaller admission limit preserves readable, previously accepted receipts.
 - The local release trial adapter now requires `source: 'verified'` and `verified: true`. Model output and a positive reply cannot supply these measurements.
+- Require `legion-llm >= 0.16.83` to withdraw paused tool hints and keep ordinary retrieval on public sources. Delivery credit requires the emitted text to match the completed response and the transport to finish successfully.
+- Require `lex-knowledge >= 0.6.24` for current owner and source checks in the host.
 - Use the companion versions listed in the README for the current scheduling, evidence, delivery and privacy contracts.
 
 ## [0.13.3] - 2026-12-22

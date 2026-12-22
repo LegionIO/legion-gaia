@@ -63,7 +63,7 @@ module Legion
 
       def pending_prediction(item, record)
         return unless item && item.dig(:context, :prediction_claim) == record[:claim]
-        return unless item.dig(:context, :exchange_id) == record[:exchange_id]
+        return unless item.dig(:context, :exchange_id) == record[:observed_exchange_id]
 
         expiry = item.fetch(:created_at) + item.fetch(:horizon)
         { prediction_id: item.fetch(:prediction_id), description: 'Compare the stated prediction with the result.',

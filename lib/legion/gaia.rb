@@ -7,6 +7,7 @@ require 'legion/apollo/local'
 require 'legion/extensions/agentic/social/calibration'
 require 'legion/extensions/mesh/helpers/preference_profile'
 require 'legion/extensions/tick'
+require 'legion/extensions/mind_growth/helpers/phase_allocator'
 require 'sequel'
 require 'timeout'
 require 'legion/settings'
@@ -108,6 +109,7 @@ module Legion
         refresh_bootstrap unless router_mode?
         bind_goal_operations unless router_mode?
         bind_dream_operations unless router_mode?
+        bind_growth_probe unless router_mode?
 
         register_routes
         check_teams_auth
@@ -121,6 +123,19 @@ module Legion
 
       def router_mode?(**)
         @mode == :router
+      end
+
+      # The host hands this local capability to Memory, never to event
+      # payloads. Reopening the same agent creates a different generation.
+      def memory_snapshot_scope(**)
+        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
+          return unless started? && !router_mode? && !shutting_down? && @persistence_ready
+          return unless @snapshot_generation && Legion::Gaia::Mind::Store.valid_id?(value: @agent_id)
+          return unless mind && private_capability?(capability: :learn)
+          return unless Legion::Gaia::BondRegistry.lifecycle_ready?
+
+          { agent_id: @agent_id, generation: @snapshot_generation }.freeze
+        end
       end
 
       def shutdown(**)
@@ -168,6 +183,7 @@ module Legion
             submission = submit.call(**job) { discard_job(job) }
             accepted = submission && !(submission.is_a?(Hash) && submission[:success] == false)
           end
+          try_dispatch_pending if result.is_a?(Hash) && !result[:error] && !shutting_down?
           result
         ensure
           begin
@@ -265,7 +281,8 @@ module Legion
                      reason: :identity_blocked }
           end
 
-          metadata = metadata.merge(route[:metadata]).merge(identity: route[:identity])
+          metadata = metadata.merge(route[:metadata]).merge(identity: route[:identity],
+                                                            context_key: route[:context_key])
         end
 
         frame = Legion::Gaia::OutputFrame.new(
@@ -296,7 +313,7 @@ module Legion
           @tick_history&.erase_identity!(identity: identity)
           @registry&.clear_tick_results!(identity: identity)
           @notification_gate&.erase_identity!(identity: identity)
-          @proactive_dispatcher = nil
+          @proactive_dispatcher&.erase_identity!(identity: identity)
           clear_identity_context(identity: identity.to_s)
           result
         end
@@ -458,6 +475,7 @@ module Legion
           persistence_ready: @persistence_ready == true,
           learning_ready: !mind.nil? && @persistence_ready == true && private_capability?(capability: :learn),
           coldstart: installation_progress,
+          proactive: proactive_dispatcher.status,
           capabilities: @registry&.capabilities_for(identity: identity,
                                                     enabled_optional_phases: tick[:enabled_optional_phases])
         )
@@ -603,12 +621,15 @@ module Legion
 
         @session_store.touch(session_id: session.id, channel_id: frame.channel_id) if session
         scope = { conversation_id: conversation_id, exchange_id: exchange_id }
-        remember_input_route(input_frame: frame, identity: identity)
         signal = frame.to_signal.merge(scope, identity: identity)
+        submitted = frame.metadata[:submitted_exchange_id]
+        signal[:submitted_exchange_id] = submitted if submitted
         details = contact_receipt(frame: frame, identity: identity, scope: scope, lesson: lesson, signal: signal)
+        remember_input_route(input_frame: frame, identity: identity, context_key: lesson&.dig(:scope))
         @sensory_buffer.push(signal: signal)
         { ingested: true, learned: !lesson.nil?, status: lesson ? :accepted : :signal_only,
-          buffer_depth: @sensory_buffer.size, session_id: session&.id, exchange_id: exchange_id, **details }.compact
+          buffer_depth: @sensory_buffer.size, session_id: session&.id,
+          exchange_id: submitted || exchange_id, **details }.compact
       end
 
       def unrecorded_contact(lesson:, session_id:, identity:, conversation_id:, exchange_id:, project:, **)
@@ -650,6 +671,7 @@ module Legion
         @tick_history.erase_identity!(identity: identity, context_key: context_key)
         @registry.clear_tick_results!(identity: identity, context_key: context_key)
         observation_mutex.synchronize do
+          @input_routes&.delete_if { |_id, route| route[:identity] == identity && route[:context_key] == context_key }
           @partner_observations&.reject! do |item|
             item[:identity] == identity && item[:context_key] == context_key
           end
@@ -660,12 +682,23 @@ module Legion
         @tick_execution_mutex ||= Mutex.new
       end
 
+      def bind_growth_probe
+        boot = @started_at
+        active = @registry
+        Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.probe = lambda do |phase:, run:, **|
+          next unless started? && boot.equal?(@started_at)
+
+          active.isolated_phase_probe(phase: phase, run: run)
+        end
+      end
+
       def quiesce_heartbeats
         @shutdown_pending = true
         @shutdown_retryable = false
         @deferred_shutdown = nil
         @shutting_down = true
         @started = false
+        Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.probe = nil unless router_mode?
         Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { nil } unless router_mode?
         Legion::Settings[:gaia][:connected] = false
         @tick_unavailable_warned = false
@@ -688,6 +721,8 @@ module Legion
           end
           @router_bridge&.stop
           @agent_bridge&.stop
+          @notification_gate&.clear
+          @proactive_dispatcher&.clear
           @channel_registry&.stop_all
           @registry&.reset!
           reset_runtime_trackers
@@ -709,6 +744,7 @@ module Legion
       def clear_runtime_state
         unbind_goal_operations unless router_mode?
         unbind_dream_operations unless router_mode?
+        @snapshot_generation = nil
         @mode = nil
         @mind = nil
         @mind_store = nil
@@ -793,6 +829,10 @@ module Legion
         return unless mind && @persistence_ready && Legion::Settings[:gaia][:learning][:prepare_on_idle]
 
         idle = @registry.next_idle_context
+        idle_context_for(idle: idle)
+      end
+
+      def idle_context_for(idle:, **)
         return unless idle && !identity_lifecycle_blocked?(identity: idle[:identity])
         return if dream_in_flight?(identity: idle[:identity], context_key: idle[:context_key])
 
@@ -917,11 +957,14 @@ module Legion
       def record_scoped_tick(result:, context:, signals:, host:)
         scope = context.slice(:identity, :conversation_id, :exchange_id)
         result = result.merge(scope)
+        decision = process_dream_proactive(result[:results])
+        result[:proactive_outreach] = decision if decision
         key = context[:context_key] || observed_project(signals: signals)
         @tick_history.record(tick_result: result, context_key: key, **scope)
         @tick_count += 1
         generation = Legion::Gaia::PhaseWiring.reflection_generation(context: context, signals: signals)
-        @registry.record_tick_result(result: result, context_key: key, host: host, generation: generation, **scope)
+        @registry.record_tick_result(result: result, context_key: key, host: host, generation: generation,
+                                     submitted_exchange_id: signals.last&.dig(:submitted_exchange_id), **scope)
         if result[:results]
           valence = result.dig(:results, :emotional_evaluation, :valence)
           @last_valences = scope[:identity] ? nil : [valence].compact
@@ -937,25 +980,60 @@ module Legion
         return if shutting_down?
 
         check_partner_absence(handlers: handlers, anonymous: identity.nil?)
-        unless identity
-          feed_notification_gate(result)
-          process_dream_proactive(result[:results]) if result.is_a?(Hash) && result[:results]
-        end
-        @output_router&.process_delayed
+        feed_notification_gate(result) unless identity
         maybe_flush_trackers
-        try_dispatch_pending
       end
 
-      def remember_input_route(input_frame:, identity:)
+      # A phase can suggest outreach, but supplying a proposal, identity or
+      # channel does not authorize the model to contact a person.
+      def process_dream_proactive(results)
+        return unless results.is_a?(Hash)
+
+        entries = results.values_at(:partner_reflection, :action_selection).flatten(1)
+        return unless entries.any? { |row| row.is_a?(Hash) && (row[:proactive_outreach] || row[:proactive_suggestion]) }
+
+        { dispatched: false, reason: :no_outreach_grant }
+      end
+
+      # Only completed replies reach this step, outside the personal writer
+      # and Tick mutex. Manual reviews cannot drain replies.
+      def try_dispatch_pending
+        @output_router&.process_delayed
+        proactive_dispatcher.process_pending
+      end
+
+      def remember_input_route(input_frame:, identity:, context_key:)
         limit = Legion::Settings[:gaia][:tick][:signal_capacity]
+        route = input_frame.metadata.slice(:conversation_id, :tenant_id, :team_id, :user_id)
+        if input_frame.channel_id.to_s == 'slack'
+          route[:slack_channel] = input_frame.metadata[:slack_channel]
+          route[:slack_thread_ts] = input_frame.metadata[:slack_thread_ts]
+        end
         observation_mutex.synchronize do
           @input_routes ||= {}
           @input_routes[input_frame.id] = {
-            identity: identity, channel_id: input_frame.channel_id,
-            metadata: input_frame.metadata.slice(:conversation_id, :tenant_id, :team_id, :user_id)
+            identity: identity, channel_id: input_frame.channel_id, context_key: context_key,
+            metadata: route.transform_values { |value| value.is_a?(String) ? value.dup.freeze : value }.freeze
           }
           (@input_routes.size - limit).times { @input_routes.shift }
         end
+      end
+
+      def current_reply?(output_frame:, **)
+        return false unless started? && !shutdown_pending?
+
+        identity = output_frame.metadata[:identity]
+        return false if identity && !advisory_access?(identity: identity)
+        return true unless output_frame.in_reply_to
+
+        route = observation_mutex.synchronize { @input_routes&.dig(output_frame.in_reply_to) }
+        return false unless route && route[:identity] == identity && route[:channel_id] == output_frame.channel_id
+
+        expected = route[:context_key]
+        return false if expected && output_frame.metadata.fetch(:context_key, 'global') != expected
+
+        fields = %i[conversation_id tenant_id team_id user_id slack_channel slack_thread_ts]
+        route[:metadata].values_at(*fields) == output_frame.metadata.values_at(*fields)
       end
 
       def clear_identity_context(identity:)
@@ -1117,6 +1195,7 @@ module Legion
       end
 
       def boot_agent
+        @snapshot_generation = Object.new.freeze
         @tick_unavailable_warned = false
         @partner_observations = []
         @next_absence_scan = nil
@@ -1182,7 +1261,7 @@ module Legion
         renderer = Legion::Gaia::ChannelAwareRenderer.new
         @notification_gate = Legion::Gaia::NotificationGate.new
         @output_router = Legion::Gaia::OutputRouter.new(channel_registry: @channel_registry, renderer: renderer,
-                                                        notification_gate: @notification_gate)
+                                                        notification_gate: @notification_gate, &method(:current_reply?))
 
         Legion::Gaia::ChannelAdapter.adapter_classes.each do |klass|
           adapter = klass.from_settings(settings: Legion::Settings[:gaia])
@@ -1490,8 +1569,6 @@ module Legion
           @notification_gate.update_behavioral(arousal: arousal) if arousal
           log.debug("[gaia] notification gate behavioral update arousal=#{arousal.round(2)}") if arousal
         end
-
-        feed_presence_to_gate
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.feed_notification_gate')
       end
@@ -1503,21 +1580,6 @@ module Legion
         novelty = valence[:novelty].to_f
         importance = valence[:importance].to_f
         ((urgency + novelty + importance) / 3.0).clamp(0.0, 1.0)
-      end
-
-      def feed_presence_to_gate
-        return unless @notification_gate && @channel_registry
-
-        teams_adapter = @channel_registry.adapter_for(:teams)
-        return unless teams_adapter
-
-        status = teams_adapter.last_presence_status
-        if status
-          @notification_gate.update_presence(availability: status)
-          log.debug("[gaia] notification gate presence update status=#{status}")
-        end
-      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
-        handle_exception(e, level: :warn, operation: 'gaia.feed_presence_to_gate')
       end
 
       def maybe_flush_trackers
@@ -1564,39 +1626,6 @@ module Legion
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.hydrate_from_apollo_local')
         @persistence_ready = false
-      end
-
-      def process_dream_proactive(dream_results)
-        return unless dream_results.is_a?(Hash)
-
-        pr = dream_results[:partner_reflection]
-        partner_reflection_hash = pr.is_a?(Array) ? pr.find { |r| r.is_a?(Hash) } : pr
-
-        intent = dream_results.dig(:action_selection, :proactive_outreach) ||
-                 partner_reflection_hash&.dig(:proactive_suggestion)
-        return unless intent
-
-        proactive_dispatcher.queue_intent(intent: intent)
-        log.info("Legion::Gaia queued proactive intent reason=#{intent.dig(:trigger, :reason)}")
-      end
-
-      def try_dispatch_pending
-        intents = proactive_dispatcher.drain_pending
-        intents.each_with_index do |intent, index|
-          result = proactive_dispatcher.dispatch_with_gate(intent: intent)
-          unless result[:dispatched]
-            requeue_proactive_intents(intents[index..], reason: result[:reason])
-            break
-          end
-          log.info("Legion::Gaia dispatched proactive intent reason=#{intent.dig(:trigger, :reason)}")
-        end
-      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
-        handle_exception(e, level: :warn, operation: 'gaia.try_dispatch_pending')
-      end
-
-      def requeue_proactive_intents(intents, reason:)
-        intents.each { |intent| proactive_dispatcher.queue_intent(intent: intent) }
-        log.warn("Legion::Gaia requeued proactive intents count=#{intents.size} reason=#{reason}")
       end
 
       def log_cognitive_markers(result, signals:, observations:)

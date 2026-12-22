@@ -15,6 +15,36 @@ module Legion
 
         private
 
+        # Old direct project input used the unqualified exchange as its
+        # receipt. Accept the same label elsewhere only while the original
+        # context can still be established from retained, committed evidence.
+        def legacy_input(identity:, conversation:, project:, submitted:, state: nil, **)
+          return unless project && submitted
+
+          event = ['input', conversation, submitted]
+          return unless @store.observed?(identity: identity, event: event)
+
+          state ||= @store.read(identity: identity)
+          token = @store.digest(parts: event)
+          keys = legacy_contexts(state: state, token: token)
+          return { recorded: false, reason: :ambiguous_legacy_input } unless keys.one?
+          return unless keys.first == @store.digest(parts: ['project', project])
+
+          { recorded: false, reason: :duplicate }
+        end
+
+        def legacy_contexts(state:, token:)
+          return [] unless state
+
+          keys = state.fetch(:pending_ticks, []).filter_map { |row| row[:context_key] if row[:event] == token }
+          state.fetch(:contexts).each do |row|
+            recent = row.fetch(:last_inputs, []) + Array(row.dig(:knowledge, :episodes))
+            seen = row.dig(:attachment, :last_event) == token || Array(row.dig(:knowledge, :seen)).include?(token)
+            keys << row[:key] if seen || recent.any? { |entry| entry[:id] == token }
+          end
+          keys.uniq
+        end
+
         def accept_turn(identity:, state:, profile:, token:, turn:, content:, conversation:, interpretation:, metadata:)
           epoch = state[:history_epoch]
           dialogue = epoch || state[:generation]

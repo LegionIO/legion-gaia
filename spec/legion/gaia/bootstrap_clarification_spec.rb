@@ -121,6 +121,7 @@ RSpec.describe Legion::Gaia, 'owner onboarding and delivered questions' do
       )
       offer = input(id: 'earn', text: 'Review this release.')
       applied = { conversation_id: 'thread', exchange_id: 'earn', response_id: 'original',
+                  context_key: offer.dig(:selected, :context_key),
                   delivery_status: :sent, behavioral_synapse_ids: [habit[:id]] }
       expect(described_class.record_response_applied(identity: person, advisory_id: offer[:advisory_id],
                                                      applied: applied)).to include(durable: true)

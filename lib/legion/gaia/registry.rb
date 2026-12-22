@@ -4,6 +4,7 @@ require 'singleton'
 require 'legion/logging/helper'
 require 'legion/gaia/phase_wiring'
 require 'legion/gaia/registry_idle'
+require 'legion/gaia/registry_probe'
 require 'legion/gaia/registry_actions'
 require 'legion/gaia/registry_tick_results'
 require 'legion/gaia/runner_host'
@@ -80,13 +81,14 @@ module Legion
         capabilities[phase][:last_meaningful_at] = now
       end
 
-      def remember_outcomes(results:, identity:, conversation_id:, exchange_id:, generation: nil, **)
+      def remember_outcomes(results:, identity:, conversation_id:, exchange_id:, generation: nil,
+                            submitted_exchange_id: nil, **)
         return unless identity && exchange_id
 
         limit = Legion::Settings[:gaia][:tick][:pending_outcome_limit]
         pending = (@pending_outcomes[identity] ||= {})
-        correlation = { agent_id: Legion::Gaia.agent_id, exchange_id: exchange_id, conversation_id: conversation_id,
-                        generation: generation }
+        correlation = { agent_id: Legion::Gaia.agent_id, exchange_id: submitted_exchange_id || exchange_id,
+                        observed_exchange_id: exchange_id, conversation_id: conversation_id, generation: generation }
         remember_prediction(pending: pending, prediction: results[:prediction_engine], correlation: correlation)
         remember_intentions(pending: pending, actions: results[:action_selection], correlation: correlation)
         (pending.size - limit).times { pending.shift }
@@ -151,7 +153,7 @@ module Legion
           return { status: :unavailable, reason: :identity_scope_unsupported }
         end
 
-        observed = Legion::Gaia::PhaseWiring.prediction_value(value: value, exchange_id: record[:exchange_id])
+        observed = Legion::Gaia::PhaseWiring.prediction_value(value: value, exchange_id: record[:observed_exchange_id])
         matches = record[:claim][:expected_outcome] == observed
         return { status: :unavailable, reason: :outcome_comparison_mismatch } if (outcome == :correct) != matches
 
@@ -182,6 +184,7 @@ module Legion
       include Legion::Logging::Helper
       include Legion::Gaia::RegistryOutcomes
       include Legion::Gaia::RegistryIdle
+      include Legion::Gaia::RegistryProbe
       include Legion::Gaia::RegistryTickResults
 
       attr_reader :runner_instances, :phase_handlers, :discovery
@@ -208,7 +211,12 @@ module Legion
 
       def discover(**)
         @mutex.synchronize do
+          previous = @runner_instances[:Attention_Attention]
           @runner_instances = build_runner_instances(existing: @runner_instances)
+          # A replacement provider has not demonstrated its own sensory phase.
+          unless previous.equal?(@runner_instances[:Attention_Attention])
+            @capabilities[nil]&.delete(:sensory_processing)
+          end
           @phase_handlers = Legion::Gaia::PhaseWiring.build_phase_handlers(
             runner_instances: @runner_instances, phase_state: @phase_state
           )
@@ -292,18 +300,17 @@ module Legion
       end
 
       def record_tick_result(result:, identity:, conversation_id: nil, exchange_id: nil, context_key: nil, host: nil,
-                             generation: nil, **)
+                             generation: nil, submitted_exchange_id: nil, **)
         return unless result.is_a?(Hash) && result[:results].is_a?(Hash)
 
         results = Legion::Gaia::PhaseWiring.normalize_prior_results(results: result[:results])
         now = Time.now.utc
         snapshot = ::Marshal.load(::Marshal.dump(result))
+        subject = { identity: identity, conversation_id: conversation_id, generation: generation }
         @mutex.synchronize do
-          remember_snapshot!(snapshot: snapshot, identity: identity, conversation_id: conversation_id,
-                             context_key: context_key, generation: generation)
-          remember_reflection!(result: result, reflection: results[:post_tick_reflection], identity: identity,
-                               conversation_id: conversation_id, exchange_id: exchange_id, context_key: context_key,
-                               generation: generation)
+          remember_snapshot!(snapshot: snapshot, context_key: context_key, **subject)
+          remember_reflection!(result: result, reflection: results[:post_tick_reflection],
+                               exchange_id: exchange_id, context_key: context_key, **subject)
           if result.dig(:individuality, :recorded)
             remember_idle_context!(identity: identity, context_key: context_key, host: host)
           end
@@ -322,8 +329,8 @@ module Legion
               capabilities[phase][:metacognition] = assessment.dup if capabilities[phase]
             end
           end
-          remember_outcomes(results: results, identity: identity, conversation_id: conversation_id,
-                            exchange_id: exchange_id, generation: generation)
+          remember_outcomes(results: results, exchange_id: exchange_id,
+                            submitted_exchange_id: submitted_exchange_id, **subject)
         end
       end
 
@@ -420,6 +427,6 @@ module Legion
         end
       end
     end
-    private_constant :RegistryOutcomes, :RegistryIdle
+    private_constant :RegistryOutcomes, :RegistryIdle, :RegistryProbe
   end
 end

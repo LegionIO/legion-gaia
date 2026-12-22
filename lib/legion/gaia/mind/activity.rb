@@ -1,7 +1,10 @@
 # frozen_string_literal: true
 
 require 'time'
+require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/tick/helpers/timing'
+require 'legion/gaia/mind/goal_jobs'
+require 'legion/gaia/mind/preparation'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
@@ -9,7 +12,7 @@ module Legion
   module Gaia
     class Mind
       # Read one current project without advancing Tick or claiming work.
-      # Only dispositions, times and counts belong in the owner's status.
+      # Show dispositions, times, counts and recognized decision labels only.
       module Activity
         include Legion::Logging::Helper
 
@@ -49,11 +52,12 @@ module Legion
             data[:last_attempt_at] = Time.at(0, attempted, :microsecond).utc.iso8601(6)
             data[:last_outcome] = attempted == deferred ? :deferred : events.last&.fetch(:disposition)&.to_sym
           end
-          state, reason = dream_wait(live: live, clock: clock, due: due, view: view, attempted: attempted)
+          state, reason = dream_wait(live: live, clock: clock, due: due, view: view, attempted: attempted,
+                                     timing: timing)
           data.merge(status: state, reason: reason, next_due_at: due.iso8601(6))
         end
 
-        def dream_wait(live:, clock:, due:, view:, attempted:)
+        def dream_wait(live:, clock:, due:, view:, attempted:, timing:)
           return %i[waiting confirmation_required] if live[:held]
           return %i[inactive disabled] if live[:disabled] || live[:reason] == false
           return %i[running narrating] if live[:dream] == :running
@@ -65,6 +69,9 @@ module Legion
 
             return %i[waiting idle_threshold]
           end
+          if Legion::Extensions::Tick::Helpers::Timing.dream_transition_pending?(clock: clock, timing: timing)
+            return %i[waiting transition_pending]
+          end
           return %i[waiting provider_unavailable] if live[:offline]
 
           %i[eligible due]
@@ -72,7 +79,9 @@ module Legion
 
         def work_activity(context:, state:, report:, live:)
           operation = context[:goal_operation]
-          status, reason = work_wait(context: context, operation: operation, live: live)
+          retry_at = Legion::Gaia::Mind::GoalJobs.retry_at(store: @store, state: state, context: context,
+                                                           now: Time.now.to_i)
+          status, reason = work_wait(context: context, operation: operation, live: live, retry_at: retry_at)
           active = (report[:goals] + report[:pursuits]).count do |goal|
             goal[:status] == 'active' && !goal[:paused] && !goal[:forget_pending]
           end
@@ -80,15 +89,33 @@ module Legion
             row[:stage] == 'sampled' && row[:context_key] == context[:key]
           end
           pending += 1 if context[:pending_release_check]
-          due = context[:work_due]
+          due = retry_at || context[:work_due]
+          outcome = operation&.fetch(:status)
           {
             status: status, reason: reason, active_goals: active, pending_measurements: pending,
+            **selected_work(report: report, live: live),
             last_attempt_at: operation && Time.at(operation[:at]).utc.iso8601(6),
+            last_outcome: %w[queued running].include?(outcome) ? nil : outcome&.to_sym,
             next_due_at: due&.positive? ? Time.at(due).utc.iso8601(6) : nil
           }
         end
 
-        def work_wait(context:, operation:, live:)
+        def selected_work(report:, live:)
+          return {} if live[:held] || live[:disabled] || live[:pursue] == false
+
+          goal = report[:selected_goal]
+          return {} unless goal && goal[:status] == 'active' && !goal[:paused] && !goal[:forget_pending]
+
+          decision = report[:decision]
+          return {} unless decision && decision[:status] == :chosen && decision[:focus] == goal[:focus]
+          return {} unless Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.key?(decision[:focus])
+
+          fields = decision.slice(:focus)
+          fields[:method] = decision[:method] if Legion::Gaia::Mind::Preparation::METHODS.key?(decision[:method])
+          fields
+        end
+
+        def work_wait(context:, operation:, live:, retry_at:)
           return %i[waiting confirmation_required] if live[:held]
           return %i[inactive disabled] if live[:disabled] || live[:pursue] == false
 
@@ -96,6 +123,8 @@ module Legion
             return %i[running in_progress] if operation[:status] == 'running'
             return %i[waiting queued] if operation[:status] == 'queued'
           end
+          return %i[waiting backoff] if retry_at
+
           return %i[eligible release_check] if context[:pending_release_check]
           return %i[eligible preparation] if context[:pending]
           return %i[inactive no_work] unless context[:work_due]

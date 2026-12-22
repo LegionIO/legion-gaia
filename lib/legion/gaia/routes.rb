@@ -7,6 +7,7 @@
 # LegionIO/lib/legion/api/gaia.rb is preserved for backward compatibility but guards
 # its registration with defined?(Legion::Gaia::Routes) so double-registration is avoided.
 
+require 'digest/sha2'
 require 'legion/json'
 require 'legion/gaia/correction'
 require 'legion/logging/helper'
@@ -27,13 +28,27 @@ module Legion
       INGEST_FAILURE_CODES = {
         unauthorized: 403, unauthorized_identity: 403, unattributed_identity: 403,
         not_allowed: 403, worker_mismatch: 403,
-        duplicate: 409, identity_blocked: 409, contained: 409, learning_paused: 409, policy_changed: 409,
+        duplicate: 409, ambiguous_legacy_input: 409, identity_blocked: 409,
+        contained: 409, learning_paused: 409, policy_changed: 409,
         project_capacity: 409,
         stale_interpretation: 409, invalid_frame: 422, invalid_input: 422, excluded: 422,
         invalid_scope: 422, invalid_event_key: 422,
         no_transport: 503, publish_failed: 503, untrusted_sender: 503, delivery_failed: 503, worker_not_found: 503,
         not_started: 503, stale_session: 503,
         router_only: 503, storage_unavailable: 503, not_recorded: 503, unavailable: 503
+      }.freeze
+      DREAM_REVIEW_CODES = {
+        queued: { queued: 202 }.freeze,
+        not_due: {
+          no_signal: 200, idle_threshold: 200, backoff: 200, transition_pending: 200,
+          pending_input: 200, in_flight: 200, unchanged_evidence: 200, no_dream_content: 200
+        }.freeze,
+        unavailable: {
+          invalid_identity: 409, invalid_project: 409, identity_blocked: 409, contained: 409,
+          learning_paused: 409, disabled: 409, confirmation_required: 409, stale_dream: 409,
+          not_started: 503, router_only: 503, unavailable: 503, storage_unavailable: 503,
+          provider_unavailable: 503, scheduler_unavailable: 503, rejected: 503, budget_exhausted: 503, deferred: 503
+        }.freeze
       }.freeze
 
       def channel_info(channel_id:, adapter:, **)
@@ -103,6 +118,24 @@ module Legion
           { status: receipt[:status] == 503 ? 'unavailable' : 'rejected',
             reason: receipt[:reason], routed: false, ingested: false }
         end
+      end
+
+      # The host owns admission. Expose only a recognized disposition and
+      # its UTC deadline, never an internal task, reason string or journal.
+      def dream_review_receipt(result:, **)
+        fallback = { requested: false, status: :unavailable, reason: :unavailable, next_due_at: nil }
+        return [503, fallback] unless result.is_a?(Hash)
+
+        code = DREAM_REVIEW_CODES.dig(result[:status], result[:reason])
+        return [503, fallback] unless code && result[:requested] == (code == 202)
+
+        due = result[:next_due_at]
+        unless due.nil? || (due.is_a?(String) && /\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z\z/.match?(due))
+          return [503,
+                  fallback]
+        end
+
+        [code, result.slice(:requested, :status, :reason).merge(next_due_at: due)]
       end
 
       def goal_feedback?(body:, goal_id:, **)
@@ -225,6 +258,22 @@ module Legion
     module OwnerRoutes
       include Legion::Logging::Helper
 
+      # Only direct HTTP input needs a scoped occurrence. The LLM producer
+      # already assigns one, and standing callers keep their historical IDs.
+      def owner_input(body:, project:, **)
+        metadata = ingest_metadata(body: body)
+        return metadata if !metadata || project.nil?
+
+        metadata[:project] = project
+        exchange = metadata[:exchange_id]
+        return metadata unless exchange
+        return unless Legion::Gaia::Mind::Store.valid_id?(value: exchange)
+
+        metadata[:submitted_exchange_id] = exchange
+        metadata[:exchange_id] = Digest::SHA256.hexdigest(Legion::JSON.dump(['gaia/ingest', project, exchange]))
+        metadata
+      end
+
       def register_owner_route(app:, verb:, path:, **, &handler)
         app.public_send(verb, path) do
           cache_control :private, :no_store
@@ -248,9 +297,23 @@ module Legion
         end
       end
 
+      def register_dream_route(app:, **)
+        register_owner_route(app: app, verb: :post, path: '/api/gaia/dream') do |identity, project|
+          body = Legion::Gaia::Routes.json_object(request: request)
+          unless body == {} && params.empty?
+            halt 400,
+                 json_error('invalid_request', 'dream review requires an empty JSON object and no query parameters')
+          end
+
+          result = Legion::Gaia.request_dream_review(identity: identity, project: project)
+          code, data = Legion::Gaia::Routes.dream_review_receipt(result: result)
+          json_response(data, status_code: code)
+        end
+      end
+
       def register_concepts_route(app:, **)
-        register_owner_route(app: app, verb: :get, path: '/api/gaia/concepts') do |identity|
-          report = Legion::Gaia::Disclosure.mind_summary(identity: identity)
+        register_owner_route(app: app, verb: :get, path: '/api/gaia/concepts') do |identity, project|
+          report = Legion::Gaia::Disclosure.owner_records(identity: identity, project: project)
           halt 409, json_response(report, status_code: 409) unless report[:available]
 
           page_size = Legion::Settings[:gaia][:knowledge][:concept_page_size]
@@ -263,8 +326,8 @@ module Legion
 
       def register_detail_route(app:, **)
         { concept: %i[concepts hypotheses], goal: %i[pursuits goals] }.each do |kind, fields|
-          register_owner_route(app: app, verb: :get, path: "/api/gaia/#{kind}s/:#{kind}_id") do |identity|
-            report = Legion::Gaia::Disclosure.mind_summary(identity: identity)
+          register_owner_route(app: app, verb: :get, path: "/api/gaia/#{kind}s/:#{kind}_id") do |identity, project|
+            report = Legion::Gaia::Disclosure.owner_records(identity: identity, project: project)
             halt 409, json_response(report, status_code: 409) unless report[:available]
 
             id = params[:"#{kind}_id"]
@@ -280,22 +343,23 @@ module Legion
       def register_concept_feedback_route(app:, **)
         routes = { post: '/api/gaia/concepts/:concept_id/feedback', delete: '/api/gaia/concepts/:concept_id' }
         routes.each do |verb, path|
-          register_owner_route(app: app, verb: verb, path: path) do |identity|
+          register_owner_route(app: app, verb: verb, path: path) do |identity, project|
             body = Legion::Gaia::Routes.json_object(request: request)
             evidence = Legion::Gaia::Routes.concept_feedback(
               body: body, concept_id: params[:concept_id], forgetting: verb == :delete
             )
             halt 400, json_error('invalid_feedback', 'invalid concept feedback or confirmation') unless evidence
 
+            evidence[:project] = project unless project.nil?
             result = Legion::Gaia.record_concept_feedback(identity: identity, **evidence)
-            view = Legion::Gaia::Disclosure.feedback_view(result: result, outcome: evidence[:outcome])
+            view = Legion::Gaia::Disclosure.feedback_view(result: result, outcome: evidence[:outcome], project: project)
             json_response(view, status_code: view[:recorded] ? 200 : 409)
           end
         end
       end
 
       def register_goal_feedback_route(app:, **)
-        register_owner_route(app: app, verb: :post, path: '/api/gaia/goals/:goal_id/feedback') do |identity|
+        register_owner_route(app: app, verb: :post, path: '/api/gaia/goals/:goal_id/feedback') do |identity, project|
           body = Legion::Gaia::Routes.json_object(request: request)
           goal_id = params[:goal_id]
           unless Legion::Gaia::Routes.goal_feedback?(body: body, goal_id: goal_id)
@@ -304,14 +368,16 @@ module Legion
 
           evidence = body.slice(:outcome, :evidence_id)
           evidence[:confirm] = true if body[:outcome] == 'forgotten'
+          evidence[:project] = project unless project.nil?
           result = Legion::Gaia.record_goal_feedback(identity: identity, goal_id: goal_id, **evidence)
-          view = Legion::Gaia::Disclosure.feedback_view(result: result, outcome: body[:outcome])
+          view = Legion::Gaia::Disclosure.feedback_view(result: result, outcome: body[:outcome], project: project)
           json_response(view, status_code: view[:recorded] ? 200 : 409)
         end
       end
 
       def register_mind_routes(app:, **)
         register_mind_route(app: app)
+        register_dream_route(app: app)
         register_concepts_route(app: app)
         register_detail_route(app: app)
         register_concept_feedback_route(app: app)
@@ -377,6 +443,7 @@ module Legion
         register_buffer_route(app: app)
         register_sessions_route(app: app)
         register_teams_webhook_route(app: app)
+        Legion::Gaia::Channels::Slack::WebhookHandler.register(app: app)
         register_ingest_route(app: app)
         register_bond_terminate_route(app: app)
         register_partner_report_route(app: app)
@@ -502,9 +569,8 @@ module Legion
           unless content.is_a?(String) && !content.strip.empty?
             halt 400, json_error('missing_content', 'text content is required')
           end
-          metadata = Legion::Gaia::Routes.ingest_metadata(body: body)
+          metadata = Legion::Gaia::Routes.owner_input(body: body, project: project)
           halt 400, json_error('invalid_input', 'invalid turn identifiers') unless metadata
-          metadata[:project] = project if project
 
           frame = Legion::Gaia::InputFrame.new(
             content: content, channel_id: :api, content_type: :text,
@@ -546,7 +612,8 @@ module Legion
 
       class << self
         private :register_helpers, :register_endpoints,
-                :register_owner_route, :register_mind_route, :register_goal_feedback_route, :register_mind_routes,
+                :register_owner_route, :register_mind_route, :register_dream_route,
+                :register_goal_feedback_route, :register_mind_routes,
                 :register_concepts_route, :register_detail_route, :register_concept_feedback_route,
                 :register_status_route, :register_ticks_route, :register_channels_route,
                 :register_buffer_route, :register_sessions_route, :register_teams_webhook_route,

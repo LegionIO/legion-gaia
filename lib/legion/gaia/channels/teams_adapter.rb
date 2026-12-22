@@ -53,11 +53,16 @@ module Legion
           return unless identity
 
           conversation = activity['conversation'] || activity[:conversation] || {}
+          conversation_id = conversation['id'] || conversation[:id]
+          activity_id = activity['id'] || activity[:id]
+          reply = activity.fetch('replyToId') { activity[:replyToId] }
+          return unless reply.nil? || valid_reply?(reference: reply, activity_id: activity_id, room: conversation_id)
+
           text = activity['text'] || activity[:text] || ''
           text = strip_mention(text, activity)
 
           conversation_store.store_from_activity(activity: activity)
-          log.debug("TeamsAdapter translated inbound activity_id=#{activity['id'] || activity[:id]}")
+          log.debug("TeamsAdapter translated inbound activity_id=#{activity_id}")
 
           Legion::Gaia::InputFrame.new(
             content: text.strip,
@@ -70,10 +75,11 @@ module Legion
               source_type: :human_direct,
               salience: 0.9,
               **build_intent_metadata(content: text.strip),
-              conversation_id: conversation['id'] || conversation[:id],
+              conversation_id: conversation_id,
               tenant_id: identity[:tenant_id],
-              activity_id: activity['id'] || activity[:id],
-              exchange_id: activity['id'] || activity[:id],
+              activity_id: activity_id,
+              exchange_id: activity_id,
+              **(reply ? { in_reply_to: reply } : {}),
               activity_type: activity['type'] || activity[:type]
             }
           )
@@ -154,6 +160,15 @@ module Legion
         end
 
         private
+
+        def valid_reply?(reference:, activity_id:, room:)
+          return false if reference == activity_id
+
+          [reference, activity_id, room].all? do |id|
+            id.is_a?(String) && id.bytesize.between?(1, 256) && id.valid_encoding? &&
+              id.strip == id && !id.match?(/[[:cntrl:]]/)
+          end
+        end
 
         def strip_mention(text, activity)
           recipient = activity['recipient'] || activity[:recipient] || {}

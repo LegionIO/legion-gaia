@@ -23,6 +23,34 @@ RSpec.describe Legion::Gaia::Channels::Teams::WebhookHandler do
   end
 
   describe '#handle' do
+    context 'with a prior delivered response' do
+      include_context 'a verified GAIA partnership'
+
+      let(:person) { 'teams:tid-1:oid-1' }
+
+      it 'correlates a native reply once without treating its new activity ID as the old response' do
+        2.times { submit(text: 'The rollback check helped.', thread: 'conv-1') }
+        submit(text: 'Can we ship?', id: 'decision', thread: 'conv-1')
+        offer = advice(id: 'decision', thread: 'conv-1')
+        receipt = { adjustment_ids: offer.fetch(:partner_directives).map { |item| item[:id] },
+                    conversation_id: 'conv-1', exchange_id: 'decision', response_id: 'bot-activity',
+                    delivery_status: :sent, context_key: offer.dig(:selected, :context_key) }
+        result = Legion::Gaia.record_response_applied(identity: person, advisory_id: offer.fetch(:advisory_id),
+                                                      applied: receipt)
+        expect(result).to include(recorded: true, durable: true)
+
+        activity = message_activity.merge('text' => 'The rollback check did not help.', 'replyToId' => 'bot-activity')
+        options = { request_body: Legion::JSON.dump(activity), auth_header: 'Bearer verified-token' }
+        expect(Legion::Gaia).not_to receive(:respond)
+        expect(handler.handle(**options)).to include(status: 200, ingested: true, learned: true)
+        expect(Legion::Gaia.partner_observations.last).to include(identity: person, in_reply_to: 'bot-activity',
+                                                                  observed_exchange_id: 'act-1')
+        expect(handler.handle(**options)).to include(status: 409, ingested: false, reason: :duplicate)
+        expect(Legion::Gaia::ResponseAttribution.status_for(identity: person)).to include(completed: 1)
+        expect(report).to include(observations: 4, selected_goal: nil)
+      end
+    end
+
     context 'with message activity' do
       it 'translates and returns success' do
         expect(Legion::Gaia).to receive(:ingest).once.and_return(ingested: true, learned: true)

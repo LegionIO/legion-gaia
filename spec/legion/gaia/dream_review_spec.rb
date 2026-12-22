@@ -46,6 +46,23 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
     store.read(identity: person).fetch(:contexts).find { |row| row[:key] == key }
   end
 
+  # The second goal contributes checks alongside the real release agenda.
+  # Leave approval, packing, journaling and Executive admission on their normal paths.
+  def active_pursuit(criteria:, steps: [], **)
+    need = { id: 'sample', topic: 'Records', source: 'explicit', kind: 'need', value: 'Review the dates.' }
+    pursuit = { need_id: need[:id], status: 'active', stage: 'work', objective: 'Compare dates.',
+                criteria: criteria, steps: steps }
+    allow(described_class.mind).to receive(:dream_profile).and_wrap_original do |read, **args|
+      profile = read.call(**args)
+      next unless profile
+
+      partner = profile.partnership
+      combined = partner.report.merge(concepts: [need], pursuits: [pursuit], selected_pursuit: pursuit)
+      allow(partner).to receive(:report).and_return(combined)
+      profile
+    end
+  end
+
   def review
     host = described_class.registry.tick_host_for(identity: person)
     host.set_mode(mode: :dormant_active)
@@ -138,6 +155,91 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
     end
   end
 
+  it 'keeps an approved release check alongside the distinct steps of another active pursuit' do
+    with_sources(reference, check) do
+      goal = teach
+      criterion = 'Compare the dates.'
+      step = 'Review the sample.'
+      active_pursuit(criteria: [criterion], steps: [criterion, step])
+      expect(review.dig(:results, :dream_narration)).to include(success: true)
+      current = prompts.fetch(0).fetch(:current)
+      expect(current[:next_checks]).to eq([criterion, step, Legion::Gaia::Mind::Preparation::STEPS.fetch('rollback')])
+      expect(context_state[:pending_release_check]).to include(goal_id: goal[:id], revision: goal[:revision])
+      receipt = context_state.fetch(:dream_reviews).fetch(0)
+      expect(receipt[:fingerprints]).to eq(current.transform_values { |items| store.digest(parts: items) })
+      expect(receipt[:disposition]).to eq('proposed')
+      expect(Legion::LLM).to have_received(:chat).once
+    end
+  end
+
+  it 'accepts the release check when the prompt budget skips an oversized intervening step' do
+    with_sources(reference, check) do
+      goal = teach
+      criterion = '日付を確認する。'
+      active_pursuit(criteria: [criterion], steps: ['記録' * 150])
+      limits = { dream_prompt_bytes: 512 }
+      Legion::Settings.with_overlay(extensions: { agentic: { language: { narrator: limits } } }) { review }
+      current = prompts.fetch(0).fetch(:current)
+      expect(current[:questions]).to contain_exactly(a_string_including('approved', 'rollback'))
+      expect(current[:next_checks]).to eq([criterion, Legion::Gaia::Mind::Preparation::STEPS.fetch('rollback')])
+      expect(context_state[:pending_release_check]).to include(goal_id: goal[:id])
+    end
+  end
+
+  it 'cannot authorize a release from a pursuit check when only the approved question survived' do
+    with_sources(reference, check) do
+      teach
+      active_pursuit(criteria: ['Compare the dates.'])
+      limits = { dream_item_limit: 1 }
+      Legion::Settings.with_overlay(extensions: { agentic: { language: { narrator: limits } } }) { review }
+      current = prompts.fetch(0).fetch(:current)
+      expect(current[:questions]).to contain_exactly(a_string_including('approved', 'rollback'))
+      expect(current[:next_checks]).to eq(['Compare the dates.'])
+      expect(context_state[:pending_release_check]).to be_nil
+      expect(context_state[:dream_reviews]).to contain_exactly(include(disposition: 'reviewed'))
+    end
+  end
+
+  it 'rejects a mixed review whose pursuit changed during narration' do
+    with_sources(reference, check) do
+      teach
+      steps = ['Compare the dates.']
+      active_pursuit(criteria: [], steps: steps)
+      during_narration << -> { steps << 'Verify the time zone.' }
+      expect(review).to include(status: :skipped, reason: :stale_dream)
+      expect(context_state[:pending_release_check]).to be_nil
+      expect(context_state[:dream_reviews]).to be_nil
+      expect(jobs).to be_empty
+    end
+  end
+
+  it 'does not treat a matching pursuit step as a release agenda' do
+    with_sources(reference, check) do
+      submit(text: 'I prefer short answers.', project: project)
+      step = Legion::Gaia::Mind::Preparation::STEPS.fetch('rollback')
+      active_pursuit(criteria: [step])
+      expect(review.dig(:results, :dream_narration)).to include(success: true)
+      expect(prompts.fetch(0).dig(:current, :next_checks)).to eq([step])
+      expect(prompts.fetch(0).fetch(:current)).not_to have_key(:questions)
+      expect(context_state[:pending_release_check]).to be_nil
+    end
+  end
+
+  it 'rejects a receipt when the check digest omits part of the packed input' do
+    with_sources(reference, check) do
+      teach
+      active_pursuit(criteria: ['Compare the dates.'])
+      allow(described_class.mind).to receive(:commit_review).and_wrap_original do |commit, entry:, **args|
+        step = Legion::Gaia::Mind::Preparation::STEPS.fetch('rollback')
+        partial = entry[:fingerprints].merge(next_checks: store.digest(parts: [step]))
+        commit.call(entry: entry.merge(fingerprints: partial), **args)
+      end
+      expect(review).to include(success: false, status: :stale)
+      expect(context_state[:pending_release_check]).to be_nil
+      expect(context_state[:dream_reviews]).to be_nil
+    end
+  end
+
   it 'recovers one check for Executive, retiring it independently of subsequent narrations' do
     with_sources(reference, check) do
       goal = teach
@@ -150,6 +252,7 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
       expect(context_state[:pending_release_check]).to be_nil
       expect(described_class.decide(identity: person, project: project, task: task))
         .to include(method: 'fixture_replay')
+      expect(report(project: project).dig(:activity, :work)).to include(focus: 'rollback', method: 'fixture_replay')
       review
       expect(prompts.last.dig(:current, :outcomes)).not_to be_empty
       expect(prompts.last.dig(:current, :next_checks)).to include(a_string_including('replay a representative fixture'))
@@ -158,6 +261,7 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
       expect(report(project: project)).to include(observations: 1, selected_goal: goal)
     end
     expect(described_class.decide(identity: person, project: project, task: task)[:method]).to be_nil
+    expect(report(project: project).dig(:activity, :work)).not_to have_key(:method)
   end
 
   it 'explains the private clock and pending work immediately after a restart without waking a job' do
@@ -175,7 +279,10 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
       expect(status[:work]).to include(status: :eligible, reason: :release_check, pending_measurements: 1)
       expect(context_state).to have_key(:pending_release_check)
       expect(report(project: 'other').dig(:activity, :dream)).to include(reason: :no_signal, reviews: 0)
-      expect(Legion::JSON.dump(status)).not_to include('rollback', 'Dandelion', 'fingerprints', 'operation_id')
+      expect(status[:work]).to include(focus: 'rollback')
+      labels_removed = status.merge(work: status[:work].except(:focus))
+      expect(Legion::JSON.dump(labels_removed)).not_to include('rollback', 'Dandelion', 'fingerprints', 'operation_id',
+                                                               'goal_id', 'fixture', 'content', 'previous reader')
       expect(Legion::LLM).to have_received(:chat).once
     end
     expect(report(project: project).dig(:activity, :dream, :reviews)).to eq(0)

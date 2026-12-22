@@ -217,6 +217,7 @@ RSpec.describe Legion::Gaia::Mind do
     submit(text: 'Can we ship?', id: 'attempt', project: 'a')
     suggestion = advice(id: 'attempt')
     applied = { adjustment_ids: suggestion[:partner_directives].map { |d| d[:id] },
+                context_key: suggestion.dig(:selected, :context_key),
                 response_id: 'reply', delivery_status: 'sent', conversation_id: 'c', exchange_id: 'attempt' }
     result = Legion::Gaia.record_response_applied(
       identity: person, advisory_id: suggestion[:advisory_id], applied: applied
@@ -243,8 +244,12 @@ RSpec.describe Legion::Gaia::Mind do
       proposal = advice(id: "request-#{i}")
       ids = proposal.fetch(:partner_directives).map { |item| item[:id] }
       expect(ids.length).to eq(2)
-      receipt = { adjustment_ids: ids, response_id: "reply-#{i}", delivery_status: 'returned' }
-      Legion::Gaia.record_response_applied(identity: person, advisory_id: proposal[:advisory_id], applied: receipt)
+      receipt = { adjustment_ids: ids, response_id: "reply-#{i}", delivery_status: 'returned',
+                  conversation_id: 'c', exchange_id: "request-#{i}",
+                  context_key: proposal.dig(:selected, :context_key) }
+      expect(Legion::Gaia.record_response_applied(identity: person, advisory_id: proposal[:advisory_id],
+                                                  applied: receipt))
+        .to include(durable: true)
       submit(text: text, in_reply_to: "reply-#{i}")
       expect(report[:selected_goal]).to eq(prior_goal)
       expect(report[:preferences]).to eq('verbosity' => 'detailed')
@@ -451,7 +456,8 @@ RSpec.describe Legion::Gaia::Mind do
     proposal = advice(id: 'e1')
     id = proposal.fetch(:advisory_id)
     directive_id = proposal.fetch(:partner_directives).first.fetch(:id)
-    receipt = { conversation_id: 'c', exchange_id: 'e1', response_id: 'r1', adjustment_ids: [directive_id] }
+    receipt = { conversation_id: 'c', exchange_id: 'e1', response_id: 'r1', adjustment_ids: [directive_id],
+                context_key: proposal.dig(:selected, :context_key) }
     expect(Legion::Gaia.record_response_applied(identity: person, advisory_id: id, applied: receipt))
       .to include(reason: :not_delivered)
     result = Legion::Gaia.record_response_applied(

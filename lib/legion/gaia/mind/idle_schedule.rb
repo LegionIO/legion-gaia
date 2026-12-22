@@ -19,6 +19,24 @@ module Legion
           scheduled_projects(state: @store.read(identity: identity)).map { |row| row.slice(:context_key, :clock) }
         end
 
+        # Inspect exactly one owner's saved clock. Never fall back to the
+        # last active project or create a new context on a manual request.
+        def requested_dream_schedule(identity:, project:, runtime:, **)
+          return { reason: :invalid_project } unless valid_project?(project)
+
+          key = project ? @store.digest(parts: ['project', project]) : Legion::Gaia::Mind::Experience::GLOBAL
+          state = @store.read(identity: identity)
+          row = scheduled_projects(state: state).find { |item| item[:context_key] == key }
+          return { reason: :no_signal } unless row
+
+          context = state[:contexts].find { |item| item[:key] == key }
+          return { reason: :confirmation_required } if review_held?(context: context)
+
+          live = runtime.call(identity: identity, context_key: key)
+          activity = dream_activity(context: context, schedule: row, view: nil, live: live)
+          row.slice(:context_key, :clock).merge(activity.slice(:reason, :next_due_at))
+        end
+
         def advance_idle_clock(identity:, context_key:, clock:, **)
           return unless clock
 

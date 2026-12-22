@@ -74,6 +74,11 @@ module Legion
         return { recorded: false, reason: :invalid_event_key } unless valid_event_key?(replay_key)
         return { recorded: false, reason: :contained } unless @store.authorized?(identity: identity, capability: :learn)
 
+        origin = { identity: identity, conversation: conversation_id, project: project,
+                   submitted: metadata[:submitted_exchange_id] }
+        prior = legacy_input(**origin)
+        return prior if prior
+
         recover_exposures(identity: identity)
         retry_digest = @store.digest(parts: [project, content]) if replay_key
         unless @store.observed?(identity: identity, event: event, replay_key: replay_key)
@@ -81,6 +86,9 @@ module Legion
         end
         result = @store.update(identity: identity, event: event, replay_key: replay_key,
                                retry_digest: retry_digest) do |state, token|
+          prior = legacy_input(**origin, state: state)
+          next prior if prior
+
           profile = experience(state, project, references: references)
           next { recorded: false, reason: :project_capacity } unless profile
 
@@ -182,7 +190,7 @@ module Legion
         return { recorded: false, reason: :invalid_feedback } unless valid && valid_project?(project)
 
         @store.feedback(identity: identity, kind: 'goal', evidence_id: evidence_id,
-                        outcome: outcome, confirm: confirm) do |state, token|
+                        outcome: outcome, confirm: confirm, project: project) do |state, token|
           profile = experience(state, project)
           next { recorded: false, reason: :project_capacity } unless profile
 
@@ -215,6 +223,7 @@ module Legion
 
       def cache_turn(identity, key, turn, result)
         discard_turns(identity, context_key: turn[:key]) if result[:history_changed]
+        discard_domain_counts!(owner: key.first, turn: turn)
         turn[:generation] = result[:generation]
         @turns[key] = turn
         limit = Legion::Settings[:gaia][:tick][:signal_capacity]

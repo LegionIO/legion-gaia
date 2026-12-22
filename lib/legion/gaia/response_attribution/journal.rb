@@ -176,7 +176,7 @@ module Legion
             raise IOError, 'invalid feedback progress' unless valid_effect_plan?(receipt: receipt)
 
             evidence = receipt[:feedback_evidence]
-            receipt[:feedback_evidence] = Legion::Gaia::Correction.screened(payload: evidence) if evidence
+            receipt[:feedback_evidence] = Legion::Gaia::Correction.screened(payload: evidence, stored: true) if evidence
           end
 
           [snapshot, entry[:updated_at].to_s, entry[:id].to_i]

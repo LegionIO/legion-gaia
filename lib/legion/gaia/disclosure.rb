@@ -3,6 +3,9 @@
 require 'legion/logging/helper'
 require 'legion/apollo/local'
 require 'legion/gaia/tracker_persistence'
+require 'legion/extensions/agentic/language/partner_signals'
+require 'legion/extensions/agentic/memory/partner_knowledge'
+require 'legion/gaia/mind/preparation'
 
 module Legion
   module Gaia
@@ -13,7 +16,7 @@ module Legion
       include Legion::Logging::Helper
 
       SUMMARY_FIELDS = %i[available storage observations preferences task_preferences capability imprint
-                          anticipations fingerprint personality activity bootstrap].freeze
+                          anticipations fingerprint personality].freeze
       DECISION_FIELDS = %i[task focus method reason status scores choice reasons].freeze
       PREPARATION_FIELDS = %i[goal_id revision task focus question first_check method evidence_count attempts
                               successes status].freeze
@@ -22,6 +25,14 @@ module Legion
                        next_action topic objective benefit stage approach attempts verified steps criteria replans
                        outcome why constraint_count forget_pending hold_capacity paused review_basis].freeze
       UNDERSTANDING_FIELDS = %i[status reason interpreted fallback].freeze
+      PROJECT_SCOPES = { goals: 'standing', decision: 'standing', activity: 'current_project',
+                         bootstrap: 'current_project', pending_actions: 'current_project' }.freeze
+      PROJECT_GOAL_LABELS = {
+        status: %w[proposed active blocked completed abandoned ready].freeze,
+        stage: %w[plan work verify feedback closed].freeze,
+        kind: %w[prevention skill_gap inquiry preparation].freeze,
+        outcome: %w[helpful unhelpful resolved cancelled forgotten retry].freeze
+      }.freeze
 
       def mind_summary(identity:, project: nil, conversation_id: nil, **)
         return { available: false, reason: :contained } unless Legion::Gaia.private_capability?(capability: :read)
@@ -35,9 +46,10 @@ module Legion
           current = Legion::Gaia.mind_report(identity: identity, project: project, **query)
           return current.slice(:available, :reason) unless current[:available] == true
 
-          view = view.except(:activity, :bootstrap).merge(current.slice(:activity, :bootstrap))
+          view[:scopes] = PROJECT_SCOPES
         end
-        view.merge!((current || report).slice(:pending_actions)) if conversation_id
+        fields = conversation_id ? %i[activity bootstrap pending_actions] : %i[activity bootstrap]
+        view.merge!((current || report).slice(*fields))
         view[:understanding] = report[:understanding].slice(*UNDERSTANDING_FIELDS) if report[:understanding].is_a?(Hash)
         view[:decision] = report[:decision]&.slice(*DECISION_FIELDS) if report.key?(:decision)
         if report.key?(:preparations)
@@ -45,6 +57,25 @@ module Legion
         end
         view[:vetoes] = Array(report[:vetoes]).map { |row| row.slice(:domain, :focus) } if report.key?(:vetoes)
         relationship_view(report: report, view: view)
+      end
+
+      # Dedicated owner controls address one project at a time. Its records
+      # expose only the IDs needed for action, recognized labels and counts.
+      def owner_records(identity:, project: nil, **)
+        return mind_summary(identity: identity) if project.nil?
+        return { available: false, reason: :contained } unless Legion::Gaia.private_capability?(capability: :read)
+
+        report = Legion::Gaia.mind_report(identity: identity, project: project)
+        return report.slice(:available, :reason) unless report[:available]
+
+        view = { available: true }
+        %i[concepts hypotheses].each do |key|
+          view[key] = Array(report[key]).filter_map { |row| project_concept(row: row, tentative: key == :hypotheses) }
+        end
+        %i[goals pursuits].each do |key|
+          view[key] = Array(report[key]).filter_map { |row| project_goal(row: row) }
+        end
+        view
       end
 
       def concept_view(row:, tentative:, **)
@@ -68,7 +99,7 @@ module Legion
         view
       end
 
-      def feedback_view(result:, outcome:, **)
+      def feedback_view(result:, outcome:, project: nil, **)
         view = result.slice(:recorded, :reason)
         return view unless result[:recorded] == true
         return view if %w[forgotten kept].include?(outcome.to_s)
@@ -77,14 +108,53 @@ module Legion
         if result[:goal]
           # A mutation receipt may predate a new hold on a prerequisite.
           # Only the current scoped read can disclose the draft.
-          view[:goal] = goal_view(row: result[:goal])&.except(:artifact)
+          view[:goal] = project ? project_goal(row: result[:goal]) : goal_view(row: result[:goal])&.except(:artifact)
         elsif result[:concept]
-          view[:concept] = concept_view(row: result[:concept], tentative: result[:concept][:tentative] == true)
+          row = result[:concept]
+          tentative = row[:tentative] == true
+          view[:concept] = if project
+                             project_concept(row: row, tentative: tentative)
+                           else
+                             concept_view(row: row, tentative: tentative)
+                           end
         end
         view.compact
       end
 
       private
+
+      def project_record(row:)
+        return unless row.is_a?(Hash) && row[:id].is_a?(String) && row[:id].match?(/\A[0-9a-f]{64}\z/)
+        return if row[:scope] && row[:scope].to_s != 'project'
+
+        view = { id: row[:id], scope: 'project', evidence_count: evidence_count(row: row) }
+        %i[forget_pending hold_capacity paused verified].each do |field|
+          view[field] = row[field] if [true, false].include?(row[field])
+        end
+        view
+      end
+
+      def project_concept(row:, tentative:)
+        view = project_record(row: row)
+        return unless view && row[:scope].to_s == 'project'
+        return unless Legion::Extensions::Agentic::Memory::PartnerKnowledge::KINDS.include?(row[:kind])
+
+        view.merge(kind: row[:kind], tentative: tentative)
+      end
+
+      def project_goal(row:)
+        view = project_record(row: row)
+        return unless view
+
+        PROJECT_GOAL_LABELS.each do |field, allowed|
+          view[field] = row[field] if allowed.include?(row[field])
+        end
+        signals = Legion::Extensions::Agentic::Language::PartnerSignals
+        view[:focus] = row[:focus] if signals::FOCI.key?(row[:focus])
+        view[:domain] = row[:domain] if signals::DOMAINS.include?(row[:domain])
+        view[:method] = row[:method] if Legion::Gaia::Mind::Preparation::METHODS.key?(row[:method])
+        view
+      end
 
       def relationship_view(report:, view:)
         %i[concepts hypotheses].each do |key|

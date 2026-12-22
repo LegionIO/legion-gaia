@@ -79,6 +79,7 @@ module Legion
         end
 
         def applied_rejection(proposal:, applied:, ids:)
+          return :correlation_mismatch unless delivery_bound?(proposal: proposal, applied: applied)
           return :missing_applied_ids if ids.values.all?(&:empty?)
           return :unselected_ids unless ids.all? do |field, values|
             (values - Array(proposal[:selected][field]).map(&:to_s)).empty?
@@ -92,6 +93,19 @@ module Legion
           end
 
           nil
+        end
+
+        # Dispatch checks the proposal before a reply exists. Only the final
+        # receipt can bind its wire ID and all three matching turn references.
+        def delivery_bound?(proposal:, applied:)
+          return true unless proposal[:dialogue_scope] && proposal[:selection]
+
+          issuer = proposal[:selection][:agent_id]
+          return false unless issuer && issuer == Legion::Gaia.agent_id
+
+          %i[conversation_id exchange_id context_key response_id].all? do |field|
+            Legion::Gaia::Mind::Store.valid_id?(value: applied[field])
+          end
         end
 
         def delivered_receipt(proposal:, applied:, ids:)

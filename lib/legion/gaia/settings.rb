@@ -26,6 +26,8 @@ module Legion
       # Restore historical snapshots independently of current admission or read limits.
       MIND_PROJECT_LIMIT = 32
       BEHAVIOR_EVIDENCE_LIMIT = 32
+      # Receipts written before admission limits were configurable used this ceiling.
+      CORRECTION_BYTES_LIMIT = 2048
 
       module_function
 
@@ -79,7 +81,8 @@ module Legion
           pursue_goals: true, ask_for_confirmation: true, show_milestones: true,
           turn_salience: 0.9, route_salience: 0.8,
           follow_up: { max_threads: 32, max_episodes: 96 },
-          attribution: { max_proposals: 128, max_recent_receipts: 128, max_corrections: 128 },
+          attribution: { max_proposals: 128, max_recent_receipts: 128, max_corrections: 128,
+                         max_correction_bytes: CORRECTION_BYTES_LIMIT },
           evidence: { max_choices: 128, max_outcomes: 128, min_attempts: 2, min_competence: 0.5 },
           context: {
             max_projects: MIND_PROJECT_LIMIT, max_grants: 16, max_prior_goals: 4, max_recalled: 6,
@@ -111,7 +114,7 @@ module Legion
 
       def default_channels(**)
         {
-          cli: { enabled: true },
+          cli: { enabled: true, review_wait_timeout: 300.0, review_poll_interval: 1.0 },
           teams: { enabled: false, app_id: nil, default_conversation_id: nil, jwks_cache_ttl: 3600 },
           slack: { enabled: false, signing_secret: nil, bot_token: nil, default_webhook: nil }
         }
@@ -136,6 +139,12 @@ module Legion
           enabled: true,
           quiet_hours: { enabled: false, schedule: [] },
           priority_override: :urgent,
+          priority_values: { critical: 1.0, urgent: 0.8, normal: 0.5, low: 0.2, ambient: 0.0 },
+          behavioral_thresholds: { critical: 0.0, urgent: 0.0, normal: 0.3, low: 0.5, ambient: 0.7 },
+          threshold_modifier: 0.3,
+          idle_window: 3600,
+          presence_ttl: 120,
+          max_pending_per_owner: 5,
           delay_queue_max: 100,
           max_delay: 14_400
         }

@@ -41,14 +41,15 @@ module Legion
       # @param traces   [Array, nil] episodic/semantic trace hashes from lex-agentic-memory
       # @param preferences [Array, nil] PreferenceProfile directives with :source and :content
       # @return [Array<Hash>] at most MAX_WORKING_MEMORY_SLOTS slot hashes, sorted by score desc
-      def build(identity:, synapses: nil, traces: nil, preferences: nil, conversation_id: nil, context_key: nil, **)
+      def build(identity:, synapses: nil, traces: nil, preferences: nil, conversation_id: nil, context_key: nil,
+                task: nil, **)
         identity_str = identity.to_s
         return [] if identity_str.empty?
         return [] if Legion::Gaia::BondRegistry.blocked?(identity: identity_str)
 
         preferences ||= preferences_for(identity: identity_str)
         traces = scoped_traces(identity: identity_str, conversation_id: conversation_id, traces: traces,
-                               context_key: context_key)
+                               context_key: context_key, task: task)
         rejected_ids = rejected_source_ids(traces: traces)
 
         candidates = synapse_candidates(identity: identity_str, synapses: synapses)
@@ -90,7 +91,7 @@ module Legion
         end
       end
 
-      def scoped_traces(identity:, conversation_id:, traces:, context_key: nil, **)
+      def scoped_traces(identity:, conversation_id:, traces:, context_key: nil, task: nil, **)
         corrections = Legion::Gaia::ResponseAttribution.corrections_for(identity: identity,
                                                                         context_key: context_key,
                                                                         conversation_id: conversation_id)
@@ -98,11 +99,12 @@ module Legion
         scoped = entries.filter_map do |entry|
           next unless entry.is_a?(Hash)
 
-          trace = entry[:trace] || entry
+          trace = entry.fetch(:trace, entry)
           next unless trace.is_a?(Hash) && Array(trace[:domain_tags]).include?("partner:#{identity}")
 
-          payload = Legion::Gaia::Correction.screened(payload: trace[:content_payload])
+          payload = Legion::Gaia::Correction.screened(payload: trace[:content_payload], stored: true)
           next if payload.is_a?(Hash) && payload.fetch(:context_key, 'global') != (context_key || 'global')
+          next unless Legion::Gaia::Correction.applies_to_task?(trace: trace, payload: payload, task: task)
 
           scope = payload[:conversation_id] if payload.is_a?(Hash)
           next if scope && scope.to_s != conversation_id.to_s

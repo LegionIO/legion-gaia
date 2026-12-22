@@ -30,6 +30,15 @@ RSpec.describe Legion::Gaia::Settings do
       expect(Legion::Settings[:gaia][:proactive][:max_per_day]).to eq(3)
     end
 
+    it 'accepts fractional CLI polling intervals up to the review timeout' do
+      Legion::Settings.with_overlay(gaia: { channels: { cli: { review_poll_interval: 0.25 } } }) do
+        cli = Legion::Settings[:gaia][:channels][:cli]
+        expect(cli).to include(review_wait_timeout: 300.0, review_poll_interval: 0.25)
+        expect(described_class.validate_cli!(policy: cli)).to be_nil
+        expect(described_class.validate_cli!(policy: cli.merge(review_wait_timeout: 0.25))).to be_nil
+      end
+    end
+
     it 'rejects invalid policies before a decision can treat missing limits as permissive' do
       invalid = [
         { tick: false }, { tick: { signal_capacity: 0 } }, { tick: { signal_capacity: 1001 } },
@@ -42,18 +51,33 @@ RSpec.describe Legion::Gaia::Settings do
         { learning: { context: { pending_removals: 0 } } }, { learning: { context: { pending_measurements: 129 } } },
         { learning: { follow_up: { max_threads: 129 } } }, { learning: { follow_up: { max_episodes: 129 } } },
         { learning: { attribution: { max_proposals: 0 } } }, { learning: { attribution: { max_corrections: false } } },
+        { learning: { attribution: { max_correction_bytes: 0 } } },
+        { learning: { attribution: { max_correction_bytes: 2049 } } },
+        { learning: { attribution: { max_correction_bytes: 12.5 } } },
         { learning: { attribution: { max_recent_receipts: -1 } } }, { learning: { attribution: nil } },
         { learning: { evidence: { min_competence: Float::NAN } } }, { learning: { evidence: { max_choices: -1 } } },
         { behavior: { max_evidence: 3, min_confirmations: 4 } }, { behavior: { min_confirmations: 1 } },
         { behavior: { dampened_confidence: 0.3 } }, { behavior: { emotion_weight: Float::INFINITY } },
         { behavior: { success_threshold: 0.5 } }, { behavior: { failure_threshold: 0.6 } },
         { persistence: { flush_interval: 0 } }, { absence: { min_intervals: 0 } }, { absence: { enabled: 'yes' } },
+        { notifications: { presence_ttl: -1 } }, { notifications: { max_delay: -1 } },
+        { notifications: { delay_queue_max: 1.5 } }, { notifications: { max_pending_per_owner: -1 } },
+        { notifications: { priority_values: { low: -0.1 } } },
+        { notifications: { behavioral_thresholds: { normal: 1.1 } } },
+        { notifications: { priority_values: { urgent: Float::NAN } } },
+        { notifications: { behavioral_thresholds: nil } }, { notifications: { idle_window: 0 } },
+        { notifications: { threshold_modifier: Float::INFINITY } }, { notifications: { threshold_modifier: -0.1 } },
         { partner: { min_observations: 0 } }, { partner: { identity_decay_interval_seconds: -1 } },
         { partner: { identity_decay_rate: Float::NAN } }, { partner: { direct_address_weight: -1 } },
         { learning: { show_milestones: 'true' } }, { learning: { ask_for_confirmation: nil } },
         { proactive: { max_pending: -1 } }, { knowledge: { retrieval_min_confidence: Float::NAN } },
         { persistence: { follow_up_threads: 129 } }, { persistence: { follow_up_episodes: -1 } },
         { channels: { teams: { jwks_cache_ttl: 3601 } } }, { tick: { signal_history_capacity: 101 } },
+        { channels: false }, { channels: { cli: false } }, { channels: { cli: { review_wait_timeout: 0 } } },
+        { channels: { cli: { review_wait_timeout: Float::INFINITY } } },
+        { channels: { cli: { review_poll_interval: Float::NAN } } },
+        { channels: { cli: { review_poll_interval: '1' } } }, { channels: { cli: { review_poll_interval: -1 } } },
+        { channels: { cli: { review_poll_interval: 0 } } }, { channels: { cli: { review_poll_interval: 301 } } },
         { output: { slack_max_length: 0 } }, { output: { suggest_channel_switch: 'false' } },
         { gut: { synapse_limit: 129 } }, { advisory: { max_tool_predictions: -1 } }
       ]
@@ -83,8 +107,8 @@ RSpec.describe Legion::Gaia::Settings do
       expect(Legion::Settings[:extensions][:tick][:heartbeat_interval]).to eq(1)
     end
 
-    it 'has cli channel enabled by default' do
-      expect(settings.dig(:channels, :cli, :enabled)).to be true
+    it 'enables the CLI with a five-minute review timeout and one-second polling' do
+      expect(settings[:channels][:cli]).to include(enabled: true, review_wait_timeout: 300.0, review_poll_interval: 1.0)
     end
 
     it 'enables useful in-band prompts while keeping external outreach and elapsed decay opt-in' do

@@ -26,6 +26,19 @@ module Legion
           capability == :read || policy.allowed?(agent_id: @agent_id, capability: capability)
         end
 
+        # Standalone Gut may inspect explicitly supplied local evidence. A
+        # hosted suggestion or draft also requires live access to this Mind.
+        def advisory_access?(identity:, **)
+          return false unless Legion::Gaia::Mind::Store.valid_id?(value: identity.to_s)
+
+          config = Legion::Settings[:gaia]
+          return false unless config[:enabled] == true && config[:learning][:enabled] == true
+          return false if shutdown_pending? || Legion::Gaia::BondRegistry.blocked?(identity: identity)
+          return true unless started?
+
+          !router_mode? && %i[read reason learn].all? { |capability| private_capability?(capability: capability) }
+        end
+
         # Resolve live state only after Runner admits the task. Count it with
         # active heartbeats so shutdown cannot close the store during inference.
         def with_goal_context(tick:, started_at:, operation_id: nil, prepare_only: false, task_id: nil, **)

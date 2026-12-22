@@ -12,8 +12,9 @@ RSpec.describe Legion::Gaia::PhaseWiring do
   end
   let(:previous) { { memory_consolidation: { status: :deferred, reason: :background_decay_actor } } }
   let(:receipt) { { maintained_at: Time.now.utc, total: 10, pruned: 2 }.freeze }
+  let(:boot) { { agent_id: 'agent-a', generation: Object.new.freeze }.freeze }
 
-  before { allow(Legion::Gaia).to receive(:agent_id).and_return('agent-a') }
+  before { allow(Legion::Gaia).to receive(:memory_snapshot_scope).and_return(boot) }
 
   it 'receives actual Tick budget and elapsed seconds in the full active schedule' do
     tick = Object.new.extend(Legion::Extensions::Tick::Runners::Orchestrator)
@@ -32,20 +33,29 @@ RSpec.describe Legion::Gaia::PhaseWiring do
     expect(regulator.regulate(tick_results: fields)).to include(signals: {}, previous_cognitive_health: 0.2)
   end
 
-  it 'uses one completed same-agent maintenance receipt only once per registry' do
+  it 'uses a maintenance receipt once for the active boot and keeps the generation out of phase state' do
     allow(Legion::Extensions::Agentic::Memory::Trace).to receive(:last_maintenance_summary)
-      .with(agent_id: 'agent-a').and_return(receipt)
+      .with(**boot).and_return(receipt)
     handler = handlers.fetch(:homeostasis_regulation)
     first = handler.call(state: {}, signals: [], prior_results: previous)
     second = handler.call(state: {}, signals: [], prior_results: previous)
     expect(first[:signals]).to have_key(:memory_health)
     expect(second[:signals]).not_to have_key(:memory_health)
+    expect(phase_state[:maintenance]).to eq(agent_id: 'agent-a', maintained_at: receipt[:maintained_at])
     expect(previous[:memory_consolidation]).to eq(status: :deferred, reason: :background_decay_actor)
+  end
+
+  it 'leaves maintenance deferred without a current Memory binding' do
+    allow(Legion::Gaia).to receive(:memory_snapshot_scope).and_return(nil)
+    expect(Legion::Extensions::Agentic::Memory::Trace).not_to receive(:last_maintenance_summary)
+    result = handlers.fetch(:homeostasis_regulation).call(state: {}, signals: [], prior_results: previous)
+    expect(result[:signals]).not_to have_key(:memory_health)
+    expect(phase_state).not_to have_key(:maintenance)
   end
 
   it 'retries when regulation did not consume a completed receipt' do
     allow(Legion::Extensions::Agentic::Memory::Trace).to receive(:last_maintenance_summary)
-      .with(agent_id: 'agent-a').and_return(receipt)
+      .with(**boot).and_return(receipt)
     handler = handlers.fetch(:homeostasis_regulation)
     allow(regulator).to receive(:regulate).and_return({ success: false })
     failed = handler.call(state: {}, signals: [], prior_results: previous)

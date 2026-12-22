@@ -46,6 +46,24 @@ RSpec.describe Legion::Gaia, 'evidence for active decisions' do
     expect(familiarity(submit(text: 'Review the code.', project: 'red'))).to eq(0.0)
   end
 
+  it 'clears only the revoked task count on already queued turns for that owner and project' do
+    prompt = 'Review the release.'
+    inputs = [[person, 'red', prompt], [person, 'blue', prompt], ['another', 'red', prompt],
+              [person, 'red', 'Review this pull request.']]
+    fresh = inputs.map { |user, project, text| submit(text: text, user: user, project: project) }
+    queued = inputs + [[person, 'red', 'Stop checking rollback for releases.']]
+    queued.each_with_index do |(identity, project, content), index|
+      accepted = described_class.observe_turn(identity: identity, project: project, content: content,
+                                              conversation_id: 'c', exchange_id: "queued-#{index}")
+      expect(accepted[:observed]).to be(true)
+    end
+    ticks = Array.new(queued.length) { described_class.heartbeat }
+    expect(ticks.map { |tick| tick[:exchange_id] }).to eq(queued.each_index.map { |index| "queued-#{index}" })
+    expect(ticks.map { |tick| familiarity(tick) }).to eq([0.0, 0.01, 0.01, 0.01, 0.0])
+    expect(score(ticks.first)).to eq(score(fresh.first))
+    expect(score(ticks[1])).to be < score(fresh[1])
+  end
+
   it 'keeps true exposure counts when a temporary Affect setting saturates early' do
     prompt = 'Review the release.'
     turns = Legion::Settings.with_overlay(extensions: { agentic: { affect: { emotion: {

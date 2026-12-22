@@ -49,8 +49,8 @@ RSpec.describe Legion::Gaia::NotificationGate do
       expect(gate.evaluate(frame: frame_normal)).to eq(:delay)
     end
 
-    it 'returns :delay for low priority' do
-      expect(gate.evaluate(frame: frame_low)).to eq(:delay)
+    it 'keeps an unreachable low priority out of the delay queue' do
+      expect(gate.evaluate(frame: frame_low)).to eq(:withheld)
     end
 
     it 'returns :deliver for urgent priority (priority override)' do
@@ -174,6 +174,102 @@ RSpec.describe Legion::Gaia::NotificationGate do
       allow(gate.schedule_evaluator).to receive(:quiet?).and_return(false)
       expect(gate.evaluate(frame: blocked)).to eq(:discard)
       expect(gate.process_delayed).to be_empty
+      expect(gate.pending_count).to eq(0)
+    end
+  end
+
+  describe 'scoped decisions' do
+    subject(:gate) { described_class.new }
+
+    let(:alice) { frame_normal.with(metadata: { identity: 'alice' }) }
+    let(:bob) { frame_normal.with(metadata: { identity: 'bob' }) }
+
+    before { Legion::Gaia::BondRegistry.reset! }
+    after { Legion::Gaia::BondRegistry.reset! }
+
+    it 'never upgrades a quiet notification or delays an impossible priority indefinitely' do
+      %w[Available Busy DoNotDisturb].each do |state|
+        gate.update_presence(availability: state, identity: 'alice')
+        %i[ambient low].each do |priority|
+          expect(gate.evaluate(frame: alice.with(metadata: alice.metadata.merge(priority: priority)))).to eq(:withheld)
+        end
+        %i[urgent critical].each do |priority|
+          expect(gate.evaluate(frame: alice.with(metadata: alice.metadata.merge(priority: priority)))).to eq(:deliver)
+        end
+        expect(gate.evaluate(frame: alice)).to eq(state == 'Available' ? :deliver : :delay)
+        expect(gate.evaluate(frame: bob)).to eq(:deliver)
+      end
+    end
+
+    it 'keeps behavioral evidence local to the original owner and channel' do
+      gate.update_behavioral(identity: 'alice', channel_id: :cli, arousal: 1.0, idle_seconds: 0)
+      expect(gate.evaluate(frame: alice)).to eq(:delay)
+      expect(gate.evaluate(frame: alice.with(channel_id: :teams))).to eq(:deliver)
+      expect(gate.evaluate(frame: bob)).to eq(:deliver)
+      gate.erase_identity!(identity: 'alice')
+      expect(gate.evaluate(frame: alice)).to eq(:deliver)
+    end
+
+    it 'derives reachability from the configured thresholds, including for previously normal work' do
+      policy = { behavioral_thresholds: { low: 0.2, normal: 0.6, ambient: 0.0 } }
+      local = described_class.new(settings: { notifications: policy })
+      local.update_behavioral(identity: 'alice', arousal: 0.0)
+      expect(local.evaluate(frame: alice)).to eq(:withheld)
+      expect(local.evaluate(frame: alice.with(metadata: alice.metadata.merge(priority: :low)))).to eq(:deliver)
+      expect(local.evaluate(frame: alice.with(metadata: alice.metadata.merge(priority: :ambient)))).to eq(:deliver)
+      expect(gate.evaluate(frame: alice)).to eq(:deliver)
+      expect(gate.evaluate(frame: frame_low)).to eq(:withheld)
+    end
+
+    it 'keeps quiet hours, presence and owner pause independent of behavioral value' do
+      local = described_class.new(settings: { notifications: { priority_values: { low: 1.0 } } })
+      low = alice.with(metadata: alice.metadata.merge(priority: 'low'))
+      allow(local.schedule_evaluator).to receive(:quiet?).and_return(true)
+      expect(local.evaluate(frame: low)).to eq(:delay)
+      allow(local.schedule_evaluator).to receive(:quiet?).and_return(false)
+      local.update_presence(identity: 'alice', availability: 'DoNotDisturb')
+      expect(local.evaluate(frame: low)).to eq(:delay)
+      local.update_presence(identity: 'alice', availability: 'Available')
+      expect(local.evaluate(frame: low)).to eq(:deliver)
+      Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
+        expect(local.evaluate(frame: low)).to eq(:paused)
+      end
+    end
+
+    it 'discards expired entries even if the schedule is still quiet' do
+      start = Time.utc(2026, 1, 5, 12)
+      allow(Time).to receive(:now).and_return(start)
+      allow(gate.schedule_evaluator).to receive(:quiet?).and_return(true)
+      gate.enqueue(frame: alice)
+      allow(Time).to receive(:now).and_return(start + gate.delay_queue.max_delay)
+      expect(gate.process_delayed).to be_empty
+      expect(gate.pending_count).to eq(0)
+      allow(gate.schedule_evaluator).to receive(:quiet?).and_return(false)
+      expect(gate.process_delayed).to be_empty
+    end
+
+    it 'expires status per device without forgetting a second owner' do
+      start = Time.utc(2026, 1, 5, 12)
+      allow(Time).to receive(:now).and_return(start)
+      gate.update_presence(availability: 'Busy', identity: 'alice', channel_id: :cli)
+      expect(gate.evaluate(frame: alice)).to eq(:delay)
+      allow(Time).to receive(:now).and_return(start + Legion::Settings[:gaia][:notifications][:presence_ttl])
+      gate.update_presence(availability: 'Offline', identity: 'bob', channel_id: :cli)
+      expect(gate.evaluate(frame: alice)).to eq(:deliver)
+      expect(gate.evaluate(frame: bob)).to eq(:delay)
+    end
+
+    it 'never resumes a paused personal reply after priority changes or a restart' do
+      gate.enqueue(frame: alice)
+      Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
+        expect(gate.process_delayed).to be_empty
+        expect(gate.pending_count).to eq(0)
+        urgent = alice.with(metadata: alice.metadata.merge(priority: :critical))
+        expect(gate.evaluate(frame: urgent)).to eq(:paused)
+      end
+      gate.clear
+      expect(gate.enqueue(frame: alice)).to eq(:retired)
+      expect(gate.evaluate(frame: alice)).to eq(:retired)
       expect(gate.pending_count).to eq(0)
     end
   end

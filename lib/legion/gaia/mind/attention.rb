@@ -83,7 +83,7 @@ module Legion
           task = TASKS.find { |key| key.to_s == turn[:observed_domain] }
           return unless task
 
-          if turn[:signals].any? { |signal| signal[:veto] || signal[:kind] == 'revoked' }
+          if domain_revoked?(turn: turn)
             context[:domain_counts]&.delete(task)
             return
           end
@@ -91,6 +91,23 @@ module Legion
           counts = context[:domain_counts] ||= {}
           turn[:domain_count] = counts.fetch(task, 0)
           counts[task] = turn[:domain_count] + 1
+        end
+
+        def domain_revoked?(turn:, **)
+          turn[:signals].any? { |signal| signal[:veto] || signal[:kind] == 'revoked' }
+        end
+
+        # Invalidate the queued projection only after the revocation commits.
+        # Keep the human event available for the other independent measurements.
+        def discard_domain_counts!(owner:, turn:, **)
+          return if turn[:routing_only] || !domain_revoked?(turn: turn)
+
+          scope = turn.values_at(:key, :observed_domain)
+          @turns.each do |key, queued|
+            next unless key.first == owner && queued.values_at(:key, :observed_domain) == scope
+
+            queued.delete(:domain_count)
+          end
         end
       end
     end

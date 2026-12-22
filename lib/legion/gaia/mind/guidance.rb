@@ -50,7 +50,7 @@ module Legion
           end
           items << prompt if prompt
           { scope: profile.context[:key], dialogue_scope: dialogue, revision: partner.revision,
-            preferences: as_slots(preferences, identity), items: items,
+            task: turn&.dig(:domain), preferences: as_slots(preferences, identity), items: items,
             directives: directions_for(profile, turn, preferences) }
         end
 

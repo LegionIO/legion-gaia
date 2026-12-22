@@ -25,6 +25,28 @@ RSpec.describe Legion::Gaia, 'applied advice and delivered responses' do
                                             applied: applied.merge(overrides))
   end
 
+  it 'requires the original turn and a usable wire ID before crediting ordinary hosted guidance' do
+    key = described_class.observe_turn(**turn, content: 'I prefer short answers.').fetch(:context_key)
+    proposal = offer(context_key: key)
+    issuer = { advisory_id: proposal.fetch(:advisory_id), identity: person }
+    receipt = { conversation_id: 'thread', exchange_id: 'original', context_key: key, response_id: 'reply',
+                adjustment_ids: [proposal.fetch(:partner_directives).first.fetch(:id)], delivery_status: :sent }
+    %i[conversation_id exchange_id context_key response_id].each do |field|
+      expect(described_class.record_response_applied(**issuer, applied: receipt.except(field)))
+        .to include(recorded: false, reason: :correlation_mismatch)
+    end
+    [nil, :reply, '  ', 'unknown', 'x' * 513].each do |value|
+      expect(described_class.record_response_applied(**issuer, applied: receipt.merge(response_id: value)))
+        .to include(recorded: false, reason: :correlation_mismatch)
+    end
+    expect(described_class.record_response_applied(**issuer, applied: receipt.merge(agent_id: 'another-agent')))
+      .to include(recorded: false, reason: :correlation_mismatch)
+    expect(ledger.status_for(identity: person)).to include(pending: 0)
+    expect(described_class.record_response_applied(**issuer,
+applied: receipt)).to include(recorded: true, durable: true)
+    expect(described_class.record_response_applied(**issuer, applied: receipt)).to include(reason: :duplicate_receipt)
+  end
+
   it 'invalidates a delayed proposal only when the selected scoped guidance changes' do
     Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
     Legion::Settings.with_overlay(gaia: { learning: { show_milestones: false } }) do
@@ -39,6 +61,32 @@ RSpec.describe Legion::Gaia, 'applied advice and delivered responses' do
       expect(described_class.advisory_current?(**args)).to be(false)
       expect(deliver(proposal)).to include(recorded: false, reason: :correlation_mismatch)
       expect(ledger.status_for(identity: person)).to include(pending: 0)
+    end
+  end
+
+  { 'release_review' => false, 'length' => true }.each do |domain, shared|
+    it "uses the #{domain} correction in the same task and respects its scope across tasks after restart" do
+      Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
+      key = described_class.observe_turn(**turn, content: 'I prefer short answers.').fetch(:context_key)
+      expect(deliver(offer(context_key: key))).to include(durable: true)
+      submit(text: 'Wrong answer', in_reply_to: 'wire-reply', thread: 'thread', project: 'blue',
+             corrected_constraint: { budget_tokens: 3 }, domain: domain)
+      restart
+
+      { 'release_review' => 'Can we ship this release?', 'debugging' => 'Debug this failure.' }.each do |task, text|
+        result = described_class.observe_turn(identity: person, conversation_id: 'thread', exchange_id: task,
+                                              project: 'blue', content: text)
+        expect(result).to include(observed: true, context_key: key, task: task)
+        applies = task == 'release_review' || shared
+        prompt = offer(context_key: key, exchange: task).fetch(:system_prompt)
+        expect(prompt.include?('budget_tokens: 3')).to be(applies)
+        stats = { conversation_id: 'thread', context_key: key, domain: task, length_tokens: 4 }
+        expect(Legion::Gaia::Gut.check(identity: person, draft_stats: stats)).to include(conflict: applies)
+        expect(Legion::Gaia::Gut.check(identity: person, draft_stats: stats.merge(length_tokens: 3)))
+          .to eq(conflict: false)
+        expect(Legion::Gaia::Gut.check(identity: person, draft_stats: stats.merge(context_key: 'global')))
+          .to eq(conflict: false)
+      end
     end
   end
 

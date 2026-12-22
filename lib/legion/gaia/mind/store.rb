@@ -32,6 +32,22 @@ module Legion
 
         private
 
+        def legacy_feedback_conflict(identity:, state:, event:, project_key:)
+          return unless project_key
+          return unless observed?(identity: identity, event: event)
+
+          token = digest(parts: event)
+          matches = state.fetch(:contexts).select do |row|
+            row[:reference_epoch] == token || Array(row.dig(:knowledge, :seen)).include?(token) ||
+              Array(row.dig(:agenda, :recent)).include?(token) ||
+              Array(row.dig(:agenda, :goals)).any? { |goal| goal[:closed_by] == token }
+          end
+          return { recorded: false, reason: :ambiguous_legacy_feedback } unless matches.one?
+          return unless matches.first[:key] == project_key
+
+          { recorded: false, reason: :duplicate }
+        end
+
         def valid_state?(state, key)
           return false unless state.is_a?(Hash) && state[:schema].eql?(Legion::Gaia::Mind::Store::SCHEMA)
           return false unless digest_key?(key) && state[:owner] == key && state[:generation] == generation(key)
@@ -78,6 +94,7 @@ module Legion
 
         def valid_work_state?(context:)
           return false if context.key?(:eligibility_revision) && !digest_key?(context[:eligibility_revision])
+          return false if context.key?(:goal_retry_revision) && !digest_key?(context[:goal_retry_revision])
 
           Legion::Gaia::Mind::ReleaseCheck.valid?(context: context) &&
             Legion::Extensions::Agentic::Executive::GoalManagement::WorkCycle.valid_operation?(context: context) &&
@@ -307,11 +324,17 @@ module Legion
         end
 
         # Pausing collection leaves a narrow path for confirmed owner removals.
-        def feedback(identity:, kind:, evidence_id:, outcome:, confirm:, **, &)
+        def feedback(identity:, kind:, evidence_id:, outcome:, confirm:, project: nil, **)
           raise ArgumentError, 'invalid feedback kind' unless %w[concept goal].include?(kind)
 
           removal = outcome.to_s == 'forgotten' && confirm == true
-          transact(identity: identity, event: [kind, evidence_id], removal: removal, &)
+          event = [kind, evidence_id]
+          project_key = digest(parts: ['project', project]) if project
+          marker = project_key ? [*event, project_key] : event
+          transact(identity: identity, event: marker, removal: removal) do |state, token|
+            legacy_feedback_conflict(identity: identity, state: state, event: event, project_key: project_key) ||
+              yield(state, token)
+          end
         end
 
         def transact(identity:, event:, replay_key: nil, retry_digest: nil, removal: false, **)

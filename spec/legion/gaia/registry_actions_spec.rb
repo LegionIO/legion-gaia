@@ -33,10 +33,14 @@ RSpec.describe Legion::Gaia::Routes, 'live owner confirmations' do
     Legion::JSON.load(response.body)[:data]
   end
 
-  def actions(thread: 'room', **scope)
-    response = client.get("http://localhost/api/gaia/mind?conversation_id=#{thread}", owner(**scope))
+  def read_mind(thread: 'room', **scope)
+    response = client.get("http://localhost/api/gaia/mind?conversation_id=#{thread}&project=spoofed", owner(**scope))
     expect(response.status).to eq(200)
-    summary = Legion::JSON.load(response.body).fetch(:data).fetch(:pending_actions)
+    Legion::JSON.load(response.body).fetch(:data)
+  end
+
+  def actions(thread: 'room', **scope)
+    summary = read_mind(thread: thread, **scope).fetch(:pending_actions)
     expect(summary[:lifetime]).to eq('current_session')
     expect(Legion::JSON.dump(summary)).not_to include('PrivateActionMarker', 'SecretPrediction', 'expected_outcome')
     summary.fetch(:items)
@@ -54,6 +58,109 @@ RSpec.describe Legion::Gaia::Routes, 'live owner confirmations' do
     report = item.slice(:prediction_id, :intention_id, :source_exchange_id)
     report.merge!(outcome: outcome, actual: actual, confirmation: 'human_observed')
     post(id: id, cognitive_outcome: report, **)&.fetch(:cognitive_outcome, nil)
+  end
+
+  def resolve(project:, goal_id:, status:)
+    data = Legion::JSON.dump({ outcome: 'resolved', evidence_id: 'shared-evidence' })
+    headers = owner(project: project).merge('CONTENT_TYPE' => 'application/json', input: data)
+    response = client.post("http://localhost/api/gaia/goals/#{goal_id}/feedback", headers)
+    expect(response.status).to eq(status)
+    Legion::JSON.load(response.body).fetch(:data)
+  end
+
+  it 'keeps identical client input and feedback labels independent between trusted projects across a restart' do
+    goals = {}
+    %w[north south].zip(%w[rollback upgrade]).each do |project, focus|
+      receipt = post(id: 'same', scope: { project: project }, project: 'other',
+                     content: "For releases, always check #{focus} first.")
+      expect(receipt).to include(exchange_id: 'same', learned: true)
+      Legion::Gaia.heartbeat
+      goal = report(project: project).fetch(:selected_goal)
+      goals[project] = goal.fetch(:id)
+      url = "http://localhost/api/gaia/goals/#{goal[:id]}"
+      detail = client.get(url, owner(project: project))
+      expect(detail.status).to eq(200)
+      expect(Legion::JSON.load(detail.body).dig(:data, :goal))
+        .to include(scope: 'project', focus: focus, evidence_count: 1)
+      expect(client.get(url, owner(project: 'unused')).status).to eq(404)
+      expect(resolve(project: 'unused', goal_id: goal[:id], status: 409)).to include(recorded: false)
+      expect(resolve(project: project, goal_id: goal[:id], status: 200))
+        .to include(recorded: true, goal: include(id: goal[:id], status: 'completed'))
+    end
+    restart
+    goals.each do |project, id|
+      expect(post(id: 'same', scope: { project: project }, status: 409)).to include(reason: 'duplicate')
+      expect(resolve(project: project, goal_id: id, status: 409)).to include(reason: 'duplicate')
+    end
+    expect(report[:observations]).to eq(2)
+  end
+
+  it 'honors an existing unqualified feedback marker only in its original proven scope' do
+    post(id: 'before', scope: { project: 'north' }, content: 'For releases, always check rollback first.')
+    Legion::Gaia.heartbeat
+    previous = report(project: 'north').fetch(:selected_goal)
+    store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+    # Earlier hosts wrote the unsuffixed marker while operating on a project.
+    prior = store.feedback(identity: person, kind: 'goal', evidence_id: 'shared-evidence',
+                           outcome: 'resolved', confirm: false) do |state, token|
+      profile = Legion::Gaia::Mind::Experience.new(store: store, state: state, project: 'north')
+      profile.agenda.conclude(goal_id: previous[:id], kind: 'resolved', token: token)
+    end
+    expect(prior[:recorded]).to be(true)
+    restart
+    %w[north south].each do |project|
+      post(id: 'later', scope: { project: project }, content: 'For releases, always check upgrade first.')
+      Legion::Gaia.heartbeat
+      goal = report(project: project).fetch(:selected_goal)
+      status = project == 'north' ? 409 : 200
+      answer = resolve(project: project, goal_id: goal[:id], status: status)
+      expect(answer[:recorded]).to be(project == 'south')
+      expect(answer[:reason]).to eq('duplicate') if project == 'north'
+    end
+  end
+
+  it 'rejects a legacy project retry before interpretation and admits an independently bound project' do
+    submit(id: 'old', thread: 'room', project: 'north', text: 'hello')
+    restart
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    expect(Legion::LLM).not_to receive(:structured)
+    expect(post(id: 'old', scope: { project: 'north' }, status: 409)).to include(reason: 'duplicate')
+    allow(Legion::LLM).to receive(:started?).and_return(false)
+    expect(post(id: 'old', scope: { project: 'south' })).to include(learned: true, exchange_id: 'old')
+    expect(report[:observations]).to eq(2)
+  end
+
+  it 'leaves a historical occurrence uncredited if its project evidence has expired' do
+    %w[old recent].each { |id| submit(id: id, thread: 'room', project: 'north', text: 'hello') }
+    restart
+    expect(post(id: 'old', scope: { project: 'north' }, status: 409)).to include(reason: 'ambiguous_legacy_input')
+    expect(report[:observations]).to eq(2)
+  end
+
+  it 'distinguishes standing records from the authenticated project without exposing its private goal' do
+    scope = { project: 'private-project' }
+    post(id: 'standing', content: 'For releases, always check rollback first.')
+    Legion::Gaia.heartbeat
+    post(id: 'project', scope: scope, content: 'For releases, always check upgrade first.')
+    Legion::Gaia.heartbeat
+
+    standing = read_mind
+    expect(standing.dig(:activity, :work)).to include(active_goals: 1, focus: 'rollback')
+    expect(standing).not_to have_key(:scopes)
+    current = read_mind(**scope)
+    expect(current[:scopes]).to include(goals: 'standing', decision: 'standing', activity: 'current_project')
+    expect(current.dig(:activity, :work)).to include(active_goals: 1, focus: 'upgrade')
+    expect(current[:selected_goal]).to eq(standing[:selected_goal])
+    expect(current[:decision]).to eq(standing[:decision])
+    expect(Legion::JSON.dump(current)).not_to include('private-project', 'always check upgrade')
+    expect(read_mind(project: 'unused').dig(:activity, :work).slice(:focus, :method)).to be_empty
+    Legion::Settings.with_overlay(gaia: { learning: { pursue_goals: false } }) do
+      expect(read_mind(**scope).dig(:activity, :work).slice(:focus, :method)).to be_empty
+    end
+    post(id: 'withdraw', scope: scope, content: 'Stop checking upgrade for releases.')
+    withdrawn = read_mind(**scope)
+    expect(withdrawn.dig(:activity, :work).slice(:focus, :method)).to be_empty
+    expect(withdrawn[:selected_goal]).to eq(standing[:selected_goal])
   end
 
   it 'grades two independent predictions in reverse order and rejects retries without exposing observations' do

@@ -106,6 +106,12 @@ RSpec.describe Legion::Gaia::Channels::SlackAdapter do
       expect(adapter.deliver(rendered_content: { text: 'private', channel: 'C67890' })).to eq({ error: :no_bot_token })
     end
 
+    it 'withholds a reply if its bound destination is missing instead of delivering to a default webhook' do
+      frame = Legion::Gaia::OutputFrame.new(content: 'reply', channel_id: :slack, in_reply_to: 'lost')
+      rendered = adapter.translate_outbound(output_frame: frame)
+      expect(adapter.deliver(rendered_content: rendered)).to eq(error: :no_target_channel)
+    end
+
     context 'with bot_token and no webhook (Fix 3: deliver_via_api)' do
       subject(:adapter) { described_class.new(bot_token: 'xoxb-test') }
 

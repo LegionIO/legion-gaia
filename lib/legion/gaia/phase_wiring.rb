@@ -368,17 +368,22 @@ module Legion
       end
 
       # The background actor owns decay. Accept its most recent completed
-      # measurement once, only for the same agent's public store.
+      # measurement once, only for this boot's public store.
       def maintenance_measurement(context:, phase:, **)
         state = context[:maintenance_state]
         return unless state && phase.is_a?(Hash) && phase[:status] == :deferred
         return unless phase[:reason] == :background_decay_actor
         return if private_tick?(context: context)
 
-        agent = Legion::Gaia.agent_id
+        boot = Legion::Gaia.memory_snapshot_scope
+        return unless boot && boot[:generation]
+
+        agent = boot[:agent_id]
         return unless Legion::Gaia::Mind::Store.valid_id?(value: agent)
 
-        summary = Legion::Extensions::Agentic::Memory::Trace.last_maintenance_summary(agent_id: agent)
+        summary = Legion::Extensions::Agentic::Memory::Trace.last_maintenance_summary(
+          agent_id: agent, generation: boot[:generation]
+        )
         return unless summary && summary[:maintained_at].is_a?(Time)
         return if state[:agent_id] == agent && state[:maintained_at] && state[:maintained_at] >= summary[:maintained_at]
 
@@ -459,7 +464,7 @@ module Legion
 
       def apply_memory_influence!(state:, traces:, selected_trace:, **)
         if selected_trace.is_a?(Hash)
-          payload = Legion::Gaia::Correction.screened(payload: selected_trace[:content_payload])
+          payload = Legion::Gaia::Correction.screened(payload: selected_trace[:content_payload], stored: true)
           content = payload.is_a?(Hash) ? payload.fetch(:corrected_constraint, payload[:content]) : payload
           state[:curiosity][:top_question] = content if content.is_a?(String)
         end
@@ -1149,7 +1154,7 @@ module Legion
         return false if current_turn_trace?(trace: trace, query: query)
         return true if Array(trace[:domain_tags]).map(&:to_s).intersect?(query[:domains])
 
-        payload = Legion::Gaia::Correction.screened(payload: trace[:content_payload])
+        payload = Legion::Gaia::Correction.screened(payload: trace[:content_payload], stored: true)
         content = if payload.is_a?(Hash)
                     payload.values_at(:content, :text, :value, :summary, :corrected_constraint).join(' ')
                   else

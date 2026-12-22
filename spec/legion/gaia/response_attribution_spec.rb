@@ -461,6 +461,23 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     expect(store.rows.values.first[:content]).not_to include(marker)
   end
 
+  it 'preserves a durable correction through a lower admission quota and rejects a new oversized one' do
+    budget = { budget_tokens: 90 }
+    propose
+    deliver
+    expect(feedback(corrected_constraint: budget)).to include(claimed: true)
+    described_class.reset!
+    with_attribution(max_correction_bytes: 8) do
+      expect(described_class.from_apollo(store: store)).to be(true)
+      receipt = described_class.corrections_for(identity: 'alice', conversation_id: 'c1').first
+      expect(receipt.dig(:content_payload, :corrected_constraint)).to eq(budget)
+      propose(advisory_id: 'a2', exchange_id: 'e2')
+      deliver(advisory_id: 'a2')
+      result = feedback(advisory_id: 'a2', feedback_id: 'f2', corrected_constraint: budget)
+      expect(result).to include(claimed: false, reason: :invalid_constraint)
+    end
+  end
+
   it 'screens legacy nested fields on hydration without losing a real token budget' do
     marker = 'C' * 64
     propose

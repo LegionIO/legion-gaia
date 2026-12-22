@@ -66,6 +66,24 @@ RSpec.describe Legion::Gaia::Channels::TeamsAdapter do
       expect(frame.metadata[:activity_type]).to eq('message')
     end
 
+    it 'separates a native reply from the identity of this message and ignores unrelated hints' do
+      input = base_activity.merge('replyToId' => 'prior-activity', 'in_reply_to' => 'unrelated')
+      frame = adapter.translate_inbound(raw_input: input)
+      expect(frame.metadata).to include(in_reply_to: 'prior-activity', exchange_id: 'activity-1',
+                                        conversation_id: 'conv-1', tenant_id: 'tid-1')
+      expect(adapter.translate_inbound(raw_input: input.except('replyToId')).metadata).not_to have_key(:in_reply_to)
+    end
+
+    it 'rejects malformed and self-referential native reply IDs before storing a reference' do
+      [false, {}, ' ', "line\nbreak", 'x' * 257, 'activity-1'].each do |reference|
+        expect(adapter.translate_inbound(raw_input: base_activity.merge('replyToId' => reference))).to be_nil
+      end
+      reply = base_activity.merge('replyToId' => 'prior-activity')
+      expect(adapter.translate_inbound(raw_input: reply.except('id'))).to be_nil
+      expect(adapter.translate_inbound(raw_input: reply.except('conversation'))).to be_nil
+      expect(adapter.conversation_store.size).to eq(0)
+    end
+
     it 'scopes the native identity and preserves real exchange correlation' do
       frame = adapter.translate_inbound(raw_input: base_activity)
       expect(frame.to_signal).to include(identity: 'teams:tid-1:oid-1',

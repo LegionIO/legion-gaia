@@ -24,16 +24,14 @@ module Legion
 
           partner = profile.partnership
           report = partner.report
-          facts = report[:concepts].reject { |row| row[:forget_pending] || row[:paused] }
           plan = profile.agenda.review
-          evidence = dream_agenda(profile: profile, goal: plan[:selected])
-          review, = dream_review(profile: profile, goal: plan[:selected], owner: state[:owner], evidence: evidence,
+          agenda = dream_agenda(profile: profile, goal: plan[:selected])
+          review, = dream_review(profile: profile, goal: plan[:selected], owner: state[:owner], evidence: agenda,
                                  pursue: pursue)
-          add_dream_observations!(facts: facts, report: report, evidence: evidence)
-          preferences = profile.preferences.map { |domain, row| "#{domain} preference is #{row[:value]}" }
-          evidence[:preferences] = preferences unless preferences.empty?
+          evidence = dream_evidence(profile: profile, report: report, agenda: agenda)
           return if evidence.empty?
 
+          preferences = evidence.fetch(:preferences, [])
           scope = @store.digest(parts: [partner.scope, state[:history_epoch], plan[:vetoes], preferences, review])
           revision = review_input(profile: profile, scope: scope, goal: plan[:selected], evidence: evidence)
           prior = scheduled_projects(state: state).find { |row| row[:context_key] == context_key }
@@ -88,6 +86,17 @@ module Legion
         end
 
         private
+
+        # Keep the approved agenda separate from the pursuit's criteria and
+        # steps. Both preview and commit must build the same combined input.
+        def dream_evidence(profile:, report:, agenda:, **)
+          evidence = agenda.transform_values(&:dup)
+          facts = report[:concepts].reject { |row| row[:forget_pending] || row[:paused] }
+          add_dream_observations!(facts: facts, report: report, evidence: evidence)
+          preferences = profile.preferences.map { |domain, row| "#{domain} preference is #{row[:value]}" }
+          evidence[:preferences] = preferences unless preferences.empty?
+          evidence
+        end
 
         def add_dream_observations!(facts:, report:, evidence:, **)
           return if facts.empty?

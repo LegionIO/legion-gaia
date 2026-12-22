@@ -25,15 +25,8 @@ module Legion
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
           return nil unless Legion::Gaia.started?
 
-          config = Legion::Settings[:gaia]
-          return {} if Legion::Gaia.router_mode? || config[:enabled] != true || config[:learning][:enabled] != true
-          return {} unless %i[read reason learn].all? do |capability|
-            Legion::Gaia.private_capability?(capability: capability)
-          end
-
           identity = human_identity(caller: caller)
-          return {} unless identity
-          return {} if Legion::Gaia::BondRegistry.blocked?(identity: identity)
+          return {} unless Legion::Gaia.advisory_access?(identity: identity)
 
           build_advisory(identity: identity, conversation_id: conversation_id, context_key: context_key,
                          exchange_id: exchange_id || value_for(hash: caller, key: :exchange_id))
@@ -65,7 +58,8 @@ module Legion
         slots = if Legion::Gaia::BondRegistry.partner?(identity: identity)
                   Legion::Gaia::PartnerModel.build(
                     identity: identity, traces: tick&.dig(:results, :memory_retrieval, :traces),
-                    preferences: context[:preferences], context_key: context[:scope], conversation_id: conversation_id
+                    preferences: context[:preferences], context_key: context[:scope], conversation_id: conversation_id,
+                    task: context[:task]
                   )
                 else
                   []

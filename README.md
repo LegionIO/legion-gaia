@@ -8,10 +8,12 @@ Start with the [offline restart example](examples/earned_individuality.rb) in th
 
 ## Watch a goal emerge from a conversation
 
-These optional checks need a sibling `LegionIO` checkout that includes the GAIA smoke scripts. They use disposable storage,
-signed synthetic users and recorded or scripted model responses.
+From `legion-gaia`, change to the sibling `LegionIO` checkout to run these
+optional host checks. They use disposable storage, signed synthetic users
+and recorded or scripted model responses.
 
 ```sh
+cd ../LegionIO
 bundle exec ruby scripts/gaia_conversation_smoke.rb --rehearsal
 bundle exec ruby scripts/gaia_initiative_smoke.rb
 ```
@@ -40,8 +42,9 @@ bundle exec ruby examples/earned_individuality.rb --interactive
 ```
 
 The [restart proof](examples/earned_individuality.rb) starts agents in parallel on a new database,
-trains them, then restarts them in fresh Ruby processes. Each agent gets two idle heartbeats before either
-person asks “The queue field changed. Can we ship this release?” GAIA chooses both the risk
+trains them, then restarts them in fresh Ruby processes. Each agent prepares one check
+per person and verifies that another idle heartbeat adds nothing. Both people ask
+“The queue field changed. Can we ship this release?” GAIA chooses both the risk
 and the method. The example runs the selected check against a new, deliberately incompatible
 record. Use `--json` to inspect the goal IDs and measurements.
 
@@ -68,6 +71,18 @@ To verify scheduled execution in a running host, inspect the Executive task for
 `Legion::Extensions::Agentic::Executive::Runners::Goals` and function `advance`.
 The timer reports submission. The Executive task records the outcome when Data is
 connected and the runner and function are registered.
+
+When the host enforces RBAC, private jobs run as a worker with the active
+GAIA agent ID. GAIA assigns itself no roles. Grant that worker execute
+permission for the jobs the deployment allows.
+
+| Job | Resource |
+| --- | --- |
+| Advance an approved goal | `runners/agentic/executive/runners/goals/advance` |
+| Review an idle period | `runners/agentic/language/runners/dream/review` |
+
+Verify the effective worker assignments. A missing grant leaves work
+uncredited. The host does not substitute the human's permissions.
 
 See [How learning works](examples/earned_individuality/README.md) for decision rules, direct Ruby
 integration, scope, storage and failure behavior.
@@ -118,8 +133,8 @@ GAIA turns channel input, extension runners, memory, notification policy, and ro
 one continuously ticking agent runtime:
 
 - Boots the cognitive runtime, discovers available agentic extensions, and wires phase handlers.
-- Drains inbound CLI, Microsoft Teams, Slack, and API input into a bounded sensory buffer.
-- Runs active-tick and dream-cycle phase pipelines through [`lex-tick`](https://github.com/LegionIO/LegionIO).
+- Accepts authenticated API turns, Teams activities and eligible Slack direct messages through registered adapters. The CLI adapter also accepts in-process input.
+- Runs active-tick and dream-cycle phase pipelines through [`lex-tick`](https://github.com/LegionIO/lex-tick).
 - Normalizes every phase result with stable `status` and `elapsed_ms` metadata for UI and logs.
 - Routes responses locally or through a hub-and-spoke GAIA router.
 - Applies schedule, presence, and behavioral notification gates before delivery.
@@ -171,11 +186,39 @@ observations still starts a new person at zero. Accepted contacts update the
 installation receipt and private relationship in one local transaction.
 A repeated exchange, a generated reply or an idle heartbeat adds nothing.
 
+With the host running, use `legion gaia mind` to inspect preferences and
+standing goals. Set `GOAL_ID` to an ID from that report and run
+`legion gaia goal "$GOAL_ID"` to inspect its status and evidence. A pursuit
+also has a stage, a rationale and any reviewed result. In
+`legion gaia mind --json`, check `decision.reasons` for why a particular
+check won. The equivalent command group under the service CLI is `legionio ai gaia`.
+
 An authenticated owner can inspect `GET /api/gaia/mind`. The `imprint` field
 shows that person's observation count, stage and multiplier. `bootstrap` reports
 counts of authorized references and typed preferences. `activity.dream` and
-`activity.work` show current timing, waiting reasons and recent outcomes.
-The host binds the project independently of text in a request.
+`activity.work` show timing, status, waiting reasons and the last outcome.
+Dream status also includes the review count.
+
+If Dispatch queues a goal but the worker rejects it before the runner starts,
+`activity.work` reports `waiting`, the reason `backoff`, the last outcome
+`rejected` and a UTC `next_due_at`. The same work waits 60 seconds by default.
+Set `extensions.agentic.executive.goal_management.retry_seconds` to change
+the interval. If Dispatch declines to queue the job, the next heartbeat
+can try again immediately.
+
+The host binds the project independently of text in a request. With a trusted
+project, `scopes` identifies the standing `goals` and `decision` alongside
+project-specific `activity`, `bootstrap` and optional `pending_actions`. Look at
+`activity.work.focus` and `activity.work.method` for the project's selected check
+and verified method, when available. A paused or withdrawn goal supplies
+neither. These labels expose no project name, goal ID or draft text.
+
+For project controls, the same authenticated context selects the records in
+`GET /api/gaia/concepts`, the concept and goal detail routes and their
+feedback routes. Project details contain the actionable ID, known labels,
+state and evidence counts. Private topics, drafts, cues and source turns
+remain in the local store. A project field in a query or body cannot select
+another project's records.
 
 By default GAIA may offer a brief introduction, an occasional clarification
 or a graduation notice **in a reply**. Only a visible, delivered item can
@@ -234,7 +277,8 @@ For a local release check, approve a second JSON file with
 as the active human goal. Each trial includes required keys, a fixture,
 a contract and an independently observed result. See the paired synthetic
 [reference](spec/fixtures/release_review.md) and
-[trials](spec/fixtures/release_check.json). Both grants must still match
+[trials](spec/fixtures/release_check.json) in the source checkout. The gem
+excludes these test fixtures. Both grants must still match
 before a private comparison can affect the next method. The scheduler and
 model receive no source text, file path or document ID from this check.
 Trusted in-process callers of `record_method_outcome` must supply
@@ -251,6 +295,20 @@ phase handler annotates its result with:
 An authenticated owner can inspect `/api/gaia/ticks` for the current project.
 The summary counts the retained events for that scope even when a page limit
 returns only a subset. Activity from other people or projects stays separate.
+
+### Mind Growth verification
+
+GAIA 0.13.4 registers one testable contract with Mind Growth 0.3.6. The
+`sensory_processing` phase must already have processed meaningful anonymous
+telemetry through the installed Attention provider. A human turn cannot
+make a probe eligible. Visibility of a gem or constant is insufficient.
+
+The Growth benchmark runs `filter_signals` on a fresh receiver with one
+synthetic signal. It leaves the real heartbeat, queue, phase registrations
+and personal goals untouched. Timing describes only that isolated phase.
+An unsupported phase or method, a missing or disabled provider, or a stale
+registration returns an unsuccessful result. Verification cannot install
+or enable an extension. Shutdown revokes the registration.
 
 ## The Mechanics, From Source
 
@@ -389,27 +447,28 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Local companion versions for 0.13.4
+### Minimum companion versions for 0.13.4
 
 | Provider | Supported behavior |
 |----------|--------------------|
-| `legion-data 1.11.13` | Connection-scoped SQLite models, concurrent first start and local migration registration |
-| `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.23` | Local recovery, approved document revisions and passage selection |
+| `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
+| `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions and passage selection |
 | `lex-agentic-memory 0.2.6`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.17`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual interpretation, semantic review and answer context |
 | `lex-agentic-learning 0.1.16`, `lex-synapse 0.4.41` | Local follow-up forecasts, attempt verification and benefit attribution |
 | `lex-agentic-executive 0.2.8`, `lex-agentic-homeostasis 0.1.12` | Goal selection, execution, recovery and backoff |
-| `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.5` | Independent prediction outcomes, calibration and practice |
+| `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.6` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.13`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries and durable containment |
-| `legion-llm 0.16.66`, `lex-llm 0.8.12` | Authenticated turn ingestion, delivery attribution, structured inference and provider routing |
+| `legion-llm 0.16.83`, `lex-llm 0.8.12` | Authenticated turn ingestion, delivery attribution, scoped draft checks, structured inference and provider routing |
 
-PR checks install published dependencies from RubyGems and stage reviewed
-companion revisions under `.ci-dependencies`. For local testing, sibling checkouts
-can supply the corresponding development versions. The optional
+PR checks install published dependencies from RubyGems. CI and the dependency
+scan use the same 17 companion revisions under `.ci-dependencies`, including
+`legion-llm 0.16.84`. The minimum remains `0.16.83`.
+Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.
 
@@ -452,8 +511,9 @@ end
 | `Legion::Gaia.excluded_turn?(metadata:)` | Check original source and privacy exclusions before reducing a request to text. A false result alone cannot authorize a caller. |
 | `Legion::Gaia.decide(identity:, task:, options:, methods:)` | Inspect the chosen method for a known task or an exact learned topic, including a non-English label. Unknown, paused or ambiguous open topics cause abstention. |
 | `Legion::Gaia.mind_report(identity:)` | Inspect concepts, hypotheses, pursuits, drafts that passed review, preferences and forecasts. |
+| `Legion::Gaia.request_dream_review(identity:, project: nil)` | Request a due review under the current owner's normal idle and consent checks. |
 | `Legion::Gaia.record_concept_feedback(identity:, concept_id:, outcome:, evidence_id:)` | Confirm, reject, correct, retain or forget a memory. Deletion requires `confirm: true`. |
-| `Legion::Gaia.record_method_outcome(identity:, task:, focus:, method:, success:, evidence_id:)` | Record a verified local trial. No HTTP route accepts a machine grade from a client. |
+| `Legion::Gaia.record_method_outcome(identity:, task:, focus:, method:, success:, evidence_id:, source: 'verified', verified: true)` | Record a verified local trial. No HTTP route accepts a machine grade from a client. |
 | `Legion::Gaia.record_goal_feedback(identity:, goal_id:, outcome:, evidence_id:)` | Report help, rejection, resolution, cancellation or a confirmed withdrawal. |
 | `Legion::Gaia.ingest(input_frame:)` | Return an [input receipt](#input-and-delivery-receipts), local buffer depth and correlation IDs when accepted. Rejections include a reason. |
 | `Legion::Gaia.heartbeat` | Drain one scoped batch and execute one budgeted tick. Includes `phases_scheduled`, results, and correlation. |
@@ -500,6 +560,7 @@ gaia:
       max_proposals: 128
       max_recent_receipts: 128
       max_corrections: 128
+      max_correction_bytes: 2048
     evidence:
       max_choices: 128
       max_outcomes: 128
@@ -593,6 +654,8 @@ gaia:
   channels:
     cli:
       enabled: true
+      review_wait_timeout: 300.0
+      review_poll_interval: 1.0
     teams:
       enabled: false
       app_id: null
@@ -610,6 +673,12 @@ gaia:
           end: "07:00"
           timezone: America/Chicago
     priority_override: urgent
+    priority_values: { critical: 1.0, urgent: 0.8, normal: 0.5, low: 0.2, ambient: 0.0 }
+    behavioral_thresholds: { critical: 0.0, urgent: 0.0, normal: 0.3, low: 0.5, ambient: 0.7 }
+    threshold_modifier: 0.3
+    idle_window: 3600
+    presence_ttl: 120
+    max_pending_per_owner: 5
     delay_queue_max: 100
     max_delay: 14400
   router:
@@ -653,9 +722,12 @@ Absence review is disabled by default. When enabled, it needs at least
 Zero suppresses scanning. An existing `missed_checks` value delays a scan
 by that many idle checks. It supplies no personal evidence. A candidate stays
 local and sends no notification.
-`gaia.proactive` controls daily deliveries, seconds between messages and after
-an ignored message, and the number of queued intentions. A zero daily or pending
-limit disables delivery or retention respectively.
+
+`gaia.proactive` limits daily deliveries, the time between replies, the
+cooldown after dismissal and the number of pending requests. A zero daily
+or pending limit disables delivery or retention respectively. A proposal
+without an existing authorized reply destination stays in manual review.
+A dream or a learned preference cannot initiate outreach.
 
 The renderer reads the current `gaia.output` character limits on each delivery.
 CLI frames remain unbounded. Set `gaia.channels.teams.jwks_cache_ttl` to 0–3,600
@@ -680,6 +752,7 @@ Under `gaia.learning`, use the following controls.
 | `turn_salience`, `route_salience` | Salience from 0 to 1 for trusted `observe_turn` input and human messages received over HTTP, respectively. |
 | `follow_up` | Consider up to 32 pending threads and 96 completed episodes by default. Each list supports 1–128 entries. Narrowing the working window leaves older evidence intact. |
 | `attribution` | Bound proposals, recent receipts and explicit corrections per owner. Each count is a positive integer. Unfinished claims and replay protection survive compaction. |
+| `attribution.max_correction_bytes` | Admit 1–2,048 bytes of correction text or normalized JSON, up to 2,048 by default. A smaller limit applies to new claims. Existing receipts retain the original ceiling and still pass current privacy checks on every read. |
 | `evidence` | Use the latest 1–128 choices and 1–128 verified outcomes. A method needs at least `min_attempts` trials (1–128) and a score above `min_competence` (0–1). |
 | `context.max_projects`, `context.max_grants` | Admit up to 1–32 projects per owner and 1–16 in-memory grants per agent. Lower limits preserve existing projects and grants. A new project over quota returns `project_capacity` and the same turn may be retried. |
 | `context.max_prior_goals`, `context.max_recalled`, `context.max_directives` | Include 0–4 goals in the prior context, recall up to 1–6 records for answers and supply up to 1–7 directions. |
@@ -776,14 +849,25 @@ number, or set it to zero to omit history. The journal lives in memory.
 Previous prose starts empty after a restart. A bounded private history of
 category fingerprints helps avoid repeating checks on unchanged evidence.
 
+Setting `extensions.agentic.language.narrator.max_journal_size` to zero
+disables reviews. GAIA checks the journal capacity and
+`extensions.tick.enabled` again when queued work starts and before it saves
+the result. A disabled review receives no completion credit.
+
 The private Mind snapshot saves the learned projects and Tick's activity and
 dream timestamps. After restart, GAIA checks restored bonds
 and the revocation ledger before it resumes each person's schedule. Tick
 uses the original timestamps and the current timing policy, including the
-wait after a completed or deferred dream. The scheduled heartbeat hands
+wait after a completed or deferred dream. The defaults are 1,800 seconds
+after completion (`extensions.tick.dream_backoff_interval`) and 300 seconds
+after a deferral (`extensions.tick.dream_retry_interval`). The scheduled heartbeat hands
 narration to a Language job. A slow reply cannot hold the heartbeat lock.
 GAIA writes the completion clock, review fingerprints and any proposed local
 check together. Only then do Tick and the journal acknowledge completion.
+Before committing a proposed release check, GAIA verifies that the authorized
+question and the check both fit in the evidence Language received, even when
+an active pursuit adds a criterion or a step. A clipped or stale proposal
+cannot authorize a check.
 On a failed write the clock retains its retry delay and no check becomes due.
 An active provider must return a complete text reply. Failed or incomplete
 responses receive no credit. The narrator's `dream_max_output_tokens` defaults
@@ -817,9 +901,14 @@ Other former extra mappings retain their actual owners:
 | Lucid dream, epistemic vigilance, inner speech | Explicit requests with real content and consumers |
 | Predictive processing, free energy, prospective memory | Existing events with real observations, beliefs, or intentions |
 
-Memory decay and tier migration remain background-owned; their heartbeat placeholders report
-`deferred` and do not duplicate maintenance. Prediction/intention creation is a proposal, not
-task completion. Technical task completion and human sentiment are not objective outcome evidence.
+Background actors perform Memory decay and tier migration. The heartbeat
+reports `deferred` for those phases. On a public tick, Homeostasis can
+use the latest public maintenance counts once for the active agent and boot.
+Private ticks skip that lookup. The boot identifier stays in process.
+
+Creating a prediction or intention records a proposal. An explicit outcome
+report supplies evidence for it. A task finishing or a person reacting to
+the answer does not by itself establish the outcome.
 
 ### Explicit outcome reports
 
@@ -857,13 +946,25 @@ resolve or reinforce another prediction/intention. No machine execution proof is
 - Input ingestion owns the human observation. Pipeline notifications do not reinforce it again.
 - Advice is only a proposal. A delivery receipt must name selected behavioral/trace/adjustment
   IDs and a `returned`, `sent`, or `acknowledged` delivery outcome before feedback can grade it.
+  Hosted receipts also require a valid response ID and the proposal's exact
+  conversation, exchange and context key. The issuing host verifies the
+  agent, dialogue and revision. A partial stream, changed text or conflicting
+  terminal state earns no delivery credit.
 - Feedback must agree with all supplied identity, conversation, response-exchange, advisory, and
   reply references. There is no global/latest-response fallback.
 - A scoped correction outranks an inferred preference. A generic reaction cannot rewrite
   multiple priorities. A standing stop removes matching work until an explicit renewal.
+- A correction about a recognized task applies only to that task in the same
+  project and conversation. A general presentation preference can apply across
+  tasks. The host checks measured response length or format only when the
+  verified human's current guidance reached the provider. A failed draft check
+  cannot trigger another model request or count as a delivery.
 - The private mind and observation keys use separate local SQLite tables. In-flight proposals
   expire on restart. Recent applied receipts, explicit corrections and interrupted claims
   use an agent-scoped journal.
+- The host binds Memory snapshots to the active GAIA agent and this specific
+  boot. Pausing learning suspends the binding. Restarting the same agent
+  creates a new binding, so a late checkpoint cannot use the old session.
 - Private snapshots use exact identity tags and are stored through Apollo Local. Lifecycle barriers
   and response claims/acknowledgments are synchronous. Ordinary bond and behavior changes can lose
   up to one flush interval (300 seconds by default) on abrupt process loss. Graceful shutdown flushes them.
@@ -895,17 +996,21 @@ GAIA registers routes with [`Legion::API`](https://github.com/LegionIO/LegionIO)
 | `GET`  | `/api/gaia/buffer` | Sensory buffer depth, emptiness, and max size. |
 | `GET`  | `/api/gaia/sessions` | Active session count. |
 | `GET` | `/api/gaia/mind` | The owner's agenda, bootstrap evidence, dream and work status, and optional pending actions for a supplied conversation ID. |
+| `POST` | `/api/gaia/dream` | Request a due review for the authenticated owner and current project. |
 | `GET` | `/api/gaia/concepts` or `/api/gaia/concepts/:concept_id` | Inspect supported and tentative observations. |
 | `POST` | `/api/gaia/concepts/:concept_id/feedback` | Supply an evidence ID and `confirmed`, `corrected`, `rejected` or `kept`. |
 | `DELETE` | `/api/gaia/concepts/:concept_id` | Forget one concept with explicit confirmation and a stable evidence ID. |
-| `GET` | `/api/gaia/goals/:goal_id` | Inspect selected work, its basis, current stage and any released artifact. |
+| `GET` | `/api/gaia/goals/:goal_id` | Inspect standing work and any released artifact, or project status and recognized labels in a trusted project. |
 | `POST` | `/api/gaia/goals/:goal_id/feedback` | Record a scoped outcome and independent evidence ID. |
 | `POST` | `/api/gaia/ingest` | Normalize human input. The server establishes the owner. |
 | `POST` | `/api/channels/teams/webhook` | Requires configured application authentication and a verified Bot Framework bearer token. |
+| `POST` | `/api/channels/slack/webhook` | Verify a signed Slack challenge or admit an original one-to-one message for the matching workspace installation. |
 | `GET` | `/api/gaia/partner/:identity/report` | Authenticated-owner disclosure only. |
 | `DELETE` | `/api/gaia/bond/:identity` | Authenticated-owner termination with explicit confirmation. |
 
 ### `GET /api/gaia/status`
+
+This example shows selected fields from the response's `data` object.
 
 ```json
 {
@@ -923,17 +1028,48 @@ GAIA registers routes with [`Legion::API`](https://github.com/LegionIO/LegionIO)
 }
 ```
 
-`notification_gate.schedule` is `true` when the current schedule is open for delivery. `presence` is
-the last known Teams presence value when available. `behavioral` is the current 0.0–1.0
-delivery-likelihood score.
+`notification_gate.schedule` is `true` when the current schedule is open for delivery.
+`presence` reports an unexpired device sample when one is available. `behavioral`
+is the default gate's activity score from 0 to 1. A higher score raises the
+delivery threshold. An owner or channel can have separate observations.
+
+### `POST /api/gaia/dream`
+
+Send an empty JSON object (`{}`) with no query parameters. The host uses the
+authenticated owner and current project. A request cannot choose an owner,
+force an idle transition, add evidence or override a pause. It uses the
+same Tick scheduler and Language worker as a scheduled review.
+
+| HTTP status | Interpretation |
+| --- | --- |
+| 202 | The task was queued. Check `activity.dream` in the next Mind report for the outcome. |
+| 200 | A review is not due, would duplicate work or has no new eligible evidence. |
+| 409 | Current policy or a pending confirmation prevents review. |
+| 503 | The service, model or worker could not accept the request. |
+
+Read `requested`, `status`, `reason` and the optional UTC `next_due_at` from
+`data`. A review adds no human observation and cannot send a message.
+
+With the companion host CLI, run `legionio dream --wait --json` to request a
+review and wait for a new recorded attempt. The client checks once per
+second for up to five minutes by default. Set `review_wait_timeout` and
+`review_poll_interval` under `gaia.channels.cli` in seconds. Both must be
+positive and finite, and the interval must fit within the timeout.
 
 ### `POST /api/gaia/ingest`
 
 Send a human text turn with stable `conversation_id` and `exchange_id` values.
 A committed turn returns HTTP 200 with `learned: true`. A router handoff returns
 202. Repeated turns return 409, excluded text returns 422 and unavailable
-storage returns 503. The server derives the owner from its authenticated
-request context.
+storage returns 503. The server derives the owner and project from its
+authenticated request context. Two projects can reuse a conversation,
+exchange or feedback ID independently. The receipt preserves the exchange
+label supplied by the client. Older installations recorded some inputs
+without their project in the replay key. GAIA checks retained evidence before
+accepting a reused label. If that evidence no longer identifies the original
+project, the request returns 409 with `ambiguous_legacy_input` and adds no
+observation. Feedback with an old, unresolvable evidence ID similarly
+returns `ambiguous_legacy_feedback` and leaves the record unchanged.
 
 ### `POST /api/channels/teams/webhook`
 
@@ -947,18 +1083,32 @@ Non-message activities are intentionally acknowledged without entering cognition
 
 | Activity | Behavior |
 |----------|----------|
-| `message` | Translated to an `InputFrame` and ingested. |
-| `conversationUpdate` | Stored for proactive delivery and acknowledged. |
+| `message` | Translated to an `InputFrame` and ingested. A native `replyToId` identifies an earlier message. |
+| `conversationUpdate` | Stores the conversation reference and acknowledges the update. |
 | `invoke` | Acknowledged for Bot Framework compatibility. |
 | Other activity types | Acknowledged and ignored. |
+
+The webhook returns an ingestion receipt. It does not automatically send a reply.
+
+### `POST /api/channels/slack/webhook`
+
+Enable the Slack adapter and configure its signing secret. The registered
+adapter verifies the timestamp and signature over the original request body.
+A signed URL verification returns the challenge. Normal host authentication
+and route permissions still apply wherever the host requires them.
+
+Only original plain-text, one-to-one direct messages for a matching workspace
+bot installation enter the sensory buffer. Bot messages, edits, group chats,
+quotes and attachments add no observations. The receipt triggers no automatic
+reply. A later explicit reply must keep the original channel and thread.
 
 ## Channel Adapters
 
 | Adapter | Purpose | Notes |
 |---------|---------|-------|
-| CLI | Local text interaction | Built in, enabled by default. |
-| Teams | Bot Framework activity ingestion and proactive delivery | Requires application authentication; preserves exact tenant/user/conversation ownership. |
-| Slack | Slack-style rich text and threaded delivery | HMAC-SHA256 signing verification. |
+| CLI | In-process input and output buffer | Ordinary interactive chat uses the host's inference client. |
+| Teams | Bot Framework activity ingestion and explicit replies | Requires application authentication and preserves tenant, user and conversation ownership. |
+| Slack | Signed direct messages and threaded replies | Reply delivery requires a configured transport. |
 
 Adapters translate format and delivery semantics. Teams delivery requires the intended tenant and
 conversation; proactive lookup matches the target user instead of borrowing another conversation in
@@ -971,11 +1121,38 @@ The notification gate evaluates outbound frames before delivery, in order:
 
 1. `ScheduleEvaluator` — checks configured quiet-hour windows.
 2. `PresenceEvaluator` — maps Teams presence to a minimum delivery priority.
-3. `BehavioralEvaluator` — scores arousal and idle signals into a delivery-likelihood value.
+3. `BehavioralEvaluator` — combines arousal and recent activity to decide whether to delay a reply.
 
-Urgent or critical frames bypass quiet-hour delays through `priority_override`, but never bypass
-revocation/termination. Delayed frames remain scoped and bounded; lifecycle is checked again at
-final delivery and terminated identities' queued frames are removed.
+By default, urgent and critical replies bypass all three checks. The
+`priority_override` setting uses the priority name's rank. Changing a numeric
+score cannot bypass quiet hours, presence checks or a pause.
+
+For other replies, the gate compares `priority_values` with the minimum in
+`behavioral_thresholds`. A value below the minimum withholds the reply
+without queuing it. This applies to low and ambient replies by default.
+Otherwise the gate delays delivery while the value is below
+`minimum + behavioral × threshold_modifier`. For example, a normal reply
+has a value of 0.5. At a score of 1.0 its threshold is 0.6, so it waits.
+At a score of 0.5 the threshold drops to 0.45.
+
+Set values, minimums and the modifier between 0 and 1 inclusive. The score
+averages the available arousal and activity signals and defaults to zero
+without observations. Activity falls from 1 to 0 over `idle_window` seconds,
+which must be a positive integer.
+
+Device presence samples expire after `presence_ttl` seconds. Delayed replies are process-local and
+bounded by `delay_queue_max`, `max_pending_per_owner` and `max_delay` seconds.
+The gate rechecks the owner, project, original input and channel destination
+before delivery. A pause, withdrawal, shutdown or expired route can invalidate
+a queued reply. An uncertain adapter send is never retried automatically.
+
+The dispatcher reports `outbound: reply_only` and `automatic: false` under
+`proactive` in GAIA status. An operator can submit a reply to an existing
+input. Heartbeats can deliver a completed reply after a delay, but cannot
+generate a new message. Operator queues, daily counters and dismissal
+cooldowns belong to the running process. Shutdown clears these and retires
+the original input bindings. A durable, owner-scoped preparation remains
+available in the next relevant conversation.
 
 ## Router Mode
 
@@ -1039,6 +1216,9 @@ Sibling gems referenced above:
 - [`legion-logging`](https://github.com/LegionIO/legion-logging) — structured logging.
 
 ## Development
+
+The test bundle requires `legion-logging >= 1.5.19` so the privacy checks
+can inspect the arguments queued for asynchronous exception logging.
 
 ```bash
 bundle install

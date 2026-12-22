@@ -3,8 +3,9 @@
 require 'spec_helper'
 
 RSpec.describe Legion::Gaia::Routes do
-  def owner_env(identity: 'human-a', type: :human, **)
+  def owner_env(identity: 'human-a', type: :human, project: nil, **)
     caller_hash = { requested_by: { type: type, principal_id: identity, identity: 'display-alias' } }
+    caller_hash[:requested_by][:project] = project unless project.nil?
     principal = double('host principal', to_caller_hash: caller_hash)
     { 'legion.principal' => principal, 'legion.auth' => { sub: 'bare-subject', owner_msid: 'other-person' } }
   end
@@ -98,6 +99,21 @@ RSpec.describe Legion::Gaia::Routes do
   end
 
   describe '.correction_constraint' do
+    it 'applies the live byte limit to UTF-8 text and normalized typed constraints at intake' do
+      ['Más detalles', { budget_tokens: 90 }].each do |value|
+        bytes = (value.is_a?(Hash) ? Legion::JSON.dump(value) : value).bytesize
+        metadata = { corrected_constraint: value, stored: true }
+        Legion::Settings.with_overlay(gaia: { learning: { attribution: { max_correction_bytes: bytes - 1 } } }) do
+          expect(described_class.correction_constraint(value: value)).to be_nil
+          frame = Legion::Gaia::InputFrame.new(content: 'Update', channel_id: :api, metadata: metadata)
+          expect(frame.metadata[:corrected_constraint]).to be_nil
+        end
+        Legion::Settings.with_overlay(gaia: { learning: { attribution: { max_correction_bytes: bytes } } }) do
+          expect(described_class.correction_constraint(value: value)).to eq(value)
+        end
+      end
+    end
+
     it 'screens text, labels, units and unrecognized metadata before exposing correction state' do
       marker = 'C' * 64
       request = { domain: marker, corrected_constraint: marker }
@@ -551,7 +567,9 @@ RSpec.describe Legion::Gaia::Routes do
       expect(Legion::Gaia).to receive(:mind_report).with(identity: 'human-a').and_return(summary)
       expect(Legion::Gaia).to receive(:mind_report).with(identity: 'human-a', project: 'current').and_return(project)
       ctx = build_route_context(gaia_up: true, env: env, params: { project: 'other' })
-      expect(ctx.instance_exec(&mind_route)).to eq(status: 200, body: summary.merge(activity: activity))
+      scopes = { goals: 'standing', decision: 'standing', activity: 'current_project',
+                 bootstrap: 'current_project', pending_actions: 'current_project' }
+      expect(ctx.instance_exec(&mind_route)).to eq(status: 200, body: summary.merge(activity: activity, scopes: scopes))
     end
 
     it 'never substitutes a worker, anonymous, or bare claim for a verified person' do
@@ -568,6 +586,65 @@ RSpec.describe Legion::Gaia::Routes do
       expect(ctx.instance_exec(&mind_route)[:status]).to eq(409)
       ctx = build_route_context(gaia_up: false)
       expect(catch(:halt) { ctx.instance_exec(&mind_route) }.first).to eq(503)
+    end
+  end
+
+  describe 'POST /api/gaia/dream' do
+    let(:review) { capture_route(registration: :register_mind_routes, verb: :post, path: '/api/gaia/dream') }
+    let(:deadline) { '2026-12-20T15:12:14.010203Z' }
+
+    it 'admits only the verified owner and project and discloses no personal task or journal data' do
+      receipt = { requested: true, status: :queued, reason: :queued, next_due_at: deadline }
+      details = receipt.merge(task_id: 'private', journal: 'private', context_key: 'private')
+      expect(Legion::Gaia).to receive(:request_dream_review).once.with(identity: 'human-a', project: 'north')
+                                                            .and_return(details)
+      ctx = build_post_route_context(env: owner_env(project: 'north'), body: '{}')
+      expect(ctx.instance_exec(&review)).to eq(status: 202, body: receipt)
+      expect(ctx.cache_options).to eq(%i[private no_store])
+    end
+
+    it 'reports normal waiting, held work and unavailable services without claiming dispatch' do
+      [[:not_due, :idle_threshold, 200], [:not_due, :backoff, 200], [:not_due, :in_flight, 200],
+       [:unavailable, :contained, 409], [:unavailable, :disabled, 409], [:unavailable, :confirmation_required, 409],
+       [:unavailable, :scheduler_unavailable, 503], [:unavailable, :rejected, 503]].each do |status, reason, code|
+        receipt = { requested: false, status: status, reason: reason, next_due_at: status == :not_due ? deadline : nil }
+        expect(Legion::Gaia).to receive(:request_dream_review).once.with(identity: 'human-a',
+                                                                         project: nil).and_return(receipt)
+        ctx = build_post_route_context(env: owner_env, body: '{}')
+        expect(ctx.instance_exec(&review)).to eq(status: code, body: receipt)
+      end
+    end
+
+    it 'does not dispatch without a human or while the host is stopped' do
+      expect(Legion::Gaia).not_to receive(:request_dream_review)
+      [{}, owner_env(type: :worker), owner_env(type: :service)].each do |env|
+        ctx = build_post_route_context(env: env, body: '{}')
+        expect(catch(:halt) { ctx.instance_exec(&review) }.first).to eq(401)
+      end
+      ctx = build_route_context(gaia_up: false, body: '{}')
+      expect(catch(:halt) { ctx.instance_exec(&review) }.first).to eq(503)
+    end
+
+    it 'does not accept a client-supplied scope, input, timing or force option' do
+      expect(Legion::Gaia).not_to receive(:request_dream_review)
+      ['', '[]', '{', '{"project":"south"}', '{"identity":"other"}', '{"force":true}', '{"input":"private"}',
+       '{"budget":60}', '{"due_at":0}'].each do |body|
+        ctx = build_post_route_context(env: owner_env, body: body)
+        expect(catch(:halt) { ctx.instance_exec(&review) }.first).to eq(400)
+      end
+      ctx = build_post_route_context(env: owner_env, params: { force: 'true', project: 'other' }, body: '{}')
+      expect(catch(:halt) { ctx.instance_exec(&review) }.first).to eq(400)
+    end
+
+    it 'withholds contradictory, unexpected and malformed scheduler replies' do
+      receipt = { requested: true, status: :queued, reason: :queued, next_due_at: deadline }
+      [nil, {}, receipt.merge(requested: false), receipt.merge(reason: 'private'), receipt.merge(status: :not_due),
+       receipt.merge(next_due_at: { content: 'private' }), receipt.merge(next_due_at: 'private')].each do |invalid|
+        expect(Legion::Gaia).to receive(:request_dream_review).once.and_return(invalid)
+        ctx = build_post_route_context(env: owner_env, body: '{}')
+        expect(ctx.instance_exec(&review)).to eq(status: 503, body: { requested: false, status: :unavailable,
+                                                                      reason: :unavailable, next_due_at: nil })
+      end
     end
   end
 
@@ -690,6 +767,24 @@ RSpec.describe Legion::Gaia::Routes do
       allow(Legion::Gaia).to receive(:mind_report).with(identity: 'human-a')
                                                   .and_return({ available: true, concepts: [concept],
                                                                 hypotheses: [candidate], pursuits: [goal] })
+    end
+
+    it 'limits trusted project detail to actionable labels and counts while filtering other scopes' do
+      local = concept.merge(scope: 'project')
+      current = goal.merge(scope: 'project', focus: 'private choice', method: 'private method')
+      view = { available: true, concepts: [candidate, local], pursuits: [current] }
+      allow(Legion::Gaia).to receive(:mind_report).with(identity: 'human-a', project: 'green').and_return(view)
+      context = build_route_context(gaia_up: true, env: owner_env(project: 'green'),
+                                    params: { project: 'other', goal_id: goal[:id], concept_id: concept[:id] })
+      item = { id: concept[:id], scope: 'project', kind: 'interest', tentative: false, evidence_count: 2 }
+      expect(context.instance_exec(&concepts_route)[:body]).to eq(concepts: [item], count: 1, total: 1)
+      expect(context.instance_exec(&concept_route)[:body]).to eq(concept: item)
+      record = { id: goal[:id], scope: 'project', status: 'ready', stage: 'feedback', verified: true,
+                 evidence_count: 0 }
+      expect(context.instance_exec(&goal_route)[:body]).to eq(goal: record)
+      expect(Legion::Gaia::Disclosure.feedback_view(result: { recorded: true, goal: current },
+                                                    outcome: 'helpful', project: 'green'))
+        .to eq(recorded: true, goal: record)
     end
 
     it 'uses the configured page size unless the requester provides a limit' do

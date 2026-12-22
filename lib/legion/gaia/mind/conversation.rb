@@ -19,12 +19,11 @@ module Legion
           return unless valid_turn?(identity, conversation, exchange, params[:project])
           return unless valid_event_key?(params[:event_key])
 
-          language = Legion::Settings[:extensions][:agentic][:language][:partner]
-          Legion::Extensions::Agentic::Language.validate_partner!(partner: language)
-          limit = language[:max_input_bytes]
-          return unless frame.content.is_a?(String) && frame.content.valid_encoding? && frame.content.bytesize <= limit
+          return unless readable_turn?(frame.content)
           return if @store.observed?(identity: identity, event: ['input', conversation, exchange],
                                      replay_key: params[:event_key])
+          return if legacy_input(identity: identity, conversation: conversation, project: params[:project],
+                                 submitted: params[:submitted_exchange_id])
 
           recover_exposures(identity: identity)
           state = @store.read(identity: identity, empty: true)
@@ -61,7 +60,7 @@ module Legion
 
           changed = nil
           result = @store.feedback(identity: identity, kind: 'concept', evidence_id: evidence_id,
-                                   outcome: outcome, confirm: confirm) do |state, token|
+                                   outcome: outcome, confirm: confirm, project: project) do |state, token|
             profile = experience(state, project)
             next { recorded: false, reason: :project_capacity } unless profile
 
@@ -182,6 +181,12 @@ module Legion
 
         def valid_event_key?(key)
           key.nil? || (key.is_a?(String) && key.ascii_only? && key.match?(/\A[0-9a-f]{64}\z/))
+        end
+
+        def readable_turn?(content)
+          language = Legion::Settings[:extensions][:agentic][:language][:partner]
+          Legion::Extensions::Agentic::Language.validate_partner!(partner: language)
+          content.is_a?(String) && content.valid_encoding? && content.bytesize <= language[:max_input_bytes]
         end
 
         def stale_view?(view, partner, thread)

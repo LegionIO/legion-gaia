@@ -35,6 +35,27 @@ RSpec.describe Legion::Gaia::NotificationGate::BehavioralEvaluator do
   end
 
   describe '#should_deliver?' do
+    it 'applies the configured idle window and modifier without changing reachability' do
+      options = { idle_window: 20, threshold_modifier: 0.4, behavioral_thresholds: { low: 0.2 } }
+      Legion::Settings.with_overlay(gaia: { notifications: options }) do
+        evaluator.update_idle_seconds(10)
+        expect(evaluator.notification_score).to eq(0.5)
+        expect(evaluator.reachable?(priority: :low)).to be(true)
+        expect(evaluator.should_deliver?(priority: :low)).to be(false)
+        evaluator.update_idle_seconds(20)
+        expect(evaluator.should_deliver?(priority: :low)).to be(true)
+      end
+    end
+
+    it 'accepts zero weight and threshold at the exact boundary' do
+      options = { threshold_modifier: 0, behavioral_thresholds: { ambient: 0 } }
+      Legion::Settings.with_overlay(gaia: { notifications: options }) do
+        evaluator.update_arousal(1.0)
+        expect(evaluator.reachable?(priority: :ambient)).to be(true)
+        expect(evaluator.should_deliver?(priority: :ambient)).to be(true)
+      end
+    end
+
     it 'delays normal priority when arousal is high' do
       evaluator.update_arousal(1.0)
       evaluator.update_idle_seconds(0)

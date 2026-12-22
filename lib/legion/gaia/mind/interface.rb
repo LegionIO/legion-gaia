@@ -190,7 +190,7 @@ module Legion
           return { recorded: false, reason: :invalid_input } unless valid_input?(content: frame.content)
 
           options = frame.metadata.slice(:domain, :project, :event_key, :in_reply_to, :advisory_id,
-                                         :response_exchange_id)
+                                         :response_exchange_id, :submitted_exchange_id)
           result = active.observe(identity: identity, conversation_id: conversation, exchange_id: exchange,
                                   content_type: frame.content_type, content: frame.content,
                                   received_at: frame.received_at,

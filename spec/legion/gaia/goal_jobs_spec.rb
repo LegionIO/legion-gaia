@@ -25,6 +25,90 @@ RSpec.describe Legion::Gaia, 'local goal admission' do
     store.read(identity: identity)[:contexts].find { |row| row[:key] == key }[:goal_operation]
   end
 
+  it 'submits only the opaque wake when the host has no RBAC service' do
+    hide_const('Legion::Rbac')
+    prepare_for
+    binding_helper.operation.call { |**job| pending << job }
+    expect(pending.fetch(0).keys).to contain_exactly(:tick, :started_at, :prepare_only, :operation_id)
+    expect(runner.advance(**pending.first)).to include(success: true, status: :prepared)
+  end
+
+  it 'waits from worker rejection, survives restart and retries once without assigning itself roles' do
+    worker = stub_const('Legion::Rbac::Principal', Struct.new(:id, :type, keyword_init: true))
+    now = Time.at(Time.now.to_i).utc
+    allow(Time).to receive(:now) { now }
+    prepare_for
+    release = nil
+    Legion::Settings.with_overlay(extensions: { agentic: { executive: { goal_management: { retry_seconds: 17 } } } }) do
+      binding_helper.operation.call do |principal:, **job, &callback|
+        expect(principal).to be_a(worker)
+        expect(principal).to have_attributes(id: agent, type: :worker)
+        pending << job
+        release = callback
+        { success: true, status: :queued }
+      end
+      now += 4
+      release.call
+      expect(operation).to include(status: 'rejected', at: now.to_i)
+      expect(operation).not_to have_key(:principal)
+      expect(report).to include(observations: 1, preparations: [])
+      waiting = { status: :waiting, reason: :backoff, last_outcome: :rejected,
+                  last_attempt_at: now.iso8601(6), next_due_at: (now + 17).iso8601(6) }
+      expect(report.dig(:activity, :work)).to include(waiting)
+      restart
+      now += 16
+      release.call
+      expect(report.dig(:activity, :work)).to include(waiting)
+      queued
+      expect(pending.size).to eq(1)
+      now += 1
+      binding_helper.operation.call do |principal:, **job|
+        expect(principal).to have_attributes(id: agent, type: :worker)
+        pending << job
+      end
+    end
+    expect(pending.size).to eq(2)
+    expect(pending.last.fetch(:operation_id)).not_to eq(pending.first.fetch(:operation_id))
+    expect(runner.advance(**pending.first)).to include(success: false, status: :stale)
+    expect(runner.advance(**pending.last)).to include(success: true, status: :prepared)
+    expect(report[:preparations].size).to eq(1)
+    expect(report[:observations]).to eq(1)
+  end
+
+  it 'backs off a fast rejection before the queue returns without delaying another owner or a correction' do
+    prepare_for
+    binding_helper.operation.call do |**job, &release|
+      pending << job
+      release.call
+      expect(runner.advance(**job)).to include(success: false, status: :stale)
+      { success: true, status: :queued }
+    end
+    expect(report.dig(:activity, :work)).to include(status: :waiting, last_outcome: :rejected)
+    prepare_for(identity: 'other-reader')
+    2.times { queued }
+    expect(pending.size).to eq(2)
+    expect(runner.advance(**pending.last)).to include(status: :prepared)
+    expect(report(user: 'other-reader')[:preparations].length).to eq(1)
+    expect(report[:preparations]).to be_empty
+    submit(text: 'For releases, always check upgrade first.')
+    queued
+    expect(runner.advance(**pending.last)).to include(status: :prepared)
+    expect(report[:preparations].first[:focus]).to eq('upgrade')
+  end
+
+  it 'retries a transient dispatch refusal immediately without a worker delay' do
+    prepare_for
+    binding_helper.operation.call do |**job, &release|
+      pending << job
+      release.call
+      { success: false, status: :rejected }
+    end
+    expect(report.dig(:activity, :work)).to include(status: :eligible, last_outcome: :rejected)
+    queued
+    expect(pending.size).to eq(2)
+    expect(runner.advance(**pending.last)).to include(status: :prepared)
+  end
+
   it 'does not let unrelated active traffic cancel or starve pending work for another person' do
     prepare_for
     2.times do |i|

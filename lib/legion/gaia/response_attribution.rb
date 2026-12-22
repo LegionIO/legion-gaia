@@ -61,7 +61,7 @@ module Legion
             advisory_id: advisory_id.to_s, identity: identity.to_s,
             conversation_id: identifier(value: conversation_id), exchange_id: identifier(value: exchange_id),
             context_key: selected.fetch(:context_key, 'global'), dialogue_scope: dialogue_scope,
-            selected: selected, selection: selection
+            selected: selected, selection: selection&.merge(agent_id: Legion::Gaia.agent_id)
           }
           if delivered_turn?(identity: identity, state: state, proposal: proposal)
             return { registered: false, reason: :duplicate_receipt }
@@ -226,7 +226,7 @@ module Legion
 
             { trace_id: "feedback:#{receipt[:feedback_id]}", trace_type: :episodic,
               domain_tags: ['correction', "partner:#{identity}"], strength: 1.0,
-              content_payload: copy(value: Legion::Gaia::Correction.screened(payload: evidence)) }
+              content_payload: copy(value: Legion::Gaia::Correction.screened(payload: evidence, stored: true)) }
           end
         end
       end

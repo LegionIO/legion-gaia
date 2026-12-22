@@ -35,8 +35,8 @@ module Legion
       #   { conflict: false }
       #   nil when gut check unavailable (no memory, no synapses, or latency exceeded)
       def check(identity:, draft_stats:, **)
-        return nil if identity.to_s.empty?
-        return nil if Legion::Gaia::BondRegistry.blocked?(identity: identity)
+        require 'legion/gaia'
+        return unless Legion::Gaia.advisory_access?(identity: identity)
 
         deadline = monotonic_now + (Legion::Settings[:gaia][:gut][:latency_budget_ms] / 1000.0)
 
@@ -50,6 +50,7 @@ module Legion
           log.debug('[gut] action=check result=unavailable')
           return nil
         end
+        return unless Legion::Gaia.advisory_access?(identity: identity)
         return { conflict: false } if all_violations.empty?
 
         violated_trace_ids = all_violations.flat_map { |v| v[:trace_ids] }.uniq
@@ -125,7 +126,7 @@ module Legion
 
         scoped = Legion::Gaia::PartnerModel.scoped_traces(
           identity: identity, conversation_id: draft_stats[:conversation_id], context_key: draft_stats[:context_key],
-          traces: traces
+          task: draft_stats[:domain], traces: traces
         )
         rejected = scoped.flat_map do |trace|
           payload = trace[:content_payload]
@@ -291,7 +292,7 @@ module Legion
         if %w[explicit_negative_feedback explicit_correction].include?(payload[:correction_type].to_s)
           fields[:correction_type] = payload[:correction_type]
         end
-        limits = Legion::Gaia::Correction.constraint(value: payload.fetch(:corrected_constraint, payload))
+        limits = Legion::Gaia::Correction.constraint(value: payload.fetch(:corrected_constraint, payload), stored: true)
         limits.is_a?(Hash) ? fields.merge(limits) : fields
       end
     end
