@@ -273,7 +273,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 
 | Provider | Supported behavior |
 |----------|--------------------|
-| `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
+| `legion-data 1.11.13` | Connection-scoped SQLite models, concurrent first start and local migration registration |
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.22` | Local recovery, approved document revisions and passage selection |
 | `lex-agentic-memory 0.2.4`, `lex-mesh 0.4.12` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.21`, `lex-agentic-attention 0.1.10` | Idle dream timing, Executive job submission and relevant context selection |
@@ -287,9 +287,9 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-defense 0.1.13`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.14` | Input boundaries and durable containment |
 | `legion-llm 0.16.41`, `lex-llm 0.8.12` | Structured inference and provider routing |
 
-Until the companion gems are released, keep the matching development branches in
-adjacent directories for local testing. PR checks use the same revisions under
-`.ci-dependencies`. The offline example and suite use published LLM gems. The optional
+PR checks install Data and the LLM gems from RubyGems and stage the remaining
+companion revisions under `.ci-dependencies`. For local testing, sibling checkouts
+can supply the corresponding development versions. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.
 
