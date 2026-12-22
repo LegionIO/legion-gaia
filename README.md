@@ -186,6 +186,11 @@ observations still starts a new person at zero. Accepted contacts update the
 installation receipt and private relationship in one local transaction.
 A repeated exchange, a generated reply or an idle heartbeat adds nothing.
 
+Each request still waits for its own interpretation and any review. Two
+conversations can run those calls concurrently. If the underlying knowledge
+changes before a reply arrives, GAIA returns `observed: false` with
+`:stale_interpretation`. The caller can retry the original exchange.
+
 With the host running, use `legion gaia mind` to inspect preferences and
 standing goals. Set `GOAL_ID` to an ID from that report and run
 `legion gaia goal "$GOAL_ID"` to inspect its status and evidence. A pursuit

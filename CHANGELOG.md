@@ -14,6 +14,7 @@
 - Compare approved local release fixtures and contracts with independent observations. Apply each verified result once and remove its influence when supporting approvals expire or change.
 
 ### Fixed
+- Allow conversations with the same person to overlap during interpretation and review. A stale result cannot overwrite newer learning.
 - Check owner, source, containment and live database binding before private reads, interpretation or learning. Repeated and regenerated input cannot increment counters.
 - Commit personal evidence and installation replay markers together. Recover pending measurements, contact traces, visible receipts and delivered feedback after interruption without repeating a grade.
 - Filter pending withdrawals at their original scope before composing preferences. Keep claim links through evidence compaction and allow confirmed owner removals during a learning pause.

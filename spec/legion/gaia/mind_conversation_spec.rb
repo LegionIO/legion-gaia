@@ -111,6 +111,37 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(grant.call('Third document')).to include(approved: true)
   end
 
+  %i[interpret review].each do |stage|
+    it "allows another conversation while the same person's #{stage} call is in flight" do
+      entered = Queue.new
+      release = Queue.new
+      callbacks[stage] = lambda do
+        entered << true
+        raise 'model fixture timed out' unless release.pop(timeout: 10)
+      end
+      observe = lambda do |id|
+        Legion::Gaia.observe_turn(identity: person, conversation_id: id, exchange_id: id,
+                                  content: turns[:pattern][:human])
+      end
+
+      slow = Thread.new { observe.call('first') }
+      expect(entered.pop(timeout: 3)).to be(true)
+      fast = Thread.new { observe.call('second') }
+      expect(fast.join(3)&.value).to include(observed: true)
+      expect(slow).to be_alive
+      release << true
+      expect(slow.join(3)&.value).to include(observed: false, reason: :stale_interpretation)
+      expect(report[:observations]).to eq(1)
+      expect(observe.call('first')).to include(observed: true)
+      expect(observe.call('first')).to include(observed: false, reason: :duplicate)
+      expect(report[:observations]).to eq(2)
+    ensure
+      release << true
+      slow&.join(3)
+      fast&.join(3)
+    end
+  end
+
   it 'rejects a delayed interpretation if the host pauses learning before the second call' do
     learning = Legion::Settings[:gaia][:learning]
     original = learning[:enabled]

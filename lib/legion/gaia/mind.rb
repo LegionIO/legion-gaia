@@ -48,17 +48,10 @@ module Legion
         @installation = installation
         @turns = {}
         @references = {}
-        @turn_locks = Array.new(64) { Mutex.new }
       end
 
       def agent_id(**)
         @agent_id
-      end
-
-      # Preserve the order of concurrent teaching turns without holding the
-      # database or process-wide tracker lock over a model call.
-      def serialize_turn(identity:, **, &)
-        @turn_locks[identity.hash % @turn_locks.length].synchronize(&)
       end
 
       def observe(identity:, conversation_id:, exchange_id:, content:, content_type: :text, project: nil,

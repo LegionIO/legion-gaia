@@ -127,20 +127,18 @@ module Legion
           lock = Legion::Gaia::TrackerPersistence.write_lock
           return yield(nil) if !active || lock.mon_owned? || !reason_about?(frame, identity)
 
-          active.serialize_turn(identity: identity) do
-            view = lock.synchronize { frame_reader(active, frame, identity, previous_response) }
-            result = Legion::Gaia::Mind::Reasoning.interpret(view: view) do
-              lock.synchronize do
-                active.equal?(mind) && understand? && !identity_lifecycle_blocked?(identity: identity) &&
-                  current_policy?(view)
-              end
-            end
+          view = lock.synchronize { frame_reader(active, frame, identity, previous_response) }
+          result = Legion::Gaia::Mind::Reasoning.interpret(view: view) do
             lock.synchronize do
-              reason = interpretation_rejection(active: active, view: view, result: result)
-              return { ingested: false, learned: false, reason: reason } if reason
-
-              yield(understand? ? result : nil)
+              active.equal?(mind) && understand? && !identity_lifecycle_blocked?(identity: identity) &&
+                current_policy?(view)
             end
+          end
+          lock.synchronize do
+            reason = interpretation_rejection(active: active, view: view, result: result)
+            return { ingested: false, learned: false, reason: reason } if reason
+
+            yield(understand? ? result : nil)
           end
         end
 
