@@ -63,7 +63,9 @@ RSpec.describe Legion::Gaia::DeathProtocol do
   end
 
   it 'does not erase anything when the privacy barrier write fails' do
-    allow(store).to receive(:write_entry).and_return(success: false)
+    allow(store).to receive(:write_entry).and_call_original
+    allow(store).to receive(:write_entry).with(hash_including(tags: include('gaia_lifecycle')))
+                                         .and_return(success: false)
     result = described_class.terminate_bond!(identity: 'a', confirm: true, store: store)
     expect(result).to include(terminated: false, durable: false, reason: :barrier_not_persisted)
     expect(bonds.terminating?(identity: 'a')).to be true

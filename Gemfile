@@ -7,7 +7,7 @@ gemspec
 # CI checks out pinned companion revisions. A local bundle can use sibling repositories.
 companions = File.expand_path('.ci-dependencies', __dir__)
 {
-  '..' => %w[legion-apollo legion-data legion-llm],
+  '..' => %w[legion-apollo legion-data legion-llm legion-mcp],
   '../extensions-ai' => %w[lex-llm],
   '../extensions' => %w[lex-mesh lex-apollo lex-privatecore lex-knowledge],
   '../extensions-agentic' => %w[lex-agentic-affect lex-agentic-attention lex-agentic-defense lex-agentic-executive

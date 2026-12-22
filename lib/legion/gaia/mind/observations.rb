@@ -43,7 +43,7 @@ module Legion
           experience(state, nil).session.check_entropy(observations: measurements)
         end
 
-        def complete_tick(identity:, signals:, results:, conversation_id:, exchange_id:, **)
+        def complete_tick(identity:, signals:, results:, conversation_id:, exchange_id:, idle_clock: nil, **)
           human, turn = observed_turn(identity, signals, results)
           return unless human && human.values_at(:conversation_id, :exchange_id) == [conversation_id, exchange_id]
 
@@ -60,8 +60,37 @@ module Legion
             end
             observed = profile.learn_tick(results: results, measurements: measurements)
             decision = profile.decide(task: turn[:domain], turn: turn)
+            # Only an accepted, completed human turn can select a project. The
+            # clock commits in the same transaction as its replay marker.
+            state.delete(:idle_schedule)
+            if idle_clock && !human[:private] && human[:context_key] == turn[:key]
+              state[:idle_schedule] = { context_key: turn[:key], clock: idle_clock }
+            end
             { recorded: true, observation_count: observed.dig(:identity, :observation_count),
               decision: decision.slice(:focus, :method, :reason, :status, :task) }
+          end
+        end
+
+        def idle_schedule(identity:, **)
+          state = @store.read(identity: identity)
+          schedule = state&.dig(:idle_schedule)
+          return unless schedule.is_a?(Hash) && state[:contexts].any? { |row| row[:key] == schedule[:context_key] }
+
+          schedule.slice(:context_key, :clock)
+        end
+
+        def advance_idle_clock(identity:, context_key:, clock:, **)
+          return unless clock
+
+          @store.update(identity: identity) do |state, _|
+            schedule = state[:idle_schedule]
+            next { recorded: false } unless schedule.is_a?(Hash) && schedule[:context_key] == context_key
+
+            prior = schedule[:clock]
+            next { recorded: false } unless prior.is_a?(Hash) && prior[:last_signal_at] == clock[:last_signal_at]
+
+            schedule[:clock] = clock
+            { recorded: true }
           end
         end
 

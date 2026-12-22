@@ -48,7 +48,7 @@ module Legion
           fact = records[:concepts].find { |row| row[:id] == goal[:need_id] } if goal && !goal[:paused]
           return { available: false, matches: [] } unless fact
 
-          grants = @references.values.filter_map { |row| row[:grant] if row[:scope] == partner.scope }
+          grants = references_for(owner: @store.owner_key(identity: identity), scope: partner.scope)
           matches = Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence(
             scope: partner.scope, references: grants, cues: [fact[:topic], *fact[:cues]].uniq,
             &Legion::Extensions::Knowledge::Helpers::LocalReference.method(:matches)
@@ -57,6 +57,10 @@ module Legion
         end
 
         private
+
+        def references_for(owner:, scope:)
+          @references.values.filter_map { |row| row[:grant] if row[:owner] == owner && row[:scope] == scope }
+        end
 
         def reference_partner(identity, project)
           return unless valid_project?(project)

@@ -118,6 +118,39 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     expect(prompts.first.dig(:current, :next_checks)).not_to eq(prompts.last.dig(:current, :next_checks))
   end
 
+  it 'resumes the last learned project for each person without replaying a signal or sharing clocks' do
+    now = Time.now.utc
+    allow(Time).to receive(:now) { now }
+    submit(text: 'For releases, always check rollback first.', project: 'blue')
+    submit(text: 'For releases, always check upgrade first.', project: 'green', id: 'same')
+    now += 10
+    submit(text: 'For releases, always check rollback first.', user: other, project: 'green', id: 'same')
+    restart(id: 'another-agent')
+    timing = Legion::Settings[:extensions][:tick]
+    now += timing[:active_timeout] - 10
+    expect(described_class.heartbeat[:identity]).to be_nil
+    restart
+    expect(described_class.sensory_buffer).to be_empty
+    2.times { described_class.heartbeat }
+    expect(described_class.registry.tick_host_for(identity: person).tick_status[:mode]).to eq(:sentinel)
+    expect(described_class.registry.tick_host_for(identity: other).tick_status[:mode]).to eq(:full_active)
+    now += 10
+    2.times { described_class.heartbeat }
+    now += timing[:sentinel_to_dream_threshold]
+    owners = 2.times.map do
+      result = dream(force: false)
+      expected, excluded = result[:identity] == person ? %w[upgrade rollback] : %w[rollback upgrade]
+      expect(prompts.last[:previous_narrations]).to be_empty
+      expect(Legion::JSON.dump(prompts.last)).to include(expected)
+      expect(Legion::JSON.dump(prompts.last)).not_to include(excluded)
+      result[:identity]
+    end
+    expect(owners).to contain_exactly(person, other)
+    expect(prompts.size).to eq(2)
+    restart
+    2.times { expect(described_class.heartbeat[:identity]).to be_nil }
+  end
+
   it 'abandons an in-flight narration when input arrives and leaves no stale journal entry' do
     submit(text: 'For releases, always check rollback first.')
     pending << lambda do
@@ -128,6 +161,41 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     expect(described_class.heartbeat[:identity]).to be_nil
     dream
     expect(prompts.last[:previous_narrations]).to be_empty
+  end
+
+  it 'retains Tick’s backoff after an interrupted dream and propagates the original error' do
+    now = Time.now.utc
+    allow(Time).to receive(:now) { now }
+    submit(text: 'For releases, always check rollback first.')
+    timing = Legion::Settings[:extensions][:tick]
+    now += timing[:active_timeout]
+    expect(described_class.heartbeat[:mode]).to eq(:sentinel)
+    now += timing[:sentinel_to_dream_threshold]
+    failure = IOError.new('interrupted phase')
+    registry = described_class.registry
+    handlers = registry.phase_handlers_for(identity: person).merge(memory_audit: ->(**) { raise failure })
+    allow(registry).to receive(:phase_handlers_for).with(identity: person).and_return(handlers)
+    expect { dream(force: false) }.to(raise_error { |error| expect(error).to equal(failure) })
+    restart
+    expect(described_class.heartbeat[:identity]).to be_nil
+    clock = described_class.registry.tick_host_for(identity: person).idle_clock
+    expect(clock[:last_dream_deferred_at]).to be_an(Integer)
+    expect(prompts).to be_empty
+  end
+
+  it 'ignores obsolete project keys and revoked owners when recovering clocks' do
+    submit(text: 'For releases, always check rollback first.', project: 'blue')
+    submit(text: 'For releases, always check upgrade first.', user: other)
+    store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+    store.update(identity: person) do |state, _|
+      state.fetch(:idle_schedule)[:context_key] = 'f' * 64
+      { recorded: true }
+    end
+    expect(Legion::Gaia::BondRegistry.persist_lifecycle(identity: other, state: :revoked,
+                                                        store: Legion::Apollo::Local)).to be(true)
+    restart
+    expect(described_class.heartbeat[:identity]).to be_nil
+    [person, other].each { |id| expect(described_class.registry.tick_host_for(identity: id).idle_clock).to be_nil }
   end
 
   it 'keeps the hosted learning switches and erasure effective on idle ticks' do

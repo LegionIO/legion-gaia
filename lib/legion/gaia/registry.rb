@@ -232,13 +232,9 @@ module Legion
         scope_for(identity: identity)[:handlers]
       end
 
-      def tick_host_for(identity:, **)
-        runner_instances_for(identity: identity)[:Tick_Orchestrator]
-      end
+      def tick_host_for(identity:, **) = runner_instances_for(identity: identity)[:Tick_Orchestrator]
 
-      def tick_host
-        @runner_instances[:Tick_Orchestrator]
-      end
+      def tick_host = tick_host_for(identity: nil)
 
       def supported_optional_phases(identity:, requested:, **)
         requested = Array(requested).map(&:to_sym)
@@ -286,6 +282,13 @@ module Legion
         return unless transition[:due]
 
         { identity: identity, context_key: key, mode: transition[:mode] }
+      end
+
+      def restore_idle_context!(identity:, context_key:, clock:, **)
+        host = tick_host_for(identity: identity)
+        return unless host && host.restore_idle_clock(clock: clock)[:success]
+
+        @mutex.synchronize { remember_idle_context!(identity: identity, context_key: context_key) }
       end
 
       def record_tick_result(result:, identity:, conversation_id: nil, exchange_id: nil, context_key: nil, **)

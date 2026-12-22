@@ -5,26 +5,17 @@ input into a sensory buffer, runs it through a weighted pipeline of agentic cogn
 `lex-tick`, and routes responses back out through schedule/presence/behavioral notification gates.
 Provides channel abstraction for multi-interface communication (CLI, Microsoft Teams, Slack).
 
-**GitHub**: https://github.com/LegionIO/legion-gaia
-
-## Build & Test
-
-```bash
-bundle install
-bundle exec rspec    # 0 failures required before commit
-bundle exec rubocop  # 0 offenses required
-```
-
 ## Where Things Live (most-touched)
 
 | Path | Purpose |
 |------|---------|
 | `lib/legion/gaia.rb` | Facade: `boot`, `ingest`, `heartbeat`, `respond`, `status`, `shutdown`; heartbeat quiescence, partner-absence and proactive logic |
-| `lib/legion/gaia/phase_wiring.rb` | `PHASE_MAP` (37 phases: 16 active + 21 dream), `PHASE_ARGS` lambdas, runner resolution, phase-result annotation |
+| `lib/legion/gaia/phase_wiring.rb` | Phase mappings, argument preparation, runner resolution and phase results |
 | `lib/legion/gaia/registry.rb` | Extension discovery, runner wiring, phase-handler management (singleton via `Registry.instance`) |
 | `lib/legion/gaia/runner_host.rb` | Extends a runner module onto an instance so modules get persistent `@ivar` state |
 | `lib/legion/gaia/sensory_buffer.rb` | Thread-safe bounded signal queue (`MAX_BUFFER_SIZE`) |
-| `lib/legion/gaia/actors/heartbeat.rb` | Periodic actor: drain buffer → tick |
+| `lib/legion/gaia/actors/heartbeat.rb` | Diagnostics only. The Tick extension owns the heartbeat timer. |
+| `lib/legion/gaia/mind/observations.rb` | Private observation and idle timing checkpoints for each owner |
 | `lib/legion/gaia/input_frame.rb` / `output_frame.rb` | `Data.define` immutable channel frames |
 | `lib/legion/gaia/channel_adapter.rb` | Base class: `translate_inbound` / `translate_outbound` / `deliver`; `adapter_classes` registry |
 | `lib/legion/gaia/channel_registry.rb` | Active adapters; thread-safe register/unregister/deliver |
@@ -36,7 +27,6 @@ bundle exec rubocop  # 0 offenses required
 | `lib/legion/gaia/channels/` | `CliAdapter`, `TeamsAdapter` (+ `teams/` auth/webhook), `SlackAdapter` (+ `slack/` signing) |
 | `lib/legion/gaia/routes.rb` | Self-registering Sinatra routes under `/api/gaia/*` and `/api/channels/teams/webhook` |
 | `lib/legion/gaia/settings.rb` | `Settings.default` — the config schema |
-| `lib/legion/gaia/version.rb` | `VERSION` constant (source of truth for the published gem) |
 
 ## Data Flow
 
@@ -58,8 +48,8 @@ Cognitive output <- OutputFrame <- OutputRouter <- NotificationGate <- ChannelAd
 
 - **`lex-tick` is mandatory** — GAIA is inoperable without the tick orchestrator. The heartbeat
   degrades gracefully if the tick runner is unresolvable (warns once, retries next tick).
-- **Phase counts**: `PHASE_MAP` is 37 entries — 16 active-tick, 21 dream-cycle. Phases whose runner
-  extension isn't loaded are skipped at wiring time; don't assume every phase is always active.
+- **Default schedules** use 16 full-active phases and 10 dream phases. Identity entropy belongs to both.
+  Tick owns scheduling and backoff. GAIA restores the verified owner's saved project and clock.
 - **Every phase result is annotated** with `status` (`completed`/`skipped`/`failed`) and `elapsed_ms`
   (monotonic). The `/api/gaia/ticks` stream depends on these always being present.
 - **Frames are immutable** — `InputFrame`/`OutputFrame` are `Data.define`, frozen, pattern-matchable.
@@ -74,14 +64,10 @@ Cognitive output <- OutputFrame <- OutputRouter <- NotificationGate <- ChannelAd
   `{ status: :skipped, reason: :gaia_shutting_down }`; new heartbeats are blocked and in-flight work
   drains (bounded by `shutdown.heartbeat_wait_timeout`). This prevents late writes to closed services.
 - **Transport classes load conditionally** — only required when `legion-transport` is available.
-- **Settings merge is deep** — `Legion::Gaia.settings` deep-merges `Legion::Settings[:gaia]` over
-  `Settings.default`; mutate nested keys, don't replace the whole hash.
+- **Settings** are registered with `Legion::Settings`. Read `Legion::Settings[:gaia]` for GAIA policy
+  and `Legion::Settings[:extensions][:tick]` for heartbeat timing.
 
 ## Legion-Wide Rules
 
-- **`Legion::JSON` only** — `Legion::JSON.load` returns **symbol keys**; `.dump` takes exactly one
-  positional arg. Inside the `Legion::` namespace, `::JSON` and `::Process` must be explicit.
-- **Never swallow exceptions** — every `rescue` re-raises or calls `handle_exception(e, level:,
-  operation:)`. Use `log.*` (via `Legion::Gaia::Logging` / `Legion::Logging::Helper`), never `puts`.
-- **No personal/company identifiers in VCS.** Never force-push.
-- Ruby 3.4+, single quotes, frozen string literals, line length ≤ 120 (see `.rubocop.yml`).
+- Use `Legion::Logging::Helper` for logging and exception reporting.
+- **No personal or company identifiers in VCS.**

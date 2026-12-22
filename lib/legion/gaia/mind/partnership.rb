@@ -23,10 +23,11 @@ module Legion
         include Legion::Gaia::Mind::Initiative
         include Legion::Gaia::Mind::Engagement
 
-        def initialize(store:, state:, context:, **)
+        def initialize(store:, state:, context:, references: nil, **)
           @store = store
           @state = state
           @context = context
+          @references = references
           @scope = store.digest(parts: ['partnership', state[:generation], state[:owner], context[:key]])
         end
 

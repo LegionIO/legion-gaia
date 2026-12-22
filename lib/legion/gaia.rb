@@ -115,15 +115,9 @@ module Legion
       def shutdown(**)
         log.info('Legion::Gaia shutting down')
         deferred = heartbeat_mutex.synchronize do
-          return { stopped: false, quiescing: true } if @shutdown_pending
+          return { stopped: false, quiescing: true } if @shutdown_pending && !@shutdown_retryable
 
-          @shutdown_pending = true
-          @shutting_down = true
-          @started = false
-          Legion::Settings[:gaia][:connected] = false
-          @tick_unavailable_warned = false
-          wait_for_active_heartbeats
-          @deferred_shutdown = @active_heartbeats.to_i.positive?
+          quiesce_heartbeats
         end
         return { stopped: false, quiescing: true } if deferred
 
@@ -140,6 +134,10 @@ module Legion
 
       def shutdown_pending?(**)
         heartbeat_mutex.synchronize { @shutdown_pending == true }
+      end
+
+      def shutdown_retryable?(**)
+        heartbeat_mutex.synchronize { @shutdown_retryable == true }
       end
 
       def heartbeat(**)
@@ -232,6 +230,8 @@ module Legion
       private :mesh_input_rejection
 
       def respond(content:, channel_id:, in_reply_to: nil, session_continuity_id: nil, metadata: {}, **)
+        return { delivered: false, reason: :gaia_shutting_down } if shutdown_pending?
+
         bridge = @agent_bridge
         route = observation_mutex.synchronize { @input_routes&.dig(in_reply_to) }
         if route && route[:channel_id] == channel_id
@@ -455,19 +455,49 @@ module Legion
         @tick_execution_mutex ||= Mutex.new
       end
 
+      def quiesce_heartbeats
+        @shutdown_pending = true
+        @shutdown_retryable = false
+        @deferred_shutdown = nil
+        @shutting_down = true
+        @started = false
+        Legion::Settings[:gaia][:connected] = false
+        @tick_unavailable_warned = false
+        wait_for_active_heartbeats
+        @deferred_shutdown = @active_heartbeats.to_i.positive?
+      ensure
+        # An interrupted wait has handed finalization to neither caller nor heartbeat.
+        @shutdown_retryable = true if @deferred_shutdown.nil?
+      end
+
       def finalize_shutdown
+        complete = false
         Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          flush_trackers_on_shutdown if @registry && @persistence_ready && !router_mode?
+          if @registry && @persistence_ready && !router_mode?
+            unless flush_trackers_on_shutdown
+              return { stopped: false, quiescing: true, retryable: true, reason: :tracker_flush_failed }
+            end
+
+            @persistence_ready = false
+          end
           @router_bridge&.stop
           @agent_bridge&.stop
           @channel_registry&.stop_all
           @registry&.reset!
           reset_runtime_trackers
           clear_runtime_state
-          heartbeat_mutex.synchronize { @shutdown_pending = false }
+          complete = true
         end
         log.info('Legion::Gaia shut down')
         { stopped: true, quiescing: false }
+      ensure
+        # The final heartbeat can own this step after the shutdown caller has
+        # returned. Keep boot blocked until the owner actually finishes.
+        heartbeat_mutex.synchronize do
+          @deferred_shutdown = false
+          @shutdown_pending = !complete
+          @shutdown_retryable = !complete
+        end
       end
 
       def clear_runtime_state
@@ -499,7 +529,6 @@ module Legion
         @active_heartbeats = 0
         @quiescing_phase_handlers_cache = nil
         @pending_growth_frames = nil
-        @deferred_shutdown = false
       end
 
       def execute_heartbeat(&)
@@ -528,6 +557,7 @@ module Legion
           return { error: :no_tick_extension }
         end
         @tick_unavailable_warned = false
+        restore_idle_clocks
         config = Legion::Settings[:gaia]
         allow_private = config[:enabled] == true && config[:learning][:enabled] == true
         signals = @sensory_buffer.drain_scope(allow_private: allow_private)
@@ -563,11 +593,20 @@ module Legion
 
             context[:dream][:record]&.call
           end
-          learn_tick(result, context, signals) unless shutting_down?
+          learn_tick(result, context, signals, host: host) unless shutting_down?
           result = record_scoped_tick(result: result, context: context, signals: signals)
           finish_tick_work(result: result, handlers: handlers, identity: context[:identity])
           yield result if signals.empty? && !result[:error]
           result
+        end
+      ensure
+        # Tick also backs off after an interrupted dream. Persist only the
+        # clock, never a failed or stale phase result.
+        if signals.empty? && context[:context_key]
+          with_mind(context[:identity], {}, :learn) do |active|
+            active.advance_idle_clock(identity: context[:identity], context_key: context[:context_key],
+                                      clock: host.idle_clock)
+          end
         end
       end
 
@@ -1359,9 +1398,14 @@ module Legion
 
       def flush_trackers_on_shutdown
         store = apollo_local_store
-        Legion::Gaia::TrackerPersistence.flush_all(store: store) if store
-      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
-        handle_exception(e, level: :warn, operation: 'gaia.flush_trackers_on_shutdown')
+        return false unless store && Legion::Gaia::TrackerPersistence.flush_all(store: store)
+
+        # An acknowledgement only covers the revision that was written.
+        # Calibration has no revision and intentionally always reports dirty.
+        Legion::Gaia::TrackerPersistence.registered_trackers.each_value.none? do |entry|
+          tracker = entry.fetch(:tracker)
+          !tracker.dirty_revision.nil? && tracker.dirty?
+        end
       end
 
       def register_behavioral_synapse_tracker

@@ -148,6 +148,7 @@ module Legion
         end
 
         def initialize_mind(configured_id)
+          @idle_clocks_restored = false
           @mind = nil
           @agent_id = configured_id
           @mind_store = Legion::Gaia::Mind::Store.open(agent_id: @agent_id)
@@ -180,7 +181,36 @@ module Legion
           { recorded: false, reason: :storage_unavailable }
         end
 
-        def learn_tick(result, context, signals)
+        # Defer recovery until Tick is wired and the private lifecycle ledger
+        # has been read. A paused or storage-less boot has nothing to restore.
+        def restore_idle_clocks
+          return if @idle_clocks_restored || !@persistence_ready
+
+          active = mind
+          return unless active
+          return unless Legion::Gaia::BondRegistry.lifecycle_ready? && private_capability?(capability: :read)
+
+          limit = Legion::Settings[:gaia][:tick][:signal_capacity]
+          bonds = Legion::Gaia::BondRegistry.all_bonds.max_by(limit) { |bond| bond[:last_reinforced].to_f }
+          bonds.reverse_each do |bond|
+            identity = bond[:identity]
+            next unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
+            next if identity_lifecycle_blocked?(identity: identity)
+
+            schedule = active.idle_schedule(identity: identity)
+            next unless schedule
+
+            @registry.restore_idle_context!(identity: identity, context_key: schedule[:context_key],
+                                            clock: schedule[:clock])
+          rescue Legion::Gaia::Mind::Store::InvalidSnapshot => e
+            handle_exception(e, level: :warn, operation: 'gaia.mind.restore_idle_clock')
+          end
+          @idle_clocks_restored = true
+        rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
+          handle_exception(e, level: :warn, operation: 'gaia.mind.restore_idle_clocks')
+        end
+
+        def learn_tick(result, context, signals, host:)
           active = mind
           return unless active && @persistence_ready && private_capability?(capability: :learn)
 
@@ -188,7 +218,8 @@ module Legion
 
           learned = active.complete_tick(
             identity: context[:identity], conversation_id: context.fetch(:conversation_id),
-            exchange_id: context.fetch(:exchange_id), signals: signals, results: result[:results]
+            exchange_id: context.fetch(:exchange_id), signals: signals, results: result[:results],
+            idle_clock: host.idle_clock
           )
           result[:individuality] = learned if learned
         rescue Sequel::Error, IOError, Legion::JSON::ParseError => e

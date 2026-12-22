@@ -156,6 +156,27 @@ to a positive, finite number of seconds. Tick owns the timer and rejects invalid
 periods before scheduling. Read completion from the Executive task or the owner's
 report. The job does not put partner data, prompts or model responses in its arguments.
 
+### Choosing a goal and its next step
+
+When two needs have equal priority, an approved local reference can break the tie.
+GAIA uses only a current grant for the same agent, owner and project. A revoked
+grant or a restart removes that support. The model receives neither the document
+text nor the grant identifier from this check.
+
+For an untried method, `gaia.learning.ask_for_confirmation` can favor a question
+while Coldstart is learning from the first observations. An explicitly allowed
+live Mesh capability can favor another available method. Configure the requester,
+remote node, remote agent and capability in `extensions.mesh.goal_providers`.
+The list is empty by default. Checking it sends no work to a peer. A reviewed
+preference still takes precedence.
+
+An initiative decision includes `next_action` with the value `review_reference`,
+`check_capability` or `prepare_locally`. GAIA rechecks the context before accepting
+the result of a reserved step. A changed grant or a lost capability can invalidate
+an in-flight result.
+
+### Phase results
+
 The registry resolves runners from the loaded LegionIO extension set and builds phase handlers. Each
 phase handler annotates its result with:
 
@@ -275,19 +296,19 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 |----------|--------------------|
 | `legion-data 1.11.13` | Connection-scoped SQLite models, concurrent first start and local migration registration |
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.22` | Local recovery, approved document revisions and passage selection |
-| `lex-agentic-memory 0.2.4`, `lex-mesh 0.4.12` | Goal state, scoped evidence, preferences and routed delivery |
-| `lex-tick 0.1.21`, `lex-agentic-attention 0.1.10` | Idle dream timing, Executive job submission and relevant context selection |
-| `lex-agentic-imagination 0.1.16` | Evidence selection, incremental dream compaction and simulation maintenance |
+| `lex-agentic-memory 0.2.5`, `lex-mesh 0.4.12` | Goal state, scoped evidence, preferences and routed delivery |
+| `lex-tick 0.1.21`, `lex-agentic-attention 0.1.11` | Idle dream timing, Executive job submission and relevant context selection |
+| `lex-agentic-imagination 0.1.17` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.16`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual interpretation, semantic review and answer context |
 | `lex-agentic-learning 0.1.15`, `lex-synapse 0.4.41` | Local follow-up forecasts, attempt verification and benefit attribution |
 | `lex-agentic-executive 0.2.7`, `lex-agentic-homeostasis 0.1.11` | Goal selection, execution, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.5` | Independent prediction outcomes, calibration and practice |
-| `lex-agentic-social 0.2.3`, `lex-agentic-self 0.1.19` | Clarification policy, personal history and approach selection |
+| `lex-agentic-social 0.2.3`, `lex-agentic-self 0.1.20` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.15`, `lex-coldstart 0.1.7` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.13`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.14` | Input boundaries and durable containment |
-| `legion-llm 0.16.41`, `lex-llm 0.8.12` | Structured inference and provider routing |
+| `legion-llm 0.16.62`, `lex-llm 0.8.12` | Structured inference and provider routing |
 
-PR checks install Data and the LLM gems from RubyGems and stage the remaining
+PR checks install published dependencies from RubyGems and stage reviewed
 companion revisions under `.ci-dependencies`. For local testing, sibling checkouts
 can supply the corresponding development versions. The optional
 host scripts require a checkout that includes them and its own authentication setup.
@@ -339,7 +360,8 @@ end
 | `Legion::Gaia.respond(content:, channel_id:, ...)` | Preserve the original input owner/destination when replying; apply lifecycle and delivery gates. |
 | `Legion::Gaia.status(identity: nil)` | Runtime state, persistence readiness, and scoped demonstrated capabilities. |
 | `Legion::Gaia.tick_history.recent(identity:, conversation_id:, limit:)` | Read owner-scoped phase history. Unscoped internal access is administrative, not a human endpoint. |
-| `Legion::Gaia.shutdown` | Quiesce; return `{ stopped: false, quiescing: true }` if an active heartbeat must finish before finalization. |
+| `Legion::Gaia.shutdown` | Stop admitting work and drain active calls. A pending shutdown returns `{ stopped: false, quiescing: true }`. |
+| `Legion::Gaia.shutdown_retryable?` | Check whether a caller can retry an interrupted shutdown or unacknowledged tracker flush. |
 | `Legion::Gaia.started?` / `Legion::Gaia.shutting_down?` | Lifecycle predicates. |
 | `Legion::Gaia::Advisory.advise(caller:, conversation_id:, exchange_id:)` | Return proposed adjustments with an advisory ID and selected-source provenance, without claiming application. |
 | `Legion::Gaia.record_response_applied(advisory_id:, identity:, applied:)` | Persist a returned/sent/acknowledged receipt for explicitly selected source IDs. |
@@ -622,8 +644,15 @@ human observation. By default the narrator uses up to 12 previous dreams from th
 agent, person and project. Set
 `extensions.agentic.language.narrator.dream_history_limit` to change that
 number, or set it to zero to omit history. The journal lives in memory.
-After a restart a new learned turn reconnects the person's saved goals and
-observations. Previous prose starts empty.
+Previous prose starts empty after a restart.
+
+The private Mind snapshot saves the last learned project key and Tick's
+activity and dream timestamps. After restart, GAIA checks restored bonds
+and the revocation ledger before it resumes each person's schedule. Tick
+uses the original timestamps and the current timing policy, including the
+wait after a completed or deferred dream. The same heartbeat handles this
+work without replaying messages or starting another timer. A relationship
+with no valid saved clock starts its schedule on the next learned turn.
 
 The configured model and its usual audit policy apply. Dream input excludes
 raw turns, private trace payloads, grants and draft bodies. A correction or
@@ -835,6 +864,11 @@ shutdown can return `quiescing: true`. Resources remain available and a new boot
 The last active operation performs final teardown after leaving the shared write lock.
 `shutdown.heartbeat_wait_log_interval` controls wait-progress logs. Operators must not close shared
 data/logging services while GAIA still reports quiescing.
+
+If the final tracker write fails, GAIA keeps the dirty state and reports
+`reason: :tracker_flush_failed`. When `Legion::Gaia.shutdown_retryable?` is
+true, retry `Legion::Gaia.shutdown` after storage recovers. A successful
+flush releases the resources and permits another boot.
 
 ## Integration with LegionIO
 

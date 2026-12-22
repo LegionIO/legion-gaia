@@ -91,8 +91,13 @@ module Legion
 
         def initiative_claims
           @initiative_claims ||= Legion::Extensions::Agentic::Executive::GoalManagement::InitiativeClaims.new(
-            store: @store, partnership: Legion::Gaia::Mind::Partnership.method(:new)
+            store: @store, partnership: method(:work_partnership)
           )
+        end
+
+        def work_partnership(store:, state:, context:, **)
+          Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context,
+                                              references: method(:references_for))
         end
 
         def discard_turns(identity)

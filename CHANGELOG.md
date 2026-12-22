@@ -5,6 +5,8 @@
 ### Added
 - Learn working preferences from human turns attributed by the host, isolate evidence by agent, owner and project, and explain decisions with supporting observations.
 - Let Tick schedule each person's idle dreams. Ground narration in current observations, goals, proposed checks, outcomes and that partnership's recent journal. Discard stale replies after new input, corrections or withdrawal.
+- Resume the last learned project and Tick's idle schedule after a restart. Check the current owner and preserve the wait after each dream without replaying human input.
+- Use approved project references, opt-in clarification and allowed live Mesh capabilities to break ties between supported choices. Recheck the current context before accepting an Executive result.
 - Use `Legion::LLM.structured` for multilingual interpretation, independent review and goal work. Familiar instructions still work without a model.
 - Resume plan, draft and verification steps after restart. Keep unsupported work out of responses and let the owner correct, withdraw, retry or forget it.
 - Include a disposable offline restart example, recorded multilingual fixtures and a decision explorer.
@@ -26,12 +28,15 @@
 - Run the standalone restart example and GAIA tests without a host dependency. The service continues to schedule Executive jobs through Tick and Ingress.
 - Use Learning’s forecast runner for follow-up predictions and keep runner metadata out of partner reports.
 - Require `lex-apollo >= 0.4.55` for the local reference evidence helper that GAIA loads at startup.
-- Require `lex-agentic-imagination >= 0.1.16` for scoped evidence and incremental dream compaction, and `lex-agentic-language >= 0.1.16` for narration with up to 12 previous dreams by default.
+- Require Imagination 0.1.17 for scoped evidence and incremental dream compaction, and Language 0.1.16 for narration with up to 12 previous dreams by default.
+- Use Attention 0.1.11, Memory 0.2.5 and Self 0.1.20 for scoped learning and reflection.
 - Let Tick trigger due work after leaving the heartbeat lock. Executive runs each step through LegionIO Runner. A bare heartbeat no longer executes a goal.
 - Give Mesh ownership of transport subscriptions and correlate deliveries with the current worker, request and owner.
 - Preserve original exceptions in framework reporting. Use the public structured model interface with standard routing, auditing and metering.
+- Require Legion LLM 0.16.62 for the shared chat helper and embedding request limits used by the cognitive extensions.
 
 ### Fixed
+- Keep dirty trackers available after an interrupted shutdown or failed final write. Hosts can check `Legion::Gaia.shutdown_retryable?` before retrying.
 - Let the offline restart example find path-installed gems in isolated workers while keeping parent configuration and credentials out of the child environment.
 - Validate feedback limits before updating proposals or claims, and remove only the selected owner's Self relationship arc on erasure.
 - Honor the active evidence limit when several observations confirm a habit together. Limit candidates before ranking and preserve vetoes from corrections outside that window.

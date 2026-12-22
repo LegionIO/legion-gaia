@@ -216,7 +216,7 @@ module Legion
           return if !keys.include?(key) && keys.size >= Legion::Settings[:gaia][:learning][:context][:max_projects]
         end
 
-        Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: key)
+        Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: key, references: method(:references_for))
       end
 
       def valid_project?(project)

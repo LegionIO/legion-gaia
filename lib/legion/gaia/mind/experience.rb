@@ -18,9 +18,10 @@ module Legion
 
         GLOBAL = 'global'
 
-        def initialize(store:, state:, project: nil, key: nil, **)
+        def initialize(store:, state:, project: nil, key: nil, references: nil, **)
           @store = store
           @state = state
+          @references = references
           scope = key || (project.nil? ? GLOBAL : store.digest(parts: ['project', project]))
           @context = find_context(scope) || new_context(scope)
           @agenda = Legion::Gaia::Mind::Agenda.new(agent_id: store.agent_id, state: state, context: @context)
@@ -50,7 +51,8 @@ module Legion
         end
 
         def partnership(**)
-          @partnership ||= Legion::Gaia::Mind::Partnership.new(store: @store, state: @state, context: @context)
+          @partnership ||= Legion::Gaia::Mind::Partnership.new(store: @store, state: @state, context: @context,
+                                                               references: @references)
         end
 
         def preferences(**)

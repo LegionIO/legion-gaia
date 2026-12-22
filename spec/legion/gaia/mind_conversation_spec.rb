@@ -358,6 +358,10 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
     it 'hands one job to the scheduler without passing the conversation or starting inference' do
       teach
+      text = 'Cañas del oboe. Private drawer 512.'
+      grant = Legion::Gaia.approve_reference(identity: person, content: text, sha256: Digest::SHA256.hexdigest(text),
+                                             approved: true)
+      expect(grant[:approved]).to be(true)
       scheduled_tick
       expect(jobs.size).to eq(1)
       expect(jobs.first.keys).to contain_exactly(:tick, :started_at, :prepare_only)
@@ -366,6 +370,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(goals.advance(**jobs.first)).to eq(success: true, status: :planned,
                                                 initiative: { status: :planned, stage: 'plan' })
       expect(requests.filter_map { |input| input[:stage] }).to eq(['plan'])
+      expect(Legion::JSON.dump([jobs, requests])).not_to include('Private drawer', grant[:document_id])
     end
 
     it 'leaves a goal pending while Legion LLM is stopped and advances it once after startup' do
@@ -718,6 +723,104 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(evidence[:matches]).to contain_exactly(hash_including(document_id: documents.first, gaia_private: true))
     Legion::Gaia.revoke_reference!(identity: person, document_id: documents.first)
     expect(Legion::Gaia.reference_evidence(identity: person, goal_id: goal[:id])[:matches]).to be_empty
+  end
+
+  context 'when several private plans are equally well supported' do
+    before do
+      needs = ['irrigation calendar', 'harvest inventory'].map do |topic|
+        { kind: 'need', action: 'assert', scope: 'standing', topic: topic, value: "Seasonal orchard #{topic}",
+          ref: '', cues: [topic], source: 'explicit', confidence: 0.99,
+          evidence: "I need a reliable #{topic} for the orchard every season." }
+      end
+      turns[:orchard] = {
+        human: needs.map { |need| need[:evidence] }.join(' '),
+        interpretation: { domain: 'general', topic: 'orchard', cues: ['orchard'], relevant_ids: [],
+                          preferences: [], signals: [], concepts: needs }
+      }
+    end
+
+    it 'uses only the current owner and project grant to break a tie and drops it on restart' do
+      submit(text: 'We are starting a new season.', id: 'opening', project: 'north')
+      text = 'Irrigation calendar. Private valve label 314.'
+      grant = Legion::Gaia.approve_reference(identity: person, project: 'north', approved: true, content: text,
+                                             sha256: Digest::SHA256.hexdigest(text))
+      expect(grant[:approved]).to be(true)
+      say(name: :orchard, project: 'north')
+      say(name: :orchard, project: 'south', id: 'southern')
+      say(name: :orchard, project: 'north', user: 'other')
+      goal = report(project: 'north').fetch(:selected_pursuit)
+      expect(goal).to include(topic: 'irrigation calendar', status: 'active')
+      expect(goal[:evidence_ids].size).to eq(1)
+      expect(report(project: 'south')[:selected_pursuit][:topic]).to eq('harvest inventory')
+      expect(report(project: 'north', user: 'other')[:selected_pursuit][:topic]).to eq('harvest inventory')
+      decision = -> { Legion::Gaia.decide(identity: person, project: 'north', task: goal[:topic]) }
+      expect(decision.call).to include(goal_id: goal[:id], next_action: :review_reference)
+      restart
+      expect(decision.call).to include(goal_id: goal[:id], next_action: :prepare_locally)
+      expect(report(project: 'north')[:observations]).to eq(3)
+      stored = Legion::Data::Model::Local::Gaia::Mind.on(database: db).select_map(:snapshot).join
+      expect(stored + Legion::JSON.dump(requests)).not_to include('Private valve label', grant[:document_id])
+    end
+
+    it 'uses only this relationship’s accepted observations for an opted-in clarification' do
+      policy = { gaia: { learning: { ask_for_confirmation: true } },
+                 extensions: { coldstart: { imprint_entropy_baseline: 2, imprint_ramp_length: 1 } } }
+      Legion::Settings.with_overlay(policy) do
+        submit(text: 'This is our first season.', id: 'start')
+        submit(text: 'We are ready for spring.', id: 'spring')
+        restart
+        say(name: :orchard)
+        say(name: :orchard, user: 'newcomer')
+        expect(report[:selected_pursuit][:approach]).to eq('checklist')
+        expect(report(user: 'newcomer')[:selected_pursuit][:approach]).to eq('diagnostic_questions')
+        expect(report(user: 'newcomer')[:observations]).to eq(1)
+      end
+    end
+
+    it 'uses a live allowed capability without dispatching private work or overriding a reviewed preference' do
+      require 'legion/extensions/mesh/runners/mesh'
+      rule = { requester: agent, node: 'remote', agent_id: 'orchard-provider', capability: 'draft' }
+      registry = Legion::Extensions::Mesh::Helpers::Registry.instance
+      peer = { agent_id: rule[:agent_id], node: rule[:node], status: 'online', capabilities: ['draft'], generation: 1,
+               last_seen: Time.now.utc }
+      mesh = Legion::Extensions::Mesh::Runners::Mesh
+      Legion::Settings.with_overlay(extensions: { mesh: { client_name: 'local', goal_providers: [rule] } }) do
+        mesh.dispatch_gossip_message(type: 'mesh_gossip', sender: 'remote', peers: [peer])
+        say(name: :orchard)
+        goal = report.fetch(:selected_pursuit)
+        expect(goal).to include(approach: 'draft', verified: false)
+        decision = -> { Legion::Gaia.decide(identity: person, task: goal[:topic]) }
+        expect(decision.call).to include(next_action: :check_capability)
+        turns[:table] = studio.fetch(:table)
+        say(name: :table, user: 'artist')
+        expect(report(user: 'artist')[:selected_pursuit][:approach]).to eq('comparison')
+        mesh.dispatch_gossip_message(type: 'mesh_gossip', sender: 'remote',
+                                     peers: [peer.merge(generation: 2, status: 'offline')])
+        expect(decision.call).to include(next_action: :prepare_locally)
+        say(name: :orchard, user: 'later')
+        expect(report(user: 'later')[:selected_pursuit][:approach]).to eq('checklist')
+        expect(report[:observations]).to eq(1)
+        expect(report[:preferences]).to be_empty
+        expect(registry.messages).to be_empty
+      end
+    ensure
+      registry&.unregister_agent('orchard-provider')
+    end
+  end
+
+  it 'rejects an Executive plan already in flight when the owner revokes the matching grant' do
+    goal = teach
+    text = 'Cañas del oboe. Private cabinet 172.'
+    grant = Legion::Gaia.approve_reference(identity: person, content: text, sha256: Digest::SHA256.hexdigest(text),
+                                           approved: true)
+    callbacks[:plan] = proc do
+      revoked = Legion::Gaia.revoke_reference!(identity: person, document_id: grant.fetch(:document_id))
+      expect(revoked).to include(revoked: true)
+    end
+    expect(IndividualityDemo.idle_tick[:initiative]).to be_nil
+    expect(report[:selected_pursuit]).to include(id: goal[:id], stage: 'plan', attempts: 0)
+    expect(Legion::Gaia.decide(identity: person, task: goal[:topic])).to include(next_action: :prepare_locally)
+    expect(Legion::JSON.dump(requests)).not_to include('Private cabinet', grant[:document_id])
   end
 
   context 'when the owner opted in to occasional clarification' do
