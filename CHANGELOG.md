@@ -18,6 +18,8 @@
 - Compare approved local release fixtures and contracts with independent observations. Apply each verified result once and remove its influence when supporting approvals expire or change.
 
 ### Fixed
+- Record the contact once when Language declines interpretation. Report the decision before dispatch so an empty job cannot appear as a failed model call.
+- Limit the work needed to preview long inputs in cognition logs. Skip preview formatting when the log level is disabled.
 - Report SQLite writer acquisition separately from total transaction time. Record each feedback stage acknowledgement with its original correlation and elapsed time.
 - Release a feedback claim only after acquiring it. Preserve the original error on invalid input and permit a retry after an interrupted check.
 - Allow conversations with the same person to overlap during interpretation and review. A stale result cannot overwrite newer learning.

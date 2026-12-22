@@ -131,16 +131,25 @@ module Legion
           return yield(nil) unless active && reason_about?(frame, identity)
 
           view = with_active_operation(fallback: nil) { frame_reader(active, frame, identity, previous_response) }
-          return yield(view.merge(status: :queued)) if view && deferred_turn?(frame: frame, view: view)
+          result = interpret_frame(frame: frame, view: view, active: active, identity: identity) if view
+          return yield(result) if result&.dig(:status) == :queued
 
-          result = Legion::Gaia::Mind::Reasoning.interpret(view: view) do
-            active.equal?(mind) && understand? && !identity_lifecycle_blocked?(identity: identity) &&
-              current_policy?(view)
-          end
           reason = interpretation_rejection(active: active, view: view, result: result)
           return { ingested: false, learned: false, reason: reason } if reason
 
           yield(understand? ? result : nil)
+        end
+
+        def interpret_frame(frame:, view:, active:, identity:, **)
+          case turn_execution(frame: frame, view: view)
+          when :ineligible then return { status: :ineligible }
+          when :learning_job then return view.merge(status: :queued)
+          end
+
+          Legion::Gaia::Mind::Reasoning.interpret(view: view) do
+            active.equal?(mind) && understand? && !identity_lifecycle_blocked?(identity: identity) &&
+              current_policy?(view)
+          end
         end
 
         def interpretation_rejection(active:, view:, result:)

@@ -659,10 +659,11 @@ module Legion
         scope = { conversation_id: conversation_id, exchange_id: exchange_id }
         result = publish_input(frame: frame, identity: identity, lesson: lesson, session: session,
                                mesh_session: mesh_session, scope: scope)
-        if result[:ingested] && lesson&.key?(:interpretation_revision)
-          result[:interpretation_status] = submit_interpretation(identity: identity, project: frame.metadata[:project],
-                                                                 scope: scope, input: lesson, view: interpretation)
-        end
+        return result unless result[:ingested] && lesson
+
+        status = interpretation_status(identity: identity, project: frame.metadata[:project],
+                                       scope: scope, input: lesson, view: interpretation)
+        result[:interpretation_status] = status if status
         result
       end
 
@@ -1678,6 +1679,16 @@ module Legion
       def log_cognitive_markers(result, signals:, observations:)
         return unless result.is_a?(Hash) && result[:results].is_a?(Hash)
 
+        if signals.empty? && result[:results].each_key.all? { |phase| phase == :memory_consolidation }
+          log.debug { cognition_summary(result: result, signals: signals, observations: observations) }
+        else
+          log.info { cognition_summary(result: result, signals: signals, observations: observations) }
+        end
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :warn, operation: 'gaia.log_cognitive_markers')
+      end
+
+      def cognition_summary(result:, signals:, observations:, **)
         results = result[:results]
         tick_number = result[:tick_number]
         parts = cognitive_marker_base_parts(signals, Array(observations), result)
@@ -1688,15 +1699,7 @@ module Legion
         append_reflection_markers(parts, results[:post_tick_reflection])
         append_action_markers(parts, results[:action_selection], tick_number)
 
-        return if parts.empty?
-
-        if signals.empty? && results.keys.all? { |phase| phase == :memory_consolidation }
-          log.debug { "[gaia] cognition tick=#{tick_number} #{parts.join(' ')}" }
-        else
-          log.info("[gaia] cognition tick=#{tick_number} #{parts.join(' ')}")
-        end
-      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
-        handle_exception(e, level: :warn, operation: 'gaia.log_cognitive_markers')
+        "[gaia] cognition tick=#{tick_number} #{parts.join(' ')}"
       end
 
       def cognitive_marker_base_parts(signals, observations, result)
@@ -1886,11 +1889,21 @@ module Legion
 
       def truncate_text(value, limit)
         return value unless value.is_a?(String)
+        return value.strip.gsub(/\s+/, ' ') if value.bytesize <= limit
 
-        compact = value.strip.gsub(/\s+/, ' ')
-        return compact if compact.length <= limit
+        # A gap between visible characters contributes one space. Stop at the
+        # first overflow, without copying the remaining text or whitespace.
+        preview = String.new(encoding: value.encoding)
+        previous_end = nil
+        value.scan(/\S/) do |character|
+          start, finish = Regexp.last_match.byteoffset(0)
+          preview << ' ' if previous_end && start > previous_end
+          preview << character
+          return "#{preview[0, limit]}..." if preview.length > limit
 
-        "#{compact[0, limit]}..."
+          previous_end = finish
+        end
+        preview
       end
     end
   end
