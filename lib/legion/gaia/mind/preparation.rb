@@ -60,6 +60,11 @@ module Legion
                        when 'inquiry' then "Which evidence would settle the question about #{focus}?"
                        else "What evidence about #{focus} will matter in the next #{topic}?"
                        end
+            log.debug do
+              "[gaia] action=render_preparation goal_id=#{goal[:id]} revision=#{goal[:revision]} " \
+                "kind=#{goal[:kind]} focus=#{goal[:focus]} method=#{decision[:method]} " \
+                "evidence=#{goal[:evidence_ids].size} attempts=#{attempts} successes=#{successes}"
+            end
             { goal_id: goal[:id], revision: goal[:revision], task: goal[:domain], focus: goal[:focus],
               question: question, first_check: STEPS.fetch(goal[:focus]), method: decision[:method],
               evidence_count: goal[:evidence_ids].size, attempts: attempts, successes: successes,
@@ -77,7 +82,12 @@ module Legion
             # Never send arbitrary persisted text to a model. Rebuild against
             # the current goal and checks so stale or modified work is ignored.
             expected = build(goal: goal, decision: decision)
-            expected if item == expected
+            current = item == expected
+            log.debug do
+              "[gaia] action=verify_preparation goal_id=#{goal[:id]} revision=#{goal[:revision]} " \
+                "status=#{current ? :verified : :stale}"
+            end
+            expected if current
           end
         end
       end

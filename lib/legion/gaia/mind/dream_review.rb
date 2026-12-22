@@ -45,30 +45,58 @@ module Legion
         # Prepare the local check outside SQLite. Only the writer can accept
         # this exact projection and create its replay marker.
         def commit_review(identity:, context_key:, clock:, dream:, entry:, pursue:, **)
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
           state = @store.read(identity: identity)
           profile = dream_profile(state: state, context_key: context_key)
-          return { recorded: false } unless profile
+          unless profile
+            log.debug { '[gaia] action=commit_review status=skipped reason=no_profile' }
+            return { recorded: false }
+          end
 
           revisions = review_bindings(profile) if dream[:review]
           proposal = review_proposal(state: state, profile: profile, dream: dream, entry: entry, pursue: pursue)
-          return { recorded: false } if proposal == :stale
+          if proposal == :stale
+            log.debug { "[gaia] action=commit_review scope=#{context_key} status=stale reason=inputs_changed" }
+            return { recorded: false }
+          end
 
           event = ['dream_check', context_key, proposal.fetch(:id)] if proposal
           if event && @store.observed?(identity: identity, event: event)
+            log.debug { "[gaia] action=propose_check scope=#{context_key} status=skipped reason=already_observed" }
             proposal = nil
             event = nil
           end
           receipt = dream_receipt(dream: dream, entry: entry, proposal: proposal)
-          @store.update(identity: identity, event: event) do |live, _|
+          result = @store.update(identity: identity, event: event) do |live, _|
             target = live[:contexts].find { |row| row[:key] == context_key }
-            next { recorded: false } unless target == profile.context && live[:history_epoch] == state[:history_epoch]
-            next { recorded: false } if revisions && revisions != review_bindings(profile)
+            valid = current_review?(live: live, state: state, profile: profile, target: target, grants: revisions)
+            next { recorded: false } unless valid
 
             persist_review!(state: live, context: target, clock: clock, receipt: receipt, proposal: proposal)
           end
+
+          if result[:recorded]
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(1)
+            log.info do
+              goal = " goal_id=#{proposal[:goal_id]}" if proposal
+              "[gaia] action=commit_review scope=#{context_key} source=#{receipt[:source]} " \
+                "disposition=#{receipt[:disposition]} categories=#{receipt[:fingerprints].size} " \
+                "elapsed_ms=#{elapsed_ms}#{goal}"
+            end
+          else
+            log.debug do
+              "[gaia] action=commit_review scope=#{context_key} status=skipped reason=#{result[:reason] || :stale}"
+            end
+          end
+          result
         end
 
         private
+
+        def current_review?(live:, state:, profile:, target:, grants:, **)
+          target == profile.context && live[:history_epoch] == state[:history_epoch] &&
+            (!grants || grants == review_bindings(profile))
+        end
 
         def review_bindings(profile)
           scope = profile.partnership.reference_scope
@@ -87,7 +115,11 @@ module Legion
                                            pursue: pursue)
           return :stale unless current == dream[:review]
           return unless proposal
-          return if review_held?(context: profile.context)
+
+          if review_held?(context: profile.context)
+            log.debug { '[gaia] action=propose_check status=held reason=confirmation_required' }
+            return
+          end
 
           evidence = dream_evidence(profile: profile, report: report, agenda: agenda)
           revision = review_input(profile: profile, scope: dream[:scope], goal: goal, evidence: evidence)
@@ -97,7 +129,10 @@ module Legion
           expected = packed.transform_values { |items| @store.digest(parts: items) }
           return :stale unless entry[:fingerprints] == expected
 
-          proposal if admitted_agenda?(agenda: agenda, packed: packed)
+          return proposal if admitted_agenda?(agenda: agenda, packed: packed)
+
+          log.debug { '[gaia] action=propose_check status=skipped reason=incomplete_agenda' }
+          nil
         end
 
         # A matching category digest only proves which items reached Language.
@@ -217,6 +252,10 @@ module Legion
           focus = goal[:focus].tr('_', ' ')
           evidence[:questions] = ["Does the approved local reference support the #{focus} check?"]
           proposal = release_check_proposal(profile: profile, goal: goal, owner: owner) if pursue
+          log.debug do
+            "[gaia] action=review_goal goal_id=#{goal[:id]} references=#{support.size} " \
+              "pursue=#{pursue == true} eligible=#{!proposal.nil?}"
+          end
           sources = support.map { |item| item.fetch(:id) }.sort
           parts = [profile.partnership.scope, goal[:id], goal[:revision], goal[:evidence_ids], sources,
                    proposal&.fetch(:id)]

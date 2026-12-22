@@ -12,26 +12,40 @@ module Legion
         include Legion::Logging::Helper
 
         def selection_for(identity:, advisory_id:, **)
-          @mutex.synchronize do
-            proposal = @states.dig(identity.to_s, :proposals, advisory_id.to_s)
-            next unless proposal && proposal[:selection]
+          current = @journal.get
+          proposal = current.owners.dig(identity.to_s, :proposals, advisory_id.to_s)
+          return unless !current.loading && proposal && proposal[:selection]
 
-            copy(value: proposal[:selection].merge(proposal.slice(:conversation_id, :exchange_id)))
-          end
+          copy(value: proposal[:selection].merge(proposal.slice(:conversation_id, :exchange_id)))
+        end
+
+        # Scope, dialogue and live prompt eligibility are checked separately.
+        # An additional directive or source always needs the full selection digest.
+        def onboarding_only?(identity:, advisory_id:, revision:, **)
+          current = @journal.get
+          return false if current.loading || !revision.is_a?(String) || !Journal::DIGEST.match?(revision)
+
+          proposal = current.owners.dig(identity.to_s, :proposals, advisory_id.to_s)
+          return false unless proposal&.dig(:selection, :revision) == revision
+
+          prompt = visible_prompt(proposal: proposal)
+          return false unless prompt && prompt[:kind] == 'onboarding'
+
+          selected = proposal.fetch(:selected)
+          selected[:adjustments] == [prompt] && selected[:adjustment_ids] == [prompt[:adjustment_id]] &&
+            selected.values_at(:sources, :trace_ids, :behavioral_synapse_ids).all? { |rows| rows == [] }
         end
 
         def advisory_current?(advisory_id:, identity:, scope:, **)
-          prompt = @mutex.synchronize do
-            return false if @hydration_failed || scope.values.any?(&:nil?)
+          snapshot = @journal.get
+          return false if snapshot.loading || scope.values.any?(&:nil?)
 
-            state = @states[identity.to_s]
-            proposal = state&.dig(:proposals, advisory_id)
-            return false unless proposal&.dig(:dialogue_scope)
-            return false if receipt_rejection(identity: identity, state: state, advisory_id: advisory_id,
-                                              applied: scope)
+          state = snapshot.owners[identity.to_s]
+          proposal = state&.dig(:proposals, advisory_id)
+          return false unless proposal&.dig(:dialogue_scope)
+          return false if receipt_rejection(identity: identity, state: state, advisory_id: advisory_id, applied: scope)
 
-            copy(value: visible_prompt(proposal: proposal))
-          end
+          prompt = copy(value: visible_prompt(proposal: proposal))
           return true unless prompt
 
           if prompt[:kind] == 'growth'
@@ -48,12 +62,10 @@ module Legion
           return unless Legion::Settings[:gaia][:learning][:show_milestones] == true
 
           scope = { conversation_id: conversation_id, context_key: context_key, dialogue_scope: dialogue_scope }
-          pending = @mutex.synchronize do
-            state = @states[identity.to_s]
-            return unless state && !state[:erased] && !@hydration_failed && @revision == @clean_revision
+          state = @journal.get.durable_owner(identity: identity.to_s)
+          return unless state
 
-            growth_rows(state: state, scope: scope).map { |row| [row[:advisory_id], row[:growth]] }
-          end
+          pending = growth_rows(state: state, scope: scope).map { |row| [row[:advisory_id], row[:growth]] }
           return if pending.empty?
 
           behaviors = Legion::Gaia::BehavioralSynapse.all_for(identity: identity).to_h { |entry| [entry[:id], entry] }
@@ -67,9 +79,11 @@ module Legion
         end
 
         def exposure_pending?(identity: nil, **)
-          @mutex.synchronize do
-            !@hydration_failed && (identity ? @pending_exposures.key?(identity) : @pending_exposures.any?)
-          end
+          current = @journal.get
+          return false if current.loading
+          return current.owners.dig(identity, :exposures)&.any? == true if identity
+
+          current.owners.each_value.any? { |state| state[:exposures].any? }
         end
 
         def question_delivered?(identity:, response_id:, context_key:, dialogue_scope:, conversation_id:,
@@ -87,31 +101,47 @@ module Legion
           match == true
         end
 
-        # Never hold the receipt mutex over a Mind read or write. A failed
-        # write leaves the owner queued. The store's event marker makes
-        # another attempt safe even if the prior commit lost its reply.
-        def apply_exposures(identity: nil, **)
-          owners = @mutex.synchronize { identity ? [identity] : @pending_exposures.keys }
+        # The Mind's event marker makes a lost reply safe to retry. Acknowledge
+        # only the copied ID, since the callback may deliver another response.
+        def apply_exposures(identity: nil, **, &)
+          snapshot = @journal.get
+          owners = identity ? [identity] : snapshot.owners.keys
           owners.each do |owner|
-            next if Legion::Gaia::BondRegistry.blocked?(identity: owner)
+            state = snapshot.durable_owner(identity: owner)
+            next unless state
 
-            rows = @mutex.synchronize do
-              return false if @hydration_failed || @revision != @clean_revision
+            state[:exposures].each do |id, status|
+              next unless status == :queued
+              break if Legion::Gaia::BondRegistry.blocked?(identity: owner)
 
-              state = @states[owner]
-              next [] unless state && !state[:erased]
-
-              Array(@pending_exposures[owner]).filter_map do |id|
-                row = state[:receipts][id]
-                copy(value: row) if row && row[:status] == 'pending'
-              end
+              apply_exposure(owner: owner, row: state[:receipts].fetch(id), id: id, &)
             end
-            rows.each { |row| yield(owner, row) }
-            @mutex.synchronize { @pending_exposures.delete(owner) }
           end
         end
 
         private
+
+        def apply_exposure(owner:, row:, id:)
+          token = Object.new.freeze
+          @journal.update do |current|
+            state = current.durable_owner(identity: owner)
+            return nil unless state && state[:exposures][id] == :queued && state[:receipts][id].equal?(row)
+
+            current.publish(identity: owner, state: state.merge(exposures: state[:exposures].merge(id => token)))
+          end
+          begin
+            applied = row[:status] != 'pending' || yield(owner, copy(value: row)) != false
+          ensure
+            @journal.update do |current|
+              state = current.owners[owner]
+              next current unless state&.dig(:exposures, id).equal?(token)
+
+              queue = state[:exposures]
+              remaining = applied ? queue.except(id) : queue.merge(id => :queued)
+              current.publish(identity: owner, state: state.merge(exposures: remaining))
+            end
+          end
+        end
 
         def growth_item(id:, behavior:)
           text = if behavior[:status] == 'dampened'
@@ -128,13 +158,17 @@ module Legion
           end
         end
 
-        def retain_growth(state:, receipt:, growth:)
+        def retain_growth(state:, receipt:, growth:, limit:)
           return unless receipt[:dialogue_scope] && receipt[:behavioral_synapse_ids].include?(growth[:synapse_id])
 
           scope = receipt.slice(:conversation_id, :context_key, :dialogue_scope)
           rows = growth_rows(state: state, scope: scope)
-          rows.each { |row| row.delete(:growth) if row[:growth][:synapse_id] == growth[:synapse_id] }
-          return if rows.count { |row| row[:growth] } >= Legion::Settings[:gaia][:advisory][:max_growth_frames]
+          rows.each do |row|
+            next unless row[:growth][:synapse_id] == growth[:synapse_id]
+
+            state[:receipts][row[:advisory_id]] = row.except(:growth).freeze
+          end
+          return if rows.count { |row| row[:growth][:synapse_id] != growth[:synapse_id] } >= limit
 
           receipt[:growth] = copy(value: growth.slice(:synapse_id, :revision))
         end
@@ -162,17 +196,11 @@ module Legion
             scope = receipt.slice(:conversation_id, :context_key, :dialogue_scope)
             return false unless origin && origin[:growth] && correlated?(receipt: origin, correlation: scope)
 
-            origin.delete(:growth)
+            state[:receipts][prompt[:notice_id]] = origin.except(:growth).freeze
           else
-            queue_exposure(identity: receipt[:identity], state: state, id: receipt[:advisory_id])
+            state[:exposures] = state[:exposures].merge(receipt[:advisory_id] => :queued)
           end
           true
-        end
-
-        def queue_exposure(identity:, state:, id:)
-          pending = (@pending_exposures[identity.to_s] ||= [])
-          pending.select! { |entry| state[:receipts].key?(entry) }
-          pending << id
         end
 
         def index_exposures(identity:, state:)
@@ -187,11 +215,7 @@ module Legion
             item = visible_prompt(proposal: row)
             id if item && item[:kind] != 'growth' && item[:adjustment_id] == visible
           end
-          if ids.empty?
-            @pending_exposures.delete(identity)
-          else
-            @pending_exposures[identity] = ids
-          end
+          state[:exposures] = ids.to_h { |id| [id, :queued] }
         end
 
         def visible_prompt(proposal:)

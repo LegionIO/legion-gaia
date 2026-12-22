@@ -1,0 +1,87 @@
+# frozen_string_literal: true
+
+require 'legion/extensions/agentic/learning/turn_jobs'
+require 'legion/gaia/mind/reasoning'
+require 'legion/logging/helper'
+
+module Legion
+  module Gaia
+    class Mind
+      # Learning owns dispatch. Only a local operation retains the reader.
+      module TurnLearning
+        include Legion::Logging::Helper
+
+        private
+
+        def learning_hosted?
+          Legion::Extensions::Agentic::Learning::TurnJobs.hosted?
+        end
+
+        def learning_job_available?
+          Legion::Extensions::Agentic::Learning::TurnJobs.available?
+        end
+
+        def deferred_turn?(frame:, view:)
+          deferred = frame.channel_id.to_s == 'api' && frame.metadata[:event_key] && learning_hosted? &&
+                     !frame.metadata[:in_reply_to] && !view[:immediate]
+          log.debug(conv_id: view[:conversation_id], exchange_id: view[:exchange_id]) do
+            "[gaia] action=interpret_turn conversation_id=#{view[:conversation_id]} " \
+              "exchange_id=#{view[:exchange_id]} " \
+              "execution=#{deferred ? :learning_job : :inline} current_reply=#{view[:immediate]} " \
+              "channel=#{frame.channel_id} reply=#{!frame.metadata[:in_reply_to].nil?}"
+          end
+          deferred
+        end
+
+        def submit_interpretation(identity:, project:, scope:, input:, view:)
+          unless learning_job_available?
+            log.warn("[gaia] action=interpret_turn status=unavailable exchange_id=#{scope[:exchange_id]}")
+            return :unavailable
+          end
+
+          subject = scope.merge(identity: identity, project: project).transform_values { |value| value&.dup&.freeze }
+          operation = -> { interpret_contact(subject: subject, input: input, view: view) }
+          receipt = Legion::Extensions::Agentic::Learning::TurnJobs.submit(
+            principal: scheduled_principal, operation: operation,
+            conversation_id: subject[:conversation_id], exchange_id: subject[:exchange_id]
+          )
+          status = receipt.fetch(:status)
+          log.info("[gaia] action=submit_turn status=#{status} conversation_id=#{scope[:conversation_id]} " \
+                   "exchange_id=#{scope[:exchange_id]} observations=#{input[:observations]}",
+                   conv_id: scope[:conversation_id], exchange_id: scope[:exchange_id])
+          status
+        end
+
+        def interpret_contact(subject:, input:, view:)
+          active = mind
+          owner = subject.fetch(:identity)
+          return { success: false, status: :stale } unless current_interpretation?(active, owner, input)
+
+          result = Legion::Gaia::Mind::Reasoning.interpret(view: view) do
+            current_interpretation?(active, owner, input)
+          end
+          return { success: false, status: :stale } if result&.dig(:status) == :stale
+          return { success: false, status: :failed } unless result&.dig(:status) == :interpreted
+
+          stale = { success: false, status: :stale }
+          with_active_operation(fallback: stale) do
+            next stale unless active.equal?(mind) && understand? && learning_job_available?
+
+            applied = active.apply_interpretation(**subject, input: input, interpretation: result)
+            log.info("[gaia] action=apply_interpretation conversation_id=#{subject[:conversation_id]} " \
+                     "exchange_id=#{subject[:exchange_id]} recorded=#{applied[:recorded]} reason=#{applied[:reason]}",
+                     conv_id: subject[:conversation_id], exchange_id: subject[:exchange_id])
+            applied[:recorded] ? { success: true, status: :learned } : stale
+          end
+        end
+
+        def current_interpretation?(active, owner, input)
+          with_active_operation(fallback: false) do
+            active.equal?(mind) && understand? && learning_job_available? &&
+              active.interpretation_current?(identity: owner, input: input)
+          end
+        end
+      end
+    end
+  end
+end

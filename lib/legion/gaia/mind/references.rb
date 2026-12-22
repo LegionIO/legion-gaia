@@ -40,6 +40,9 @@ module Legion
           grants = references_for(owner: @store.owner_key(identity: identity), scope: result[:scope])
           key = result.delete(:context_key)
           reconsider_owner(identity: identity, context_key: key) if result[:observations].positive?
+          log.debug do
+            "[gaia] action=bootstrap_owner observations=#{result[:observations]} references=#{grants.size}"
+          end
           result.except(:recorded).merge(preferences: mesh_preferences(identity).size, references: grants.size)
         end
 
@@ -59,26 +62,55 @@ module Legion
           return { approved: false, reason: :contained } unless @store.authorized?(identity: identity,
                                                                                    capability: :learn)
 
+          previous = @references.get
           partner = reference_partner(identity, project, empty: true)
           return { approved: false, reason: :unfamiliar } unless partner
 
           grant = Legion::Apollo::Local.approve_reference(scope: partner.reference_scope, approved: approved,
                                                           content: content, sha256: sha256)
-          return { approved: false, reason: :invalid_grant } unless grant
+          unless grant
+            log.warn('[gaia] action=approve_reference status=rejected reason=invalid_grant')
+            return { approved: false, reason: :invalid_grant }
+          end
+          return { approved: false, reason: :contained } unless @store.authorized?(identity: identity,
+                                                                                   capability: :learn)
 
+          row = { owner: @store.owner_key(identity: identity).freeze, scope: partner.reference_scope.freeze,
+                  grant: grant, revision: SecureRandom.hex(32).freeze }.freeze
           limit = Legion::Settings[:gaia][:learning][:context][:max_grants]
-          return { approved: false, reason: :capacity } if !@references.key?(grant.id) && @references.size >= limit
+          @references.update do |current|
+            next current if current.key?(grant.id)
+            return { approved: false, reason: :capacity } if current.size >= limit
 
-          @references[grant.id] ||= { owner: @store.owner_key(identity: identity), scope: partner.reference_scope,
-                                      grant: grant, revision: SecureRandom.hex(32) }
+            unless previous.equal?(current)
+              return { approved: false, reason: :revoked } if previous.key?(grant.id)
+
+              latest = reference_partner(identity, project, empty: true)
+              return { approved: false, reason: :unfamiliar } unless latest&.reference_scope == row[:scope]
+            end
+
+            current.merge(grant.id => row).freeze
+          end
+          log.info { "[gaia] action=approve_reference approved=true document_id=#{grant.id}" }
           { approved: true, document_id: grant.id }
         end
 
         def revoke_reference!(identity:, document_id:, project: nil, **)
+          grant = @references.get[document_id]
           partner = reference_partner(identity, project, empty: true)
-          return { revoked: false } unless partner && @references.dig(document_id, :scope) == partner.reference_scope
+          unless partner && grant && grant[:scope] == partner.reference_scope
+            log.debug do
+              "[gaia] action=revoke_reference revoked=false document_id=#{document_id} reason=no_matching_grant"
+            end
+            return { revoked: false }
+          end
 
-          @references.delete(document_id)
+          @references.update do |current|
+            return { revoked: false } unless current[document_id].equal?(grant)
+
+            current.except(document_id).freeze
+          end
+          log.info { "[gaia] action=revoke_reference revoked=true document_id=#{document_id}" }
           { revoked: true }
         end
 
@@ -95,12 +127,24 @@ module Legion
 
           # Operator file bindings permit matching only. Only an explicitly
           # supplied in-process grant can return a paragraph to this caller.
+          approved = @references.get
           grants = references_for(owner: @store.owner_key(identity: identity), scope: partner.reference_scope,
                                   grants: [])
           matches = Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence(
             scope: partner.reference_scope, references: grants, cues: [fact[:topic], *fact[:cues]].uniq,
             &Legion::Extensions::Knowledge::Helpers::LocalReference.method(:matches)
           )
+          latest = reference_partner(identity, project)
+          return { available: false, matches: [] } unless latest&.reference_scope == partner.reference_scope
+
+          current = @references.get
+          matches = matches.select do |match|
+            id = match[:document_id]
+            approved.key?(id) && approved[id].equal?(current[id])
+          end
+          log.debug do
+            "[gaia] action=reference_evidence goal_id=#{goal_id} grants=#{grants.size} matches=#{matches.size}"
+          end
           { available: true, gaia_private: true, matches: matches }
         end
 
@@ -132,7 +176,7 @@ module Legion
             agent_id: @agent_id, scope: scope
           ).dup
           active = grants.select { |grant| revisions.key?(grant.id) }
-          @references.each_value do |row|
+          @references.get.each_value do |row|
             next unless row[:owner] == owner && row[:scope] == scope
 
             grant = row[:grant]
@@ -158,7 +202,7 @@ module Legion
 
           operator = Legion::Extensions::Knowledge::Helpers::ApprovedSources.current_ids(agent_id: @agent_id,
                                                                                          scope: scope)
-          local = @references.filter_map do |id, item|
+          local = @references.get.filter_map do |id, item|
             id if item.values_at(:owner, :scope) == [owner, scope]
           end
           (operator | local).size
@@ -175,7 +219,7 @@ module Legion
 
         def forget_references(identity)
           owner = @store.owner_key(identity: identity)
-          @references.delete_if { |_id, row| row[:owner] == owner }
+          @references.update { |current| current.reject { |_id, row| row[:owner] == owner }.freeze }
         end
       end
     end

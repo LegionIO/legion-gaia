@@ -49,6 +49,7 @@ module Legion
         def commit_contact_trace(identity:, conversation_id:, exchange_id:, context_key:, bond_role: nil, **)
           return unless trace_allowed?(identity: identity)
 
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
           ids = [conversation_id, exchange_id]
           event = @store.digest(parts: ['input', *ids])
           result = @store.update(identity: identity) do |state, _token|
@@ -60,9 +61,22 @@ module Legion
             receipt = store_contact!(state: state, row: row, identity: identity, ids: ids, bond_role: bond_role)
             { recorded: receipt[:stored], trace: receipt }
           end
-          result[:trace]
+          trace = result[:trace]
+          return unless trace
+
+          elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+          message = "action=commit_contact_trace conversation_id=#{conversation_id} exchange_id=#{exchange_id} " \
+                    "event_id=#{event} stored=#{trace[:stored]} pending=#{trace[:pending]} duration_ms=#{elapsed}"
+          if trace[:stored]
+            log.info(message, conv_id: conversation_id, exchange_id: exchange_id, duration_ms: elapsed)
+          else
+            log.warn("#{message} reason=#{trace[:reason]}", conv_id: conversation_id, exchange_id: exchange_id,
+                                                            duration_ms: elapsed)
+          end
+          trace
         rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
-          handle_exception(e, level: :warn, operation: :commit_contact_trace)
+          handle_exception(e, level: :warn, operation: :commit_contact_trace,
+                              conv_id: conversation_id, exchange_id: exchange_id)
           { stored: false, durable: false, pending: true, reason: :storage_unavailable }
         end
 

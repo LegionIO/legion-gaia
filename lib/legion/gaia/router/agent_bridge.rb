@@ -22,30 +22,31 @@ module Legion
         end
 
         def publish_output(output_frame:, **)
+          attachment = active_attachment
+          return unpublished(:not_started) unless attachment
+          return unpublished(:invalid_frame) unless output_frame.is_a?(Legion::Gaia::OutputFrame)
+
+          key = output_frame.in_reply_to
+          route = attachment.pending[key]
+          return unpublished(:unmatched_reply) unless route.is_a?(Hash) && matches?(output_frame, route)
+          return unpublished(:identity_blocked) if Legion::Gaia::BondRegistry.blocked?(identity: route[:identity])
+
           reservation = Object.new
-          session, route = Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            return unpublished(:not_started) unless current_session?(session: @session)
-            return unpublished(:invalid_frame) unless output_frame.is_a?(Legion::Gaia::OutputFrame)
+          return unpublished(:unmatched_reply) unless attachment.pending.replace_pair(key, route, reservation)
 
-            route = @pending[output_frame.in_reply_to]
-            return unpublished(:unmatched_reply) unless route.is_a?(Hash) && matches?(output_frame, route)
-            return unpublished(:identity_blocked) if Legion::Gaia::BondRegistry.blocked?(identity: route[:identity])
-
-            @pending[output_frame.in_reply_to] = reservation
-            [@session, route]
-          end
-
-          publish_reply(session, route, reservation, output_frame)
+          publish_reply(attachment, route, reservation, output_frame)
         end
 
         def ingest_from_payload(payload:, session: nil, **)
           return rejected(:gaia_not_started) unless Legion::Gaia.started?
-          return rejected(:stale_session) unless current_session?(session: session)
+
+          attachment = active_attachment(session)
+          return rejected(:stale_session) unless attachment
           return rejected(:invalid_frame) unless valid_payload?(role: :agent, payload: payload)
           return rejected(:worker_mismatch) unless payload[:worker_id] == @worker_id
 
           routed_at = frame_time(payload[:routed_at])
-          return rejected(:stale_session) unless routed_at&.between?(@started_at, Time.now.utc)
+          return rejected(:stale_session) unless routed_at&.between?(attachment.started_at, Time.now.utc)
 
           frame = input_frame(payload)
           return rejected(:invalid_frame) unless frame
@@ -53,66 +54,88 @@ module Legion
           identity = authorized_identity(frame: frame)
           return rejected(:unauthorized_identity) unless identity
 
-          stage_input(frame, session, identity, payload[:route_token])
+          stage_input(frame, attachment, identity, payload[:route_token])
         end
 
-        # Only the exact frame admitted by this attachment may commit. These
-        # checks run inside the same write lock as GAIA's input route and signal.
+        # Only the exact frame admitted by this attachment may commit.
         def staged_input?(input_frame:, session:, **)
-          return false unless current_session?(session: session)
-
-          route = @pending[input_frame.id]
-          route.is_a?(Hash) && route[:input].equal?(input_frame)
+          !staged_route(active_attachment(session), input_frame).nil?
         end
 
         def commit_reply!(input_frame:, session:, accepted:, **)
-          return :not_committed unless accepted == true && Legion::Gaia::TrackerPersistence.write_lock.mon_owned?
-          return :stale_session unless staged_input?(input_frame: input_frame, session: session)
+          return :not_committed unless accepted == true
 
-          @pending[input_frame.id] = @pending.fetch(input_frame.id).except(:input)
+          attachment = active_attachment(session)
+          route = staged_route(attachment, input_frame)
+          return :stale_session unless route
+
+          committed = route.except(:input).freeze
+          return :stale_session unless attachment.pending.replace_pair(input_frame.id, route, committed)
+
           :committed
         end
 
         private
 
-        def stage_input(frame, session, identity, token)
-          staged = { input: frame, identity: identity, token: token.dup.freeze, channel_id: frame.channel_id,
-                     session_id: frame.session_continuity_id&.dup&.freeze }
-          lock = Legion::Gaia::TrackerPersistence.write_lock
-          lock.synchronize do
-            return rejected(:stale_session) unless current_session?(session: session)
-            return rejected(:duplicate) if @pending.key?(frame.id)
+        def staged_route(attachment, frame)
+          return unless attachment
 
-            remember(key: frame.id, route: staged)
-          end
+          route = attachment.pending[frame.id]
+          route if route.is_a?(Hash) && route[:input].equal?(frame)
+        end
 
-          # Interpretation may use a provider. Leave the lock before entering
-          # GAIA and clean up only this reservation if the input never committed.
+        def input_route(frame:, identity:, token:)
+          { input: frame, identity: identity, token: token.dup.freeze, channel_id: frame.channel_id,
+            conversation_id: frame.metadata[:conversation_id]&.dup&.freeze,
+            exchange_id: frame.metadata[:exchange_id]&.dup&.freeze,
+            session_id: frame.session_continuity_id&.dup&.freeze }
+        end
+
+        def stage_input(frame, attachment, identity, token)
+          staged = input_route(frame: frame, identity: identity, token: token)
+          return rejected(:duplicate) unless remember(pending: attachment.pending, key: frame.id, route: staged)
+
+          # A commit replaces the staged entry, so cleanup cannot revoke it.
           begin
-            result = Legion::Gaia.ingest(input_frame: frame, mesh_session: session)
+            context = { conv_id: staged[:conversation_id], exchange_id: staged[:exchange_id] }
+            log.debug("Mesh input staged frame=#{frame.id} channel=#{frame.channel_id}", **context)
+            return rejected(:stale_session) unless current_session?(session: attachment.session)
+
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+            result = Legion::Gaia.ingest(input_frame: frame, mesh_session: attachment.session)
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
+            if result[:ingested] == true
+              log.info("Mesh input admitted frame=#{frame.id} duration_ms=#{elapsed.round(3)}", **context)
+            else
+              log.warn("Mesh input refused frame=#{frame.id} reason=#{result[:reason]}", **context)
+            end
             result.merge(success: result[:ingested] == true)
           ensure
-            lock.synchronize { @pending.delete(frame.id) if @pending[frame.id].equal?(staged) }
+            attachment.pending.delete_pair(frame.id, staged)
           end
         end
 
-        def publish_reply(session, route, reservation, frame)
+        def publish_reply(attachment, route, reservation, frame)
+          context = { conv_id: route[:conversation_id], exchange_id: route[:exchange_id] }
+          log.debug("Mesh reply publishing frame=#{frame.id} channel=#{frame.channel_id}", **context)
           payload = frame.to_h.merge(
             worker_id: @worker_id, route_token: route[:token], created_at: frame.created_at.iso8601(9),
             session_continuity_id: route[:session_id], metadata: { identity: route[:identity] }
           )
-          result = session.publish_output(frame: payload)
-          return unpublished(result[:reason]) unless result[:success] == true
+          return unpublished(:not_started, **context) unless current_session?(session: attachment.session)
 
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+          result = attachment.session.publish_output(frame: payload)
+          return unpublished(result[:reason], **context) unless result[:success] == true
+
+          elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
+          log.info("Mesh reply published frame=#{frame.id} duration_ms=#{elapsed.round(3)}", **context)
           { success: true, published: true, frame_id: frame.id }
         ensure
           # A failed attempt may restore only its own outstanding route. On
           # success retain the bounded ID history without its private token.
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            if @session.equal?(session) && @pending[frame.in_reply_to].equal?(reservation)
-              @pending[frame.in_reply_to] = result && result[:success] == true ? nil : route
-            end
-          end
+          replacement = result && result[:success] == true ? :published : route
+          attachment.pending.replace_pair(frame.in_reply_to, reservation, replacement)
         end
 
         def attach
@@ -151,10 +174,12 @@ module Legion
         end
 
         def rejected(reason)
+          log.warn("Mesh input rejected reason=#{reason}")
           { success: false, ingested: false, reason: reason }
         end
 
-        def unpublished(reason)
+        def unpublished(reason, **context)
+          log.warn("Mesh reply unpublished reason=#{reason}", **context)
           { success: false, published: false, reason: reason }
         end
       end

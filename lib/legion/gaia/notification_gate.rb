@@ -80,14 +80,18 @@ module Legion
           channel_id: detached(frame.channel_id), metadata: detached(frame.metadata),
           session_continuity_id: detached(frame.session_continuity_id), channel_hints: detached(frame.channel_hints)
         )
-        @mutex.synchronize do
-          return :retired if @retired
+        reason = @mutex.synchronize do
+          next :retired if @retired
 
           displaced = @delay_queue.enqueue(frame: snapshot)
-          return :delayed unless displaced
-
-          displaced.fetch(:reason, :evicted)
+          displaced ? displaced.fetch(:reason, :evicted) : :delayed
         end
+        context = { conv_id: snapshot.metadata[:conversation_id], exchange_id: snapshot.metadata[:exchange_id] }
+        log.debug("Delay queue frame=#{snapshot.id} channel=#{snapshot.channel_id} decision=#{reason}", **context)
+        if %i[delayed evicted].include?(reason)
+          log.info("Notification queued frame=#{snapshot.id} pending=#{@delay_queue.size}", **context)
+        end
+        reason
       end
 
       def erase_identity!(identity:, **)
@@ -117,6 +121,10 @@ module Legion
           decision = readiness(entry: entry, current_reply: current_reply)
           next if decision == :delay
           next unless @delay_queue.take(entry: entry)
+
+          waited = Time.now.utc - entry[:queued_at]
+          log.info("Notification dequeued frame=#{frame.id} decision=#{decision} wait_ms=#{(waited * 1000).round(2)}",
+                   conv_id: frame.metadata[:conversation_id], exchange_id: frame.metadata[:exchange_id])
           next yield(frame, entry, decision) if block_given?
 
           frame if decision == :deliver

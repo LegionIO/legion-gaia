@@ -22,6 +22,17 @@ RSpec.describe Legion::Gaia::ChannelRegistry do
       expect(registry.adapter_for(:cli)).to be_nil
     end
 
+    it 'lets a stopped adapter register its successor without recursively entering a mutex' do
+      original = double('old adapter', channel_id: :cli)
+      allow(original).to receive(:stop) do
+        expect(registry.adapter_for(:cli)).to be_nil
+        registry.register(adapter: cli_adapter)
+      end
+      registry.register(adapter: original)
+      expect(registry.unregister(:cli)).to equal(original)
+      expect(registry.adapter_for(:cli)).to equal(cli_adapter)
+    end
+
     it 'returns nil for unknown channel' do
       expect(registry.unregister(:unknown)).to be_nil
     end

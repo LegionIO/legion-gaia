@@ -5,17 +5,19 @@ require 'legion/gaia/bond_registry'
 require 'legion/gaia/mind/goal_jobs'
 require 'legion/gaia/mind/reasoning'
 require 'legion/gaia/mind/store'
+require 'legion/gaia/mind/turn_learning'
 require 'legion/gaia/tracker_persistence'
 require 'legion/logging/helper'
 
 module Legion
   module Gaia
     class Mind
-      # Coordinate model I/O outside the tracker monitor, tick mutex and SQL
-      # transactions. A delayed reply cannot cross a reboot or an edit.
+      # Model calls run outside storage transactions. Validate the result
+      # again before committing a delayed reply.
       module Runtime
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::GoalJobs
+        include Legion::Gaia::Mind::TurnLearning
 
         def private_capability?(capability:, **)
           return false unless @containment_ready && @mind_store&.current?
@@ -51,14 +53,17 @@ module Legion
               return release_goal_job(job, 'rejected')
             end
 
-            lock = Legion::Gaia::TrackerPersistence.write_lock
-            wake = lock.synchronize { admit_goal_job(job, task_id) }
+            wake = admit_goal_job(job, task_id)
             return unless wake
 
-            result = yield mind: active, lock: lock, operation: wake.slice(:owner, :generation, :id, :kind, :key),
-                           ready: -> { goal_ready?(wake) }, revision: method(:work_policy_revision),
+            before = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
+            result = yield mind: active, operation: goal_operation(wake),
+                           ready: -> { current_goal_wake?(wake) }, revision: method(:work_policy_revision),
                            owner: method(:work_owner?), ask: Legion::Gaia::Mind::Reasoning.method(:ask),
                            release_check: ->(claim:) { run_release_check(active: active, claim: claim, wake: wake) }
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - before
+            log.info("[gaia] action=goal_step kind=#{wake[:kind]} tick=#{tick} task_id=#{task_id} " \
+                     "outcome=#{result.inspect} duration_ms=#{elapsed}", task_id: task_id, duration_ms: elapsed)
             result
           ensure
             begin
@@ -72,11 +77,10 @@ module Legion
         private
 
         def run_release_check(active:, claim:, wake:)
-          lock = Legion::Gaia::TrackerPersistence.write_lock
-          policy = lock.synchronize { release_policy(active: active, wake: wake) }
+          policy = release_policy(active: active, wake: wake)
           return unless policy
 
-          active.advance_release_check(claim: claim, lock: lock) do
+          active.advance_release_check(claim: claim) do
             policy == release_policy(active: active, wake: wake)
           end
         end
@@ -84,7 +88,7 @@ module Legion
         # A local replay needs the private work grants even with inference
         # disabled. A stale wake or a policy transition cannot authorize it.
         def release_policy(active:, wake:)
-          return unless @goal_wake.equal?(wake) && active.equal?(mind) && goal_ready?(wake)
+          return unless active.equal?(mind) && goal_ready?(wake)
           return unless Legion::Settings[:gaia][:learning][:pursue_goals] == true
 
           policy = Legion::Extensions::Extinction::Containment.status(agent_id: @agent_id)
@@ -124,22 +128,19 @@ module Legion
         def understand_frame(frame, previous_response)
           identity = frame.authenticated_identity
           active = mind
-          lock = Legion::Gaia::TrackerPersistence.write_lock
-          return yield(nil) if !active || lock.mon_owned? || !reason_about?(frame, identity)
+          return yield(nil) unless active && reason_about?(frame, identity)
 
-          view = lock.synchronize { frame_reader(active, frame, identity, previous_response) }
+          view = with_active_operation(fallback: nil) { frame_reader(active, frame, identity, previous_response) }
+          return yield(view.merge(status: :queued)) if view && deferred_turn?(frame: frame, view: view)
+
           result = Legion::Gaia::Mind::Reasoning.interpret(view: view) do
-            lock.synchronize do
-              active.equal?(mind) && understand? && !identity_lifecycle_blocked?(identity: identity) &&
-                current_policy?(view)
-            end
+            active.equal?(mind) && understand? && !identity_lifecycle_blocked?(identity: identity) &&
+              current_policy?(view)
           end
-          lock.synchronize do
-            reason = interpretation_rejection(active: active, view: view, result: result)
-            return { ingested: false, learned: false, reason: reason } if reason
+          reason = interpretation_rejection(active: active, view: view, result: result)
+          return { ingested: false, learned: false, reason: reason } if reason
 
-            yield(understand? ? result : nil)
-          end
+          yield(understand? ? result : nil)
         end
 
         def interpretation_rejection(active:, view:, result:)
@@ -169,9 +170,11 @@ module Legion
           return unless policy[:available] && policy[:level].zero?
 
           conversation = frame.metadata[:conversation_id] || input_session(frame, identity)&.id
-          active.prepare_turn(frame: frame, identity: identity, conversation: conversation,
-                              exchange: frame.metadata[:exchange_id] || frame.id,
-                              previous_response: previous_response)&.merge(policy: policy[:revision])
+          exchange = frame.metadata[:exchange_id] || frame.id
+          view = active.prepare_turn(frame: frame, identity: identity, conversation: conversation,
+                                     exchange: exchange, previous_response: previous_response)
+          view&.merge(policy: policy[:revision], conversation_id: conversation.to_s.dup.freeze,
+                      exchange_id: exchange.to_s.dup.freeze)
         rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
           handle_exception(e, level: :warn, operation: 'gaia.mind.read_turn')
           nil

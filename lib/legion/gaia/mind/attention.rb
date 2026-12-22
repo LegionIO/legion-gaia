@@ -25,7 +25,7 @@ module Legion
           return unless attention_turn?(human: human, turn: turn, observation: observation)
 
           state = @store.read(identity: identity)
-          return unless state && state[:generation] == turn[:generation]
+          return unless current_turn?(state: state, turn: turn)
 
           context = state[:contexts].find { |row| row[:key] == turn[:key] }
           return unless context && context[:domain_counts] && !context[:pending_removals]&.any?
@@ -94,19 +94,31 @@ module Legion
         end
 
         def domain_revoked?(turn:, **)
+          return false if turn[:routing_only]
+
           turn[:signals].any? { |signal| signal[:veto] || signal[:kind] == 'revoked' }
         end
 
         # Invalidate the queued projection only after the revocation commits.
         # Keep the human event available for the other independent measurements.
-        def discard_domain_counts!(owner:, turn:, **)
-          return if turn[:routing_only] || !domain_revoked?(turn: turn)
+        def discard_domain_counts!(turns:, key:, delayed:, **)
+          turn = turns.fetch(key)
+          return if turn[:routing_only]
+
+          revoked = domain_revoked?(turn: turn)
+          return unless revoked || (delayed && turn.key?(:domain_count))
 
           scope = turn.values_at(:key, :observed_domain)
-          @turns.each do |key, queued|
-            next unless key.first == owner && queued.values_at(:key, :observed_domain) == scope
+          turns.each do |id, queued|
+            next unless id.first == key.first && queued.values_at(:key, :observed_domain) == scope
 
-            queued.delete(:domain_count)
+            # Cache publication can interleave. Respect the database commit order.
+            if revoked && queued.key?(:domain_count) && queued[:observations] < turn[:observations]
+              turns[id] = queued.except(:domain_count).freeze
+            elsif !revoked && queued[:observations] > turn[:observations] && domain_revoked?(turn: queued)
+              turns[key] = turn.except(:domain_count).freeze
+              break
+            end
           end
         end
       end

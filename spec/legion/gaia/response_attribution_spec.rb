@@ -61,6 +61,288 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     Legion::Settings.with_overlay(gaia: { learning: { attribution: policy } }, &)
   end
 
+  def deliver_prompt(id:)
+    adjustment = { adjustment_id: 'line', kind: 'onboarding', source: 'mind', field: 'context', scope: 'global' }
+    described_class.register_advisory(identity: 'alice', advisory_id: id, conversation_id: 'c1', exchange_id: id,
+                                      selected: { adjustment_ids: ['line'], adjustments: [adjustment] })
+    expect(deliver(advisory_id: id, behavioral_synapse_ids: [], response_id: "reply-#{id}",
+                   adjustment_ids: ['line'], visible_adjustment_ids: ['line'])).to include(durable: true)
+  end
+
+  context 'when interpretation finishes after an onboarding proposal' do
+    include_context 'a verified GAIA partnership'
+
+    let(:gaia) { Legion::Gaia }
+    let(:jobs) { [] }
+    let(:scope) { { identity: person, conversation_id: 'thread', exchange_id: 'first' } }
+    let(:example) do
+      path = File.expand_path('../../../examples/conversations/rehearsal.json', __dir__)
+      Legion::JSON.load(File.read(path)).fetch(:turns).fetch(:pattern)
+    end
+
+    before do
+      scheduler = Legion::Extensions::Agentic::Learning::TurnJobs
+      allow(scheduler).to receive(:hosted?).and_return(true)
+      allow(scheduler).to receive(:available?).and_return(true)
+      allow(scheduler).to receive(:submit) do |operation:, **|
+        jobs << operation
+        { success: true, status: :queued }
+      end
+      allow(Legion::LLM).to receive(:started?).and_return(true)
+      allow(Legion::LLM).to receive(:structured) do |messages:, **|
+        candidates = Legion::JSON.load(messages.first.fetch(:content))[:candidates]
+        next { valid: true, data: example.fetch(:interpretation) } unless candidates
+
+        checks = candidates.map do |item|
+          evidence = example[:checks].find do |check|
+            check.values_at(:group, :proposal) == item.values_at(:group, :proposal)
+          end
+          { ref: item[:ref], supported: evidence && evidence[:supported] }
+        end
+        { valid: true, data: { checks: checks } }
+      end
+    end
+
+    def prepare_notice
+      event = gaia.observe_turn(**scope, content: example[:human], event_key: 'e' * 64)
+      expect(event).to include(observed: true, interpretation_status: :queued)
+      caller = { requested_by: { type: :human, principal_id: person } }
+      offer = gaia.advise(caller: caller, conversation_id: 'thread', exchange_id: 'first',
+                          context_key: event.fetch(:context_key))
+      notice = offer.fetch(:partner_context_items).find { |row| row[:kind] == 'onboarding' }
+      ref = scope.merge(advisory_id: offer.fetch(:advisory_id), context_key: event[:context_key])
+      applied = ref.except(:identity, :advisory_id).merge(response_id: 'wire', delivery_status: :sent,
+                                                          adjustment_ids: [notice.fetch(:id)],
+                                                          visible_adjustment_ids: [notice.fetch(:id)])
+      expect(gaia.advisory_current?(**ref)).to be(true)
+      [ref, applied]
+    end
+
+    it 'credits only the unchanged first notice after its own interpretation' do
+      ref, applied = prepare_notice
+      issuer = ref.slice(:identity, :advisory_id)
+      prior = described_class.selection_for(**issuer).fetch(:revision)
+      expect(jobs.fetch(0).call).to eq(success: true, status: :learned)
+      rebuilt = Legion::Gaia::Advisory.build_advisory(**scope, context_key: ref[:context_key], revision_only: true)
+      expect(rebuilt).not_to eq(prior)
+      expect(gaia.advisory_current?(**ref)).to be(true)
+      ref.each_key { |key| expect(gaia.advisory_current?(**ref, key => 'different')).to be(false) }
+      expect(gaia.advisory_current?(**ref, agent_id: 'other')).to be(false)
+      Legion::Settings.with_overlay(gaia: { learning: { show_milestones: false } }) do
+        expect(gaia.advisory_current?(**ref)).to be(false)
+      end
+      expect(gaia.record_response_applied(**issuer, applied: applied.except(:visible_adjustment_ids)))
+        .to include(recorded: false)
+      expect(gaia.record_response_applied(**issuer, applied: applied)).to include(recorded: true, durable: true)
+      expect(gaia.record_response_applied(**issuer, applied: applied)).to include(recorded: false)
+      expect(gaia.response_conversation(identity: person, response_id: 'wire')).to eq('thread')
+      expect(report[:observations]).to eq(1)
+    end
+
+    it 'requires the full revision when the same proposal carried a behavioral instruction' do
+      Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
+      Legion::Gaia::BehavioralSynapse.crystallize(identity: person, domain: 'tone', directive: 'Be direct',
+                                                  origin: 'explicit')
+      ref, applied = prepare_notice
+      expect(jobs.fetch(0).call).to eq(success: true, status: :learned)
+      expect(gaia.advisory_current?(**ref)).to be(false)
+      expect(gaia.record_response_applied(identity: person, advisory_id: ref[:advisory_id], applied: applied))
+        .to include(recorded: false, reason: :stale_prompt)
+      expect(gaia.response_conversation(identity: person, response_id: 'wire')).to be_nil
+    end
+
+    it 'does not extend a changed selection before interpretation or after a newer input' do
+      ref, = prepare_notice
+      allow(Legion::Gaia::Advisory).to receive(:build_advisory).and_return('b' * 64)
+      expect(gaia.advisory_current?(**ref)).to be(false)
+      allow(Legion::Gaia::Advisory).to receive(:build_advisory).and_call_original
+      expect(jobs.fetch(0).call).to eq(success: true, status: :learned)
+      allow(Legion::LLM).to receive(:started?).and_return(false)
+      expect(gaia.observe_turn(**scope, exchange_id: 'later', content: 'Another question.')).to include(observed: true)
+      expect(gaia.advisory_current?(**ref)).to be(false)
+    end
+  end
+
+  it 'keeps a newer exposure queued while one worker acknowledges a copied receipt' do
+    entered = Queue.new
+    release = Queue.new
+    deliver_prompt(id: 'first')
+    worker = Thread.new do
+      described_class.apply_exposures(identity: 'alice') do |_, row|
+        entered << row[:advisory_id]
+        raise 'exposure timeout' unless release.pop(timeout: 5)
+      end
+    end
+    expect(entered.pop(timeout: 2)).to eq('first')
+    expect(described_class.from_apollo(store: store)).to be(true)
+    described_class.apply_exposures(identity: 'alice') { raise 'duplicate exposure' }
+    deliver_prompt(id: 'next')
+    release << true
+    expect(worker.join(2)).to equal(worker)
+    expect(described_class.exposure_pending?(identity: 'alice')).to be(true)
+    seen = []
+    described_class.apply_exposures(identity: 'alice') { |_, row| seen << row[:advisory_id] }
+    expect(seen).to eq(['next'])
+    expect(described_class.exposure_pending?(identity: 'alice')).to be(false)
+  ensure
+    release << true
+    worker&.join(2)
+  end
+
+  it 'retries only unacknowledged exposures after an interrupted batch and drops stale work on erasure' do
+    %w[first second third].each { |id| deliver_prompt(id: id) }
+    seen = []
+    expect do
+      described_class.apply_exposures do |_, row|
+        seen << row[:advisory_id]
+        raise IOError, 'interrupted' if row[:advisory_id] == 'second'
+      end
+    end.to raise_error(IOError, 'interrupted')
+    described_class.apply_exposures { false }
+    described_class.apply_exposures do |owner, row|
+      seen << row[:advisory_id]
+      described_class.erase_partner!(identity: owner, store: store)
+    end
+    expect(seen).to eq(%w[first second second])
+    expect(described_class.exposure_pending?).to be(false)
+  end
+
+  it 'reserves a feedback ID and delivery during planning without persisting a partial claim' do
+    propose
+    deliver
+    propose(advisory_id: 'a2', exchange_id: 'e2')
+    deliver(advisory_id: 'a2')
+    claim = described_class.claim_feedback(identity: 'alice', observation: { advisory_id: 'a1', feedback_id: 'f1' },
+                                           store: store) do
+      expect(feedback(feedback_id: 'f2')).to include(claimed: false, reason: :uncertain)
+      expect(feedback(advisory_id: 'a2')).to include(claimed: false, reason: :duplicate_feedback)
+      snapshot = Legion::JSON.load(described_class.to_apollo_entries.fetch(0).fetch(:content))
+      expect(snapshot[:receipts].values).to all(include(status: 'pending'))
+      expect(described_class.erase_partner!(identity: 'alice', store: store)).to include(erased: true)
+      raise 'unexpected queued claim' if described_class.pending_feedback.any?
+    end
+    expect(claim).to include(claimed: false)
+    expect(described_class.status_for(identity: 'alice')).to include(erased: true, pending: 0)
+  end
+
+  it 'releases a failed plan so the still-pending receipt can be claimed again' do
+    propose
+    deliver
+    observation = { advisory_id: 'a1', feedback_id: 'f1' }
+    expect do
+      described_class.claim_feedback(identity: 'alice', store: store, observation: observation) do
+        raise ArgumentError, 'failed plan'
+      end
+    end.to raise_error(ArgumentError, 'failed plan')
+    expect(feedback).to include(claimed: true)
+  end
+
+  it 'retains the admission order when the second plan finishes first' do
+    propose
+    deliver
+    propose(advisory_id: 'a2', exchange_id: 'e2')
+    deliver(advisory_id: 'a2')
+    first = { advisory_id: 'a1', feedback_id: 'f1' }
+    second = { advisory_id: 'a2', feedback_id: 'f2' }
+    plan = { generation: 'a' * 64, exchange: 'answered', feedback: 'neutral', types: [], remaining: [] }
+    later = nil
+    earlier = described_class.claim_feedback(identity: 'alice', store: store, observation: first) do |_, sequence|
+      later = described_class.claim_feedback(identity: 'alice', store: store, observation: second) do |_, number|
+        plan.merge(sequence: number, id: 'b' * 64)
+      end
+      expect(described_class.feedback_ready?(receipt: later.fetch(:receipt))).to be(false)
+      plan.merge(sequence: sequence, id: 'c' * 64)
+    end
+    expect(described_class.feedback_ready?(receipt: earlier.fetch(:receipt))).to be(true)
+    described_class.reset!
+    expect(described_class.from_apollo(store: store)).to be(true)
+    pending = described_class.pending_feedback(identity: 'alice')
+    expect(pending.map { |row| row[:advisory_id] }).to eq(%w[a1 a2])
+    expect(described_class.feedback_ready?(receipt: pending.last)).to be(false)
+    expect(described_class.complete_feedback(identity: 'alice', store: store, **first)).to include(completed: true)
+    expect(described_class.feedback_ready?(receipt: pending.last)).to be(true)
+  end
+
+  it 'keeps erasure retryable while an older feedback write is still in flight' do
+    entered = Queue.new
+    release = Queue.new
+    propose
+    deliver
+    allow(store).to receive(:write_entry).and_wrap_original do |method, **entry|
+      if entry[:tags].include?('response-attribution') && !Legion::JSON.load(entry[:content])[:erased]
+        entered << true
+        raise 'claim timeout' unless release.pop(timeout: 5)
+      end
+      method.call(**entry)
+    end
+    worker = Thread.new { feedback(explicit_feedback: :negative) }
+    expect(entered.pop(timeout: 2)).to be(true)
+    expect(feedback(feedback_id: 'different')).to include(claimed: false, reason: :uncertain)
+    bonds = Legion::Gaia::BondRegistry
+    expect(bonds.persist_lifecycle(identity: 'alice', state: :terminating, store: store)).to be(true)
+    expect(described_class.erase_partner!(identity: 'alice', store: store)).to include(erased: false, durable: false)
+    release << true
+    expect(worker.join(2)&.value).to include(claimed: false)
+    expect(described_class).to be_dirty
+    expect(described_class.erase_partner!(identity: 'alice', store: store)).to include(erased: true)
+    described_class.reset!
+    bonds.reset!
+    expect(bonds.hydrate_lifecycle(store: store)).to be(true)
+    expect(described_class.from_apollo(store: store)).to be(true)
+    expect(propose).to include(registered: false, reason: :identity_blocked)
+    expect(described_class.status_for(identity: 'alice')).to include(erased: true, pending: 0, uncertain: 0)
+  ensure
+    release << true
+    worker&.join(2)
+  end
+
+  it 'does not acknowledge an owner write after erasure wins during the storage reply' do
+    propose
+    allow(Legion::Gaia::TrackerPersistence).to receive(:write_entry).and_wrap_original do |method, **args, &current|
+      written = method.call(**args, &current)
+      unless Legion::JSON.load(args.dig(:entry, :content))[:erased]
+        expect(described_class.erase_partner!(identity: 'alice', store: store)).to include(durable: true)
+        expect(current.call).to be(false)
+      end
+      written
+    end
+    expect(deliver).to include(recorded: false, durable: false)
+    described_class.reset!
+    expect(described_class.from_apollo(store: store)).to be(true)
+    expect(propose).to include(reason: :identity_erased)
+  end
+
+  it 'honors an older erasure on late hydration without rolling back the live revision' do
+    prior = store.class.new
+    expect(described_class.erase_partner!(identity: 'alice', store: prior)).to include(durable: true)
+    described_class.reset!
+    deliver_prompt(id: 'first')
+    deliver_prompt(id: 'second')
+    live = Legion::JSON.load(store.rows.values.first.fetch(:content))
+
+    expect(described_class.from_apollo(store: prior)).to be(true)
+    expect(described_class.exposure_pending?).to be(false)
+    expect(described_class).to be_dirty
+    expect(Legion::Gaia::TrackerPersistence.flush_tracker(tracker: described_class, store: prior)).to be(true)
+    described_class.reset!
+    expect(described_class.from_apollo(store: prior)).to be(true)
+    restored = Legion::JSON.load(described_class.to_apollo_entries.fetch(0).fetch(:content))
+    expect(restored).to include(revision: live[:revision], erased: true, receipts: {}, tombstones: [])
+    expect(propose).to include(registered: false, reason: :identity_erased)
+  end
+
+  it 'keeps failed writes dirty while a different owner persists an acknowledged delivery' do
+    propose
+    store.fail_writes = true
+    expect(deliver).to include(durable: false)
+    store.fail_writes = false
+    propose(identity: 'bob')
+    expect(deliver(identity: 'bob')).to include(durable: true)
+    expect(described_class).to be_dirty
+    expect(Legion::Gaia::TrackerPersistence.flush_tracker(tracker: described_class, store: store)).to be(true)
+    expect(described_class).not_to be_dirty
+  end
+
   it 'does not grade a proposal, missing applied IDs, or IDs not selected for this human' do
     propose
     expect(feedback).to include(claimed: false, reason: :unmatched)

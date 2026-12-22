@@ -16,9 +16,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
   before do
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, system:, schema:, tools:, tool_choice:, caller:, debate:|
+    allow(Legion::LLM).to receive(:structured) do |messages:, system:, schema:, tools:, tool_choice:, caller:,
+                                                   debate:, thinking: nil, conversation_id: nil|
       expect(db.in_transaction?).to be(false)
-      expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
       client = "legion-gaia/#{Legion::Gaia::VERSION}"
       expect(caller).to include(class: Legion::Gaia::Mind::Reasoning.name, client: client, user_agent: client)
       expect(caller[:requested_by]).to include(type: :service, identity: 'gaia:mind', credential: :internal)
@@ -29,6 +29,13 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(schema).to be_a(Hash)
       expect(messages).to contain_exactly(hash_including(role: :user))
       input = Legion::JSON.load(messages.first.fetch(:content))
+      if input.key?(:stage)
+        expect(thinking).to be_nil
+        expect(conversation_id).to be_nil
+      else
+        expect(conversation_id).to be_a(String)
+        expect(thinking).to eq(enabled: Legion::Settings[:gaia][:learning][:conversation_thinking])
+      end
       requests << input
       stage = input[:stage]&.to_sym || (input[:candidates] ? :review : :interpret)
       callbacks.delete(stage)&.call
@@ -135,6 +142,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(observe.call('first')).to include(observed: true)
       expect(observe.call('first')).to include(observed: false, reason: :duplicate)
       expect(report[:observations]).to eq(2)
+      expect(Legion::Gaia.heartbeat).to include(exchange_id: 'second')
     ensure
       release << true
       slow&.join(3)
@@ -463,6 +471,88 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(report(user: 'other')[:concepts]).to eq(other)
   end
 
+  describe 'hosted learning' do
+    let(:jobs) { [] }
+    let(:turn_jobs) { Legion::Extensions::Agentic::Learning::TurnJobs }
+    let(:http_turn) do
+      { identity: person, conversation_id: 'live-thread', exchange_id: 'live-turn',
+        content: turns[:pattern][:human], event_key: Digest::SHA256.hexdigest('trusted-origin') }
+    end
+
+    before do
+      allow(turn_jobs).to receive_messages(hosted?: true, available?: true)
+      allow(turn_jobs).to receive(:submit) do |operation:, conversation_id:, exchange_id:, **|
+        expect(db.in_transaction?).to be(false)
+        expect(conversation_id).to eq(http_turn[:conversation_id])
+        expect(exchange_id).to eq(http_turn[:exchange_id])
+        jobs << operation
+        { success: true, status: :queued }
+      end
+    end
+
+    it 'commits one contact without calling the model, then interprets the same evidence once' do
+      first = Legion::Gaia.observe_turn(**http_turn)
+      expect(first).to include(observed: true, learned: true, interpreted: false, interpretation_status: :queued)
+      expect(first).not_to have_key(:interpretation_key)
+      expect(first).not_to have_key(:interpretation_revision)
+      expect(report).to include(observations: 1, concepts: [], hypotheses: [])
+      expect(Legion::Gaia.observe_turn(**http_turn)).to include(reason: :duplicate, same_turn: true)
+      expect(requests).to be_empty
+      expect(jobs.length).to eq(1)
+      expect(Legion::Gaia.heartbeat).to include(exchange_id: 'live-turn')
+      expect(jobs.first.call).to eq(success: true, status: :learned)
+      expect(jobs.first.call).to eq(success: false, status: :stale)
+      expect(report[:observations]).to eq(1)
+      expect(report.fetch(:concepts)).to be_empty
+      expect(report.fetch(:hypotheses)).to contain_exactly(hash_including(source: 'inferred', topic: 'cañas del oboe'))
+      expect(requests.size).to eq(2)
+      expect(Legion::Gaia.sensory_buffer).to be_empty
+    end
+
+    it 'logs both service stages against the original conversation and honors the thinking setting' do
+      events = []
+      service = Legion::Gaia::Mind::Reasoning
+      logger = instance_double(Legion::Logging::TaggedLogger)
+      allow(service).to receive(:log).and_return(logger)
+      %i[debug info warn].each do |level|
+        allow(logger).to receive(level) do |message = nil, **fields, &block|
+          events << [level, message || block.call, fields]
+        end
+      end
+      expect(Legion::Settings[:gaia][:learning][:conversation_thinking]).to be(false)
+      Legion::Settings.with_overlay(gaia: { learning: { conversation_thinking: true } }) do
+        expect(Legion::Gaia.observe_turn(**http_turn)).to include(interpretation_status: :queued)
+        expect(jobs.first.call).to include(status: :learned)
+      end
+      expect(events.map(&:first)).to eq(%i[debug info debug info])
+      expect(events.map(&:last)).to all(include(conv_id: 'live-thread', exchange_id: 'live-turn'))
+      expect(events[0][1]).to include('stage=interpretation', 'thinking=true', 'input_bytes=', http_turn[:content])
+      expect(events[2][1]).to include('stage=review', 'schema_bytes=')
+      expect(events[3][1]).to include('status=ok', 'duration_ms=')
+    end
+
+    it 'retains the contact on queue pressure without falling back to a blocking call' do
+      allow(turn_jobs).to receive(:submit).and_return(success: false, status: :full)
+      expect(Legion::Gaia.observe_turn(**http_turn)).to include(observed: true, interpretation_status: :full)
+      expect(requests).to be_empty
+      expect(report[:observations]).to eq(1)
+    end
+
+    it 'invalidates delayed learning when the service restarts' do
+      expect(Legion::Gaia.observe_turn(**http_turn)).to include(interpretation_status: :queued)
+      restart
+      expect(jobs.first.call).to include(success: false, status: :stale)
+      expect(requests).to be_empty
+      expect(report).to include(observations: 1, concepts: [])
+    end
+
+    it 'keeps interpretation for a linked reply on the current turn' do
+      expect(Legion::Gaia.observe_turn(**http_turn, in_reply_to: 'an-earlier-reply')).to include(interpreted: true)
+      expect(jobs).to be_empty
+      expect(requests.size).to eq(2)
+    end
+  end
+
   describe 'scheduled work' do
     let(:goals) { Legion::Gaia::RunnerHost.new(runner_module: Legion::Extensions::Agentic::Executive::Runners::Goals) }
     let(:jobs) { [] }
@@ -682,6 +772,21 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       release << true
       expect(worker.join(4)&.value).to include(initiative: { status: :planned, stage: 'plan' })
       expect(Legion::Gaia.heartbeat).not_to have_key(:initiative)
+      expect(requests.count { |item| item[:stage] == 'plan' }).to eq(1)
+    ensure
+      release << true
+      worker&.join(4)
+    end
+
+    it 'commits a current plan while an unrelated turn from the same owner awaits the next tick' do
+      worker = blocked_plan
+      input = Legion::Gaia.observe_turn(identity: person, conversation_id: 'other', exchange_id: 'foreground',
+                                        content: 'What about the rehearsal?')
+      expect(input[:observed]).to be(true)
+      release << true
+      expect(worker.join(4)&.value).to include(success: true, status: :planned)
+      expect(scheduled_tick).to include(exchange_id: 'foreground', identity: person)
+      expect(jobs.size).to eq(1)
       expect(requests.count { |item| item[:stage] == 'plan' }).to eq(1)
     ensure
       release << true

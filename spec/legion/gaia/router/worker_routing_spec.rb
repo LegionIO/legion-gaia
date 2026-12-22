@@ -54,6 +54,26 @@ RSpec.describe Legion::Gaia::Router::WorkerRouting do
       routing.clear!
       expect(routing.size).to eq(0)
     end
+
+    it 'does not install an in-flight first lookup into a cleared table' do
+      worker = double('worker', id: 1, worker_id: 'worker-a')
+      allow(routing).to receive(:database_worker) do
+        routing.clear!
+        worker
+      end
+      expect(routing.resolve_from_db(identity: 'owner')).to be_nil
+      expect(routing.size).to eq(0)
+    end
+
+    it 'keeps a later registration when a lookup finishes with another binding' do
+      worker = double('worker', id: 1, worker_id: 'worker-a')
+      allow(routing).to receive(:database_worker) do
+        routing.register(identity: 'owner', worker_id: 'worker-b')
+        worker
+      end
+      expect(routing.resolve_from_db(identity: 'owner')).to be_nil
+      expect(routing.resolve_worker_id(identity: 'owner')).to eq('worker-b')
+    end
   end
 
   describe '#worker_allowed?' do

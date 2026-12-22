@@ -41,6 +41,7 @@ RSpec.describe Legion::Gaia::Settings do
 
     it 'rejects invalid policies before a decision can treat missing limits as permissive' do
       invalid = [
+        { learning: { conversation_thinking: 'auto' } },
         { tick: false }, { tick: { signal_capacity: 0 } }, { tick: { signal_capacity: 1001 } },
         { tick: { history_capacity: 1.5 } }, { tick: { history_limit: nil } },
         { tick: { workspace_candidates_per_source: '2' } }, { tick: { pending_outcome_limit: -1 } },

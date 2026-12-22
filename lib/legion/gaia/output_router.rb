@@ -30,16 +30,18 @@ module Legion
       end
 
       def route(output_frame:, queue_delay: true, **)
+        log.debug("Output route frame=#{output_frame.id} channel=#{output_frame.channel_id} queue_delay=#{queue_delay}",
+                  conv_id: output_frame.metadata[:conversation_id], exchange_id: output_frame.metadata[:exchange_id])
         failure = refusal(frame: output_frame)
-        return withheld(failure) if failure
+        return withheld(failure, frame: output_frame) if failure
 
         decision = @notification_gate&.evaluate(frame: output_frame)
-        return withheld(:delayed) if decision == :delay && !queue_delay
+        return withheld(:delayed, frame: output_frame) if decision == :delay && !queue_delay
         return defer(frame: output_frame) if decision == :delay
         if @notification_gate && !@notification_gate.delay_queue.reserve(frame: output_frame)
-          return withheld(:duplicate)
+          return withheld(:duplicate, frame: output_frame)
         end
-        return withheld(decision) if decision && decision != :deliver
+        return withheld(decision, frame: output_frame) if decision && decision != :deliver
 
         deliver(frame: output_frame)
       end
@@ -48,18 +50,22 @@ module Legion
         return [] unless @notification_gate
 
         @notification_gate.process_delayed(current_reply: @current_reply) do |frame, entry, decision|
-          result = decision == :deliver ? deliver(frame: frame, entry: entry) : withheld(decision)
+          result = decision == :deliver ? deliver(frame: frame, entry: entry) : withheld(decision, frame: frame)
           result.merge(frame_id: frame.id)
         rescue IOError, SystemCallError, Timeout::Error => e
           # A failed adapter may already have sent the message. Never retry
           # an uncertain delivery or discard other owners' untouched replies.
-          handle_exception(e, level: :warn, operation: :deliver_delayed_reply)
-          withheld(:unconfirmed_delivery).merge(frame_id: frame.id)
+          handle_exception(e, level: :warn, operation: :deliver_delayed_reply,
+                              conversation_id: frame.metadata[:conversation_id],
+                              exchange_id: frame.metadata[:exchange_id])
+          withheld(:unconfirmed_delivery, frame: frame).merge(frame_id: frame.id)
         end
       end
 
       def route_to(output_frame:, channel_id:, **)
-        return withheld(:channel_mismatch) if output_frame.metadata[:identity] && channel_id != output_frame.channel_id
+        if output_frame.metadata[:identity] && channel_id != output_frame.channel_id
+          return withheld(:channel_mismatch, frame: output_frame)
+        end
 
         route(output_frame: output_frame.with(channel_id: channel_id))
       end
@@ -69,24 +75,24 @@ module Legion
       def defer(frame:)
         # Legacy outbound requests have no renewable grant. An immediate
         # caller cannot authorize a new destination lookup on a later tick.
-        return withheld(:no_outreach_grant) if frame.metadata[:proactive] || frame.metadata[:target_user]
+        return withheld(:no_outreach_grant, frame: frame) if frame.metadata[:proactive] || frame.metadata[:target_user]
 
         reason = @notification_gate.enqueue(frame: frame)
-        withheld(reason).merge(pending: @notification_gate.pending_count)
+        withheld(reason, frame: frame).merge(pending: @notification_gate.pending_count)
       end
 
       def deliver(frame:, entry: nil)
         failure = refusal(frame: frame, entry: entry)
-        return withheld(failure) if failure
+        return withheld(failure, frame: frame) if failure
 
         rendered = @renderer ? @renderer.render(output_frame: frame) : frame
-        return withheld(:route_changed) unless same_route?(frame: frame, rendered: rendered)
+        return withheld(:route_changed, frame: frame) unless same_route?(frame: frame, rendered: rendered)
 
         failure = refusal(frame: frame, entry: entry)
-        return withheld(failure) if failure
+        return withheld(failure, frame: frame) if failure
 
         decision = @notification_gate&.evaluate(frame: rendered)
-        return withheld(:withheld) if decision && decision != :deliver
+        return withheld(:withheld, frame: frame) if decision && decision != :deliver
 
         @channel_registry.deliver(output_frame: rendered)
       end
@@ -111,7 +117,14 @@ module Legion
         nil
       end
 
-      def withheld(reason)
+      def withheld(reason, frame:)
+        message = "Output withheld frame=#{frame.id} channel=#{frame.channel_id} reason=#{reason}"
+        context = { conv_id: frame.metadata[:conversation_id], exchange_id: frame.metadata[:exchange_id] }
+        if %i[duplicate delayed paused retired withheld].include?(reason)
+          log.debug(message, **context)
+        else
+          log.warn(message, **context)
+        end
         { delivered: false, reason: reason }
       end
     end

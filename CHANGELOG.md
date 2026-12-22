@@ -3,6 +3,10 @@
 ## [0.13.4] - 2026-12-22
 
 ### Added
+- Run eligible API interpretations, independent reviews and recorded feedback through Learning jobs. Retain one local contact and apply reviewed evidence once. Check the existing relationship, policy and project again after inference.
+- Correlate each turn with its worker, model calls, job outcomes and delivery receipts. Log scoped cognition, references, dreams, goals, recovery and storage through the framework logger. Debug output includes the structured input.
+- Set `gaia.learning.conversation_thinking` to request optional model thinking for interpretation and review. It defaults to false and leaves the human answer and autonomous planning settings unchanged.
+- Publish revisioned tracker and advisory snapshots without holding a shared monitor over storage. Keep concurrent changes dirty until acknowledged. Preserve committed evidence during overlapping requests, shutdown and erasure.
 - Start Coldstart at boot and recheck the live installation controls after extension discovery. The host can open an empty relationship for a verified owner. Each person's imprint and familiarity start from their own accepted contacts, independent of the installation count.
 - Use current, expressly approved Knowledge references for the matching owner and project. Expose scoped readiness counts, dream timing, evidence counts and goal progress in the owner's Mind report.
 - Offer in-band clarification and progress notices by default. Respect explicit opt-outs and require visible delivery before recording a question or notice as shown.

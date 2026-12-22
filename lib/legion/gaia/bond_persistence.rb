@@ -8,34 +8,191 @@ require 'legion/gaia/mind/bond_evidence'
 
 module Legion
   module Gaia
+    # The live barrier is visible before a write starts. Only its owner can
+    # acknowledge the write. A concurrent request returns immediately.
+    module BondLifecycle
+      include Legion::Logging::Helper
+
+      def lifecycle_identities(**) = @ledger.get.barriers.keys
+
+      # The private SQLite event and a periodic bond snapshot have different
+      # lifetimes. An interrupted first turn may have durable work with no
+      # cached bond yet. Always honor the revocation ledger. A legacy hashed
+      # barrier needs a known identity before it can be ruled out.
+      def authorized_owner?(**, &)
+        prior = @ledger.get
+        return false unless prior.ready
+        return false if prior.barriers.keys.any?(&)
+
+        unless prior.legacy.empty?
+          identity = prior.bonds.keys.find(&)
+          return false unless identity && !prior.blocked?(identity: identity)
+        end
+        current = @ledger.get
+        current.ready && current.generation.equal?(prior.generation) && current.barriers.equal?(prior.barriers) &&
+          current.legacy.equal?(prior.legacy)
+      end
+
+      # In-memory barrier only. Privacy operations must call persist_lifecycle.
+      def record_bond_state!(identity:, state:, **)
+        identity = identity.to_s.dup.freeze
+        state = lifecycle_barrier(state: state)
+
+        @ledger.update do |current|
+          return false if current.attempts.key?(identity)
+
+          current.with(barriers: current.barriers.merge(identity => state).freeze)
+        end
+        state
+      end
+
+      def bond_state(identity:, **) = @ledger.get.state_for(identity: identity)
+
+      def blocked?(identity:, **) = @ledger.get.blocked?(identity: identity)
+
+      def lifecycle_ready?(**) = @ledger.get.ready
+
+      def mark_lifecycle_unavailable!(**)
+        @ledger.update { |current| current.with(ready: false, hydration: nil) }.ready
+      end
+
+      def terminating?(identity:, **) = @ledger.get.barriers[identity.to_s] == :terminating
+
+      def terminated?(identity:, **) = @ledger.get.barriers[identity.to_s] == :terminated
+
+      def claim_lifecycle!(identity:, state:, **)
+        identity = identity.to_s.dup.freeze
+        state = lifecycle_barrier(state: state)
+        operation = Object.new.freeze
+        barrier = state == :terminated ? :terminating : state
+        @ledger.update do |current|
+          return nil if current.attempts.key?(identity)
+          return nil if state == :revoked && %i[terminating terminated].include?(current.barriers[identity])
+
+          current.with(attempts: current.attempts.merge(identity => operation).freeze,
+                       barriers: current.barriers.merge(identity => barrier).freeze)
+        end
+        operation
+      end
+
+      def release_lifecycle!(identity:, operation:, **)
+        @ledger.update do |current|
+          return nil unless operation && current.attempts[identity].equal?(operation)
+
+          current.with(attempts: current.attempts.except(identity).freeze)
+        end
+        operation
+      end
+
+      def persist_lifecycle(identity:, state:, store:, operation: nil, **)
+        identity = identity.to_s.dup.freeze
+        state = lifecycle_barrier(state: state)
+        direct = operation.nil?
+        operation ||= claim_lifecycle!(identity: identity, state: state)
+        return false unless operation && store && @ledger.get.attempts[identity].equal?(operation)
+
+        entry = Legion::Gaia::TrackerPersistence.snapshot_entry(
+          identity: identity, payload: { state: state.to_s }, tags: Legion::Gaia::BondRegistry::LIFECYCLE_TAGS,
+          confidence: 1.0, expires_at: '9999-12-31T23:59:59.999Z'
+        )
+        unless Legion::Gaia::TrackerPersistence.write_entry(store: store, entry: entry)
+          log.warn("[gaia] action=persist_lifecycle state=#{state} durable=false reason=not_acknowledged")
+          return false
+        end
+
+        @ledger.update do |current|
+          return false unless current.attempts[identity].equal?(operation)
+
+          current.with(barriers: current.barriers.merge(identity => state).freeze)
+        end
+        log.info { "[gaia] action=persist_lifecycle state=#{state} durable=true" }
+        true
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :error, operation: 'gaia.bond_registry.persist_lifecycle')
+        false
+      ensure
+        release_lifecycle!(identity: identity, operation: operation) if direct && operation
+      end
+
+      def hydrate_lifecycle(store:, **)
+        # A delayed, superseded read cannot reopen a failed or new installation.
+        hydration = Object.new.freeze
+        @ledger.update { |current| current.with(ready: false, hydration: hydration) }
+        return false unless store
+
+        records = Legion::Gaia::TrackerPersistence.entries_for(
+          store: store, tags: Legion::Gaia::BondRegistry::LIFECYCLE_TAGS
+        )
+        states = lifecycle_states(records: records)
+        legacy = Legion::Gaia::TrackerPersistence.legacy_barrier_keys(store: store)
+        hydrated = @ledger.update do |current|
+          return false unless current.hydration.equal?(hydration)
+
+          current.with(barriers: states.merge(current.barriers).freeze,
+                       legacy: legacy.merge(current.legacy).freeze, ready: true)
+        end
+        log.debug { "[gaia] action=hydrate_lifecycle barriers=#{hydrated.barriers.size} legacy=#{legacy.size}" }
+        hydrated.ready
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :error, operation: 'gaia.bond_registry.hydrate_lifecycle')
+        false
+      end
+
+      private
+
+      def lifecycle_barrier(state:)
+        state = state.to_sym
+        return state if Legion::Gaia::BondRegistry::BLOCKED_STATES.include?(state)
+
+        raise ArgumentError, 'invalid lifecycle barrier'
+      end
+    end
+
     # Extended only by BondRegistry: all live state remains on that registry.
     module BondPersistence
       include Legion::Logging::Helper
+      include Legion::Gaia::BondLifecycle
 
       def to_apollo_entries(**)
-        readable = familiarity_readable?
-        @mutex.synchronize do
-          @bonds.values.filter_map do |value|
-            next if value[:awaiting_evidence] || blocked?(identity: value[:identity])
-            next if value[:automatic] && !readable
+        prior = @ledger.get
+        readable = familiarity_readable?(store: prior.store)
+        entries = prior.bonds.values.filter_map do |value|
+          next if value[:awaiting_evidence] || blocked?(identity: value[:identity])
+          next if value[:automatic] && !readable
 
-            Legion::Gaia::TrackerPersistence.snapshot_entry(
-              identity: value[:identity], payload: value, tags: Legion::Gaia::BondRegistry::TO_APOLLO_TAGS,
-              confidence: value[:strength]
-            )
-          end
+          Legion::Gaia::TrackerPersistence.snapshot_entry(
+            identity: value[:identity], payload: value, tags: Legion::Gaia::BondRegistry::TO_APOLLO_TAGS,
+            confidence: value[:strength]
+          )
         end
+        raise IOError, 'bond registry was reset' unless @ledger.get.generation.equal?(prior.generation)
+
+        entries
       end
 
       def from_apollo(store: nil, **)
         return false unless hydrate_lifecycle(store: store)
 
+        prior = @ledger.get
+        return false unless prior.ready && prior.hydration
+
         records = Legion::Gaia::TrackerPersistence.entries_for(
           store: store, tags: Legion::Gaia::BondRegistry::TO_APOLLO_TAGS
         )
+        restored = {}
         records.sort_by { |row| Legion::Gaia::TrackerPersistence.record_order(entry: row) }.each do |row|
-          restore_entry(row: row)
+          value = restore_entry(row: row)
+          restored[value[:identity]] = value if value
         end
+        @ledger.update do |current|
+          return false unless current.ready && current.hydration.equal?(prior.hydration)
+
+          eligible = restored.select do |identity, _|
+            !current.blocked?(identity: identity) && current.bonds[identity].equal?(prior.bonds[identity])
+          end
+          current.with(bonds: current.bonds.merge(eligible).freeze)
+        end
+        log.debug { "[gaia] action=restore_bonds records=#{records.size} candidates=#{restored.size}" }
         true
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.bond_registry.from_apollo')
@@ -45,66 +202,39 @@ module Legion
       # A privacy barrier must be checked before reading any owner snapshot.
       # Unknown owner digests stay opaque until that person next appears.
       def restore_familiarity!(store:, **)
+        prior = @ledger.get
         return unless Legion::Gaia.current_mind_store?(store: store)
 
         readable = familiarity_readable?(store: store)
-        identities = @mutex.synchronize do
-          @familiarity_store = store
-          @bonds.each_value { |value| value[:awaiting_evidence] = true if value[:automatic] }
-          readable ? @bonds.keys : []
+        current = @ledger.update do |state|
+          return nil unless state.ready && state.generation.equal?(prior.generation)
+
+          bonds = state.bonds.transform_values do |value|
+            value[:automatic] ? value.merge(awaiting_evidence: true).freeze : value
+          end
+          state.with(store: store, bonds: bonds.freeze)
         end
-        identities.each { |identity| recover_familiarity(identity: identity, store: store) }
+        log.debug { "[gaia] action=restore_familiarity candidates=#{current.bonds.size} readable=#{readable == true}" }
+        current.bonds.each_key { |identity| recover_familiarity(identity: identity, store: store) } if readable
+        true
       end
 
       def observe_committed!(identity:, event_id:, generation:, channel_id:, channel_identity:, **)
-        store = @mutex.synchronize { @familiarity_store }
+        store = @ledger.get.store
         return unless store && event_id && generation
 
-        recover_familiarity(identity: identity, store: store, event_id: event_id, generation: generation,
-                            channel_id: channel_id, channel_identity: channel_identity)
-      end
-
-      def hydrate_lifecycle(store:, **)
-        # Until every barrier is verified, interrupted reads must deny access.
-        mark_lifecycle_unavailable!
-        return false unless store
-
-        records = Legion::Gaia::TrackerPersistence.entries_for(
-          store: store, tags: Legion::Gaia::BondRegistry::LIFECYCLE_TAGS
-        )
-        states = lifecycle_states(records: records)
-        legacy = Legion::Gaia::TrackerPersistence.legacy_barrier_keys(store: store)
-        @mutex.synchronize do
-          @bond_states.merge!(states)
-          @legacy_barriers = legacy
-          @lifecycle_ready = true
+        value = recover_familiarity(identity: identity, store: store, event_id: event_id, generation: generation,
+                                    channel_id: channel_id, channel_identity: channel_identity)
+        log.debug do
+          "[gaia] action=observe_committed event_id=#{event_id} channel=#{channel_id} projected=#{!value.nil?}"
         end
-      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
-        handle_exception(e, level: :error, operation: 'gaia.bond_registry.hydrate_lifecycle')
-        false
-      end
-
-      def persist_lifecycle(identity:, state:, store:, **)
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          record_bond_state!(identity: identity, state: state)
-          return false unless store
-
-          entry = Legion::Gaia::TrackerPersistence.snapshot_entry(
-            identity: identity, payload: { state: state.to_s }, tags: Legion::Gaia::BondRegistry::LIFECYCLE_TAGS,
-            confidence: 1.0, expires_at: '9999-12-31T23:59:59.999Z'
-          )
-          Legion::Gaia::TrackerPersistence.write_entry(store: store, entry: entry)
-        end
-      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
-        handle_exception(e, level: :error, operation: 'gaia.bond_registry.persist_lifecycle')
-        false
+        value
       end
 
       private
 
-      # Containment reads its own store. Never perform that read under the
-      # registry mutex, even when a previously earned score is cached.
-      def familiarity_readable?(store: @familiarity_store)
+      # Containment reads its own store. Do this outside the publication step.
+      def familiarity_readable?(store:)
         store && Legion::Gaia.current_mind_store?(store: store) &&
           Legion::Gaia.mind && Legion::Gaia.private_capability?(capability: :read)
       end
@@ -126,39 +256,50 @@ module Legion
         return unless Legion::Gaia::Mind::Store.valid_id?(value: identity) && !blocked?(identity: identity)
         return unless familiarity_readable?(store: store)
 
+        before = @ledger.get.bonds[identity]
         state = store.read(identity: identity)
         evidence = state&.dig(:bond_evidence)
         return unless evidence
         return if event_id && (event_id != evidence[:last_event] || generation != state[:generation])
 
         project_evidence!(identity: identity, evidence: evidence, generation: state.fetch(:generation), store: store,
-                          channel_id: channel_id, channel_identity: channel_identity)
+                          channel_id: channel_id, channel_identity: channel_identity, before: before)
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: :restore_familiarity)
         nil
       end
 
-      def project_evidence!(identity:, evidence:, generation:, store:, channel_id:, channel_identity:)
+      def project_evidence!(identity:, evidence:, generation:, store:, channel_id:, channel_identity:, before:)
         identity = identity.to_s.dup.freeze
-        @mutex.synchronize do
-          return nil if blocked?(identity: identity) || !store.equal?(@familiarity_store)
+        channel_id = channel_id&.to_sym
+        channel_identity = channel_identity&.to_s&.dup
+        updated = @ledger.update do |current|
+          return nil if current.blocked?(identity: identity) || !store.equal?(current.store)
 
-          value = @bonds[identity]
-          value = nil if value && value[:automatic] && value[:observation_generation] != generation
-          return snapshot(value: value) if projected?(value: value, revision: evidence.fetch(:revision))
+          previous = current.bonds[identity]
+          if stale_generation?(value: previous, generation: generation)
+            return nil unless previous.equal?(before)
 
-          value ||= registration_attributes.merge(identity: identity, bond: :unknown,
-                                                  role: :unknown, since: Time.at(evidence.fetch(:last_reinforced)).utc)
+            previous = nil
+          end
+          next current if projected?(value: previous, revision: evidence.fetch(:revision))
+
+          value = previous&.dup || registration_attributes.merge(
+            identity: identity, bond: :unknown, role: :unknown, since: Time.at(evidence.fetch(:last_reinforced)).utc
+          )
           value.delete(:awaiting_evidence)
-          prior = value.dup
           apply_evidence!(value: value, evidence: evidence, generation: generation)
-          value[:last_channel] = channel_id.to_sym if channel_id
-          value[:preferred_channel] ||= channel_id&.to_sym
-          value[:channel_identity] ||= channel_identity&.to_s&.dup
-          @bonds[identity] = value
-          @revision += 1 unless value == prior
-          snapshot(value: value)
+          value[:last_channel] = channel_id if channel_id
+          value[:preferred_channel] ||= channel_id
+          value[:channel_identity] ||= channel_identity
+          changed = value != previous&.except(:awaiting_evidence)
+          current.write_bond(identity: identity, value: value, changed: changed)
         end
+        snapshot(value: updated.bonds[identity])
+      end
+
+      def stale_generation?(value:, generation:)
+        value && value[:automatic] && value[:observation_generation] != generation
       end
 
       def projected?(value:, revision:)
@@ -200,9 +341,10 @@ module Legion
         # Automatic scores are never credentials. A snapshot only supplies the
         # lookup identity until the current private generation corroborates it.
         value[:awaiting_evidence] = true if value[:automatic]
-        @mutex.synchronize { @bonds[value[:identity]] = value }
+        value.freeze
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.bond_registry.restore_entry')
+        nil
       end
 
       def valid_snapshot_identity?(value:)

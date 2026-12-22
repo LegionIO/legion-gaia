@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_boolean'
+require 'concurrent/atomic/atomic_reference'
 require 'legion/extensions/agentic/executive/goal_management/work_cycle'
 require 'legion/extensions/agentic/language/settings'
 require 'legion/gaia/response_attribution'
@@ -13,6 +15,7 @@ require 'legion/gaia/mind/observations'
 require 'legion/gaia/mind/activity'
 require 'legion/gaia/mind/pending_tick'
 require 'legion/gaia/mind/conversation'
+require 'legion/gaia/mind/deferred_interpretation'
 require 'legion/gaia/mind/contact'
 require 'legion/gaia/mind/references'
 require 'legion/gaia/mind/attachment'
@@ -33,6 +36,7 @@ module Legion
       include Legion::Gaia::Mind::Activity
       include Legion::Gaia::Mind::PendingTick
       include Legion::Gaia::Mind::Conversation
+      include Legion::Gaia::Mind::DeferredInterpretation
       include Legion::Gaia::Mind::Contact
       include Legion::Gaia::Mind::References
       include Legion::Gaia::Mind::Attachment
@@ -43,11 +47,12 @@ module Legion
       def initialize(store:, registry: nil, installation: nil, **, &measurement_owner)
         @store = store
         @measurement_owner = measurement_owner
+        @measurement_wake = Concurrent::AtomicBoolean.new(false)
         @registry = registry
         @agent_id = store.agent_id
         @installation = installation
-        @turns = {}
-        @references = {}
+        @turns = Concurrent::AtomicReference.new({}.freeze)
+        @references = Concurrent::AtomicReference.new({}.freeze)
       end
 
       def agent_id(**)
@@ -56,17 +61,16 @@ module Legion
 
       def observe(identity:, conversation_id:, exchange_id:, content:, content_type: :text, project: nil,
                   interpretation: nil, **metadata)
-        unless valid_turn?(identity, conversation_id, exchange_id, project)
-          return { recorded: false, reason: :invalid_scope }
+        replay_key = metadata[:event_key]
+        reason = contact_rejection(identity: identity, conversation_id: conversation_id, exchange_id: exchange_id,
+                                   project: project, replay_key: replay_key)
+        if reason
+          log.warn("[gaia] action=observe status=rejected reason=#{reason}")
+          return { recorded: false, reason: reason }
         end
 
         key = turn_key(identity, conversation_id, exchange_id)
-        turn = nil
         event = ['input', conversation_id, exchange_id]
-        replay_key = metadata[:event_key]
-        return { recorded: false, reason: :invalid_event_key } unless valid_event_key?(replay_key)
-        return { recorded: false, reason: :contained } unless @store.authorized?(identity: identity, capability: :learn)
-
         origin = { identity: identity, conversation: conversation_id, project: project,
                    submitted: metadata[:submitted_exchange_id] }
         prior = legacy_input(**origin)
@@ -77,25 +81,24 @@ module Legion
         unless @store.observed?(identity: identity, event: event, replay_key: replay_key)
           references = turn_references(identity: identity, project: project)
         end
-        result = @store.update(identity: identity, event: event, replay_key: replay_key,
-                               retry_digest: retry_digest) do |state, token|
-          prior = legacy_input(**origin, state: state)
-          next prior if prior
-
-          profile = experience(state, project, references: references)
-          next { recorded: false, reason: :project_capacity } unless profile
-
-          partner = profile.partnership
-          conversation = partner.thread(conversation_id: conversation_id)
-          next { recorded: false, reason: :stale_interpretation } if stale_view?(interpretation, partner, conversation)
-
-          turn = parse_turn(content, content_type, metadata, project, interpretation&.dig(:turn))
-          accept_turn(identity: identity, state: state, profile: profile, token: token, turn: turn, content: content,
-                      conversation: conversation, interpretation: interpretation,
-                      metadata: metadata.merge(conversation_id: conversation_id, exchange_id: exchange_id))
+        previous = @turns.get
+        metadata.merge!(conversation_id: conversation_id, exchange_id: exchange_id)
+        result, turn = commit_contact(origin: origin, event: event, retry_digest: retry_digest, references: references,
+                                      content: content, content_type: content_type, interpretation: interpretation,
+                                      metadata: metadata)
+        @measurement_wake.make_true if result[:recorded] || result[:reason] == :duplicate
+        if result[:recorded]
+          cache_turn(identity: identity, key: key, turn: turn, result: result, previous: previous)
+          log.info do
+            "[gaia] action=observe status=recorded event_id=#{result[:event_id]} scope=#{result[:scope]} " \
+              "execution=#{result[:interpretation_key] ? :deferred : :immediate} trace=#{result[:trace_status]} " \
+              "observations=#{result[:observations]} interpreted=#{result[:interpreted]} task=#{result[:task]}"
+          end
+        elsif result[:reason] == :duplicate
+          log.debug { "[gaia] action=observe status=duplicate exchange_id=#{exchange_id} retry=#{result[:same_turn]}" }
+        else
+          log.warn("[gaia] action=observe status=rejected exchange_id=#{exchange_id} reason=#{result[:reason]}")
         end
-        cache_turn(identity, key, turn, result) if result[:recorded]
-        wake_measurements! if result[:reason] == :duplicate
         result
       end
 
@@ -108,6 +111,7 @@ module Legion
 
         seeds = mesh_preferences(identity)
         if state[:observations].zero? && state[:contexts].empty? && seeds.empty?
+          log.debug('[gaia] action=mind_report status=unavailable reason=unfamiliar')
           return { available: false, reason: :unfamiliar }
         end
 
@@ -122,6 +126,10 @@ module Legion
             identity: identity, conversation_id: conversation_id, context_key: profile.context[:key],
             generation: state[:generation]
           )
+        end
+        log.debug do
+          "[gaia] action=mind_report scope=#{profile.context[:key]} observations=#{summary[:observations]} " \
+            "goals=#{summary[:goals].size} concepts=#{summary[:concepts].size} references=#{count}"
         end
         summary.merge(activity: activity_for(identity: identity, state: state, profile: profile, report: summary,
                                              runtime: runtime))
@@ -144,7 +152,12 @@ module Legion
         return abstain(:project_capacity) unless profile
 
         unless Legion::Extensions::Agentic::Language::PartnerSignals::DOMAINS.include?(task.to_s)
-          return profile.partnership.decision(task: task.to_s, options: options, methods: methods)
+          decision = profile.partnership.decision(task: task.to_s, options: options, methods: methods)
+          log.debug do
+            "[gaia] action=decide scope=#{profile.context[:key]} source=initiative status=#{decision[:status]} " \
+              "reason=#{decision[:reason]} goal_id=#{decision[:goal_id]} stage=#{decision[:stage]}"
+          end
+          return decision
         end
 
         profile.decide(task: task.to_s, options: options, methods: methods&.map(&:to_s))
@@ -153,15 +166,21 @@ module Legion
       # Trusted local check adapters supply these facts. Do not count provider
       # completion or human approval as proof of technical correctness.
       def record_method_outcome(identity:, task:, focus:, method:, success:, evidence_id:, project: nil, **metadata)
-        return { recorded: false, reason: :unverified } unless verified_evidence?(metadata)
+        unless verified_evidence?(metadata)
+          log.warn('[gaia] action=record_method_outcome status=rejected reason=unverified')
+          return { recorded: false, reason: :unverified }
+        end
 
         valid = Legion::Extensions::Agentic::Language::PartnerSignals::DOMAINS.include?(task.to_s) &&
                 Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.key?(focus.to_s) &&
                 Legion::Gaia::Mind::Preparation::METHODS.key?(method.to_s) && [true, false].include?(success) &&
                 Legion::Gaia::Mind::Store.valid_id?(value: evidence_id) && valid_project?(project)
-        return { recorded: false, reason: :invalid_outcome } unless valid
+        unless valid
+          log.warn('[gaia] action=record_method_outcome status=rejected reason=invalid_outcome')
+          return { recorded: false, reason: :invalid_outcome }
+        end
 
-        @store.update(identity: identity, event: ['verification', evidence_id]) do |state, token|
+        result = @store.update(identity: identity, event: ['verification', evidence_id]) do |state, token|
           next { recorded: false, reason: :unfamiliar } if state[:observations].zero?
 
           profile = experience(state, project)
@@ -171,19 +190,30 @@ module Legion
                     source: 'verified', at: Time.now.to_f }
           profile.agenda.record_outcome(event: event)
         end
+        message = "[gaia] action=record_method_outcome task=#{task} focus=#{focus} method=#{method} " \
+                  "success=#{success} evidence_id=#{evidence_id} recorded=#{result[:recorded]} " \
+                  "reason=#{result[:reason]} goal_id=#{result.dig(:selected_goal, :id)}"
+        result[:recorded] || result[:reason] == :duplicate ? log.info(message) : log.warn(message)
+        result
       end
 
       def record_goal_feedback(identity:, goal_id:, outcome:, evidence_id:, project: nil, confirm: false, **)
-        return { recorded: false, reason: :confirmation_required } if outcome.to_s == 'forgotten' && confirm != true
+        if outcome.to_s == 'forgotten' && confirm != true
+          log.warn('[gaia] action=record_goal_feedback status=rejected reason=confirmation_required')
+          return { recorded: false, reason: :confirmation_required }
+        end
 
         outcomes = FEEDBACK | Legion::Extensions::Agentic::Executive::GoalManagement::Initiative::GOAL_OUTCOMES
         valid = outcomes.include?(outcome.to_s) &&
                 Legion::Gaia::Mind::Store.valid_id?(value: evidence_id) &&
                 Legion::Gaia::Mind::Store.valid_id?(value: goal_id)
-        return { recorded: false, reason: :invalid_feedback } unless valid && valid_project?(project)
+        unless valid && valid_project?(project)
+          log.warn('[gaia] action=record_goal_feedback status=rejected reason=invalid_feedback')
+          return { recorded: false, reason: :invalid_feedback }
+        end
 
-        @store.feedback(identity: identity, kind: 'goal', evidence_id: evidence_id,
-                        outcome: outcome, confirm: confirm, project: project) do |state, token|
+        receipt = @store.feedback(identity: identity, kind: 'goal', evidence_id: evidence_id,
+                                  outcome: outcome, confirm: confirm, project: project) do |state, token|
           profile = experience(state, project)
           next { recorded: false, reason: :project_capacity } unless profile
 
@@ -192,6 +222,10 @@ module Legion
 
           profile.agenda.conclude(goal_id: goal_id, kind: outcome.to_s, token: token)
         end
+        message = "[gaia] action=record_goal_feedback goal_id=#{goal_id} outcome=#{outcome} " \
+                  "evidence_id=#{evidence_id} recorded=#{receipt[:recorded]} reason=#{receipt[:reason]}"
+        receipt[:recorded] || receipt[:reason] == :duplicate ? log.info(message) : log.warn(message)
+        receipt
       end
 
       def prepare_next(operation: nil, **)
@@ -202,42 +236,21 @@ module Legion
       end
 
       def erase!(identity:, **)
-        discard_turns(identity)
+        result = @store.erase!(identity: identity)
+        log.info { "[gaia] action=erase_mind erased=#{result[:erased]} observations=#{result[:observations]}" }
+        result
+      ensure
+        discard_turns(identity: identity)
         forget_references(identity)
-        @store.erase!(identity: identity)
       end
 
       private
 
-      def valid_turn?(identity, conversation, exchange, project)
-        valid_project?(project) &&
-          [identity, conversation, exchange].all? { |id| Legion::Gaia::Mind::Store.valid_id?(value: id) }
-      end
+      def current_turn?(state:, turn:, **)
+        return false unless state && turn && state[:generation] == turn[:generation]
 
-      def cache_turn(identity, key, turn, result)
-        discard_turns(identity, context_key: turn[:key]) if result[:history_changed]
-        discard_domain_counts!(owner: key.first, turn: turn)
-        turn[:generation] = result[:generation]
-        @turns[key] = turn
-        limit = Legion::Settings[:gaia][:tick][:signal_capacity]
-        (@turns.size - limit).times { @turns.shift }
-      end
-
-      def prior_artifacts(identity:, metadata:, context_key:, dialogue:)
-        links = metadata.values_at(:advisory_id, :in_reply_to, :response_exchange_id).compact
-        return [] if links.empty? || !links.all? { |id| Legion::Gaia::Mind::Store.valid_id?(value: id) }
-
-        # The current exchange identifies the new human event. Only the
-        # explicit response exchange can identify the earlier delivery.
-        Legion::Gaia::ResponseAttribution.delivered_goals(
-          identity: identity, conversation_id: metadata[:conversation_id], context_key: context_key,
-          dialogue_scope: dialogue, advisory_id: metadata[:advisory_id],
-          in_reply_to: metadata[:in_reply_to], exchange_id: metadata[:response_exchange_id]
-        )
-      end
-
-      def turn_key(identity, conversation, exchange)
-        [@store.owner_key(identity: identity), @store.digest(parts: [conversation, exchange])]
+        context = state[:contexts].find { |row| row[:key] == turn[:key] }
+        context && context[:work_epoch] == turn[:work_epoch] && state[:observations] >= turn[:observations]
       end
 
       def experience(state, project, references: method(:references_for))
@@ -262,29 +275,8 @@ module Legion
                              :document).none?
       end
 
-      def parse_turn(content, content_type, metadata, project, insights)
-        parsed = Legion::Extensions::Agentic::Language.partner_signals(
-          content: content, content_type: content_type, source_type: :human_direct,
-          **metadata.slice(:domain, :role, :quoted, :forwarded, :document, :tool_call_id, :tool_result, :replayed)
-        )
-        parsed[:observed_domain] = parsed[:domain]
-        parsed = combine(parsed, insights)
-        parsed[:preferences].reject! { |pref| pref[:scope] == 'project' && project.nil? }
-        limits = Legion::Settings[:extensions][:agentic][:language][:partner]
-        size = [limits[:max_signal_bytes], limits[:max_input_bytes]].min
-        parsed[:routing_only] = !content.is_a?(String) || content.bytesize > size || content.match?(/[\r\n:`]/)
-        references = metadata.values_at(:in_reply_to, :advisory_id, :response_exchange_id)
-        if references.any? { |ref| !ref.to_s.strip.empty? }
-          paired, standalone = parsed[:signals].partition do |signal|
-            !signal[:veto] && %w[accepted rejected].include?(signal[:kind])
-          end
-          parsed[:signals] = standalone
-          parsed[:reaction] = paired.first if paired.one?
-        end
-        parsed
-      end
-
       def abstain(reason)
+        log.debug { "[gaia] action=decide status=abstained reason=#{reason}" }
         { status: :abstained, reason: reason }
       end
     end

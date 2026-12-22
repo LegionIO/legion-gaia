@@ -93,7 +93,7 @@ module Legion
           raise ArgumentError, 'invalid gaia.learning settings'
         end
 
-        %i[enabled prepare_on_idle understand_conversations pursue_goals ask_for_confirmation
+        %i[enabled prepare_on_idle understand_conversations conversation_thinking pursue_goals ask_for_confirmation
            show_milestones].each do |key|
           raise ArgumentError, "gaia.learning.#{key} must be boolean" unless [true, false].include?(policy[key])
         end

@@ -38,7 +38,11 @@ module Legion
 
             references = bindings(store: store, scope: scope, purpose: :reference).values
             approvals = bindings(store: store, scope: scope, purpose: :release_check).values
-            records.select { |item| references.include?(item[:reference]) && approvals.include?(item[:approval]) }
+            valid = records.select { |row| references.include?(row[:reference]) && approvals.include?(row[:approval]) }
+            if valid.size < records.size
+              log.debug { "[gaia] action=check_grants measured=#{records.size} eligible=#{valid.size}" }
+            end
+            valid
           end
 
           def bindings(store:, scope:, purpose:, **)
@@ -75,40 +79,57 @@ module Legion
 
         # The claim and all capabilities are process local. Re-resolve the
         # owner before reading and again before committing a measurement.
-        def advance_release_check(claim:, lock:, **, &permitted)
+        def advance_release_check(claim:, **, &permitted)
+          return unless permitted.call
+
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
           owner = claim.fetch(:owner)
           subject = claim.slice(:owner, :generation)
-          profile = lock.synchronize do
-            next unless permitted.call
-
-            @store.current_work?(**subject) { |state| check_profile(state, claim) }
+          profile = @store.current_work?(**subject) { |state| check_profile(state, claim) }
+          unless profile
+            log.debug { "[gaia] action=release_check operation_id=#{claim[:operation_id]} status=stale" }
+            return
           end
-          return unless profile
 
           goal = profile.agenda.review[:selected]
           inputs = release_inputs(profile, goal, owner)
-          return retire_release_check(claim, lock, permitted) unless inputs && inputs[:proposal] == claim[:proposal]
-
-          return unless lock.synchronize { permitted.call }
+          return retire_release_check(claim, permitted) unless inputs && inputs[:proposal] == claim[:proposal]
+          return unless permitted.call
 
           receipts = release_receipts(profile, inputs)
-          return retire_release_check(claim, lock, permitted) if receipts.empty?
+          return retire_release_check(claim, permitted) if receipts.empty?
+          return unless permitted.call
 
-          result = lock.synchronize do
-            next unless permitted.call
-
-            @store.finish_checked_work(**subject, event_ids: receipts.keys) do |state, fresh|
-              current = check_profile(state, claim)
-              next unless current && current_release?(current, goal, inputs)
-              next unless active_receipts?(receipts, inputs[:scope]) && permitted.call
-
-              commit_measurements(current.context, receipts.values_at(*fresh))
-            end
-          end
-          result || retire_release_check(claim, lock, permitted)
+          finish_release_check(claim: claim, subject: subject, goal: goal, inputs: inputs, receipts: receipts,
+                               started: started, &permitted)
         end
 
         private
+
+        def finish_release_check(claim:, subject:, goal:, inputs:, receipts:, started:, **, &permitted)
+          samples = []
+          result = @store.finish_checked_work(**subject, event_ids: receipts.keys) do |state, fresh|
+            current = check_profile(state, claim)
+            next unless current && current_release?(current, goal, inputs)
+            next unless active_receipts?(receipts, inputs[:scope]) && permitted.call
+
+            samples = receipts.values_at(*fresh)
+            commit_measurements(current.context, samples)
+          end
+          return retire_release_check(claim, permitted) unless result
+
+          elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(1)
+          if result == :checked
+            log.info do
+              "[gaia] action=release_check status=checked operation_id=#{claim[:operation_id]} " \
+                "goal_id=#{goal[:id]} samples=#{samples.size} passed=#{samples.count { |row| row[:success] }} " \
+                "elapsed_ms=#{elapsed_ms}"
+            end
+          else
+            log.debug { "[gaia] action=release_check status=#{result} operation_id=#{claim[:operation_id]}" }
+          end
+          result
+        end
 
         def current_release?(profile, goal, inputs)
           profile.agenda.review[:selected] == goal && profile.partnership.reference_scope == inputs[:scope] &&
@@ -144,7 +165,10 @@ module Legion
           revisions = Legion::Gaia::Mind::ReleaseCheck.bindings(store: @store, scope: scope, purpose: :reference)
           fact = { id: goal[:id], topic: goal[:focus], cues: [goal[:domain]] }
           support = profile.partnership.bootstrap_support(fact: fact).select { |row| revisions.key?(row[:document_id]) }
-          return if support.empty?
+          if support.empty?
+            log.debug { "[gaia] action=release_inputs goal_id=#{goal[:id]} reason=no_approved_reference" }
+            return
+          end
 
           reference = support.min_by { |item| [-item.fetch(:matched_count), item.fetch(:id)] }
           source = release_source(scope, goal[:focus])
@@ -172,7 +196,13 @@ module Legion
 
             { approval: revisions[grant.id], document: document }
           end
-          candidates.first if candidates.one?
+          return candidates.first if candidates.one?
+
+          log.debug do
+            "[gaia] action=release_source status=skipped grants=#{grants.size} matches=#{candidates.size} " \
+              "reason=#{candidates.empty? ? :no_valid_source : :ambiguous_source}"
+          end
+          nil
         end
 
         def checked_document(text)
@@ -223,18 +253,18 @@ module Legion
           :checked
         end
 
-        def retire_release_check(claim, lock, permitted)
-          lock.synchronize do
-            next unless permitted.call
+        def retire_release_check(claim, permitted)
+          return unless permitted.call
 
-            @store.finish_work(**claim.slice(:owner, :generation)) do |state|
-              profile = check_profile(state, claim)
-              next unless profile
+          result = @store.finish_work(**claim.slice(:owner, :generation)) do |state|
+            profile = check_profile(state, claim)
+            next unless profile && permitted.call
 
-              profile.context.delete(:pending_release_check)
-              :stale
-            end
+            profile.context.delete(:pending_release_check)
+            :stale
           end
+          log.debug { "[gaia] action=retire_check operation_id=#{claim[:operation_id]} status=stale" } if result
+          result
         end
       end
     end

@@ -7,14 +7,13 @@ require 'legion/logging/helper'
 module Legion
   module Gaia
     module ResponseAttribution
-      # These transitions run under the owner's mutex; the owner acknowledges the journal write.
+      # Only detached tables and rows are edited before publication.
       module Receipts
         include Legion::Logging::Helper
 
         private
 
-        def prepare_receipt(advisory_id:, identity:, applied:, policy:, **)
-          state = @states[identity.to_s]
+        def prepare_receipt(advisory_id:, identity:, state:, applied:, policy:, **)
           id = advisory_id.to_s
           reason = receipt_rejection(identity: identity, state: state, advisory_id: id, applied: applied)
           return { recorded: false, reason: reason } if reason
@@ -31,15 +30,14 @@ module Legion
           return { recorded: false, reason: reason } if reason
 
           receipt = delivered_receipt(proposal: proposal, applied: applied, ids: ids)
+          state = state.merge(receipts: state[:receipts].dup, proposals: state[:proposals].except(id))
           unless exposure_accepted?(state: state, receipt: receipt, applied: applied)
             return { recorded: false, reason: :stale_prompt }
           end
 
-          state[:receipts][id] = copy(value: receipt)
-          state[:proposals].delete(id)
+          state[:receipts][id] = copy(value: receipt).freeze
           compact_receipts(identity: identity, state: state, policy: policy)
-          changed!(state: state)
-          { recorded: true, advisory_id: id, receipt: receipt }
+          { recorded: true, state: state }
         end
 
         # Never turn an interrupted claim back into a creditable response.
@@ -48,21 +46,27 @@ module Legion
           records = state[:receipts]
           return if records.size <= policy[:max_recent_receipts]
 
-          corrections = records.select { |_, row| row.dig(:feedback_evidence, :source).to_s == 'explicit' }
-          count = [policy[:max_corrections], corrections.size].min
-          keep = records.keys.last(policy[:max_recent_receipts]) | corrections.keys.last(count)
+          keep = retained_receipt_ids(records: records, policy: policy)
           return if keep.size == records.size
 
           state[:compacted] = true
+          state[:tombstones] = state[:tombstones].dup
           live = keep.to_set
           records.delete_if do |id, row|
-            next false if live.include?(id) || row[:status] == 'claimed'
+            next false if live.include?(id) || row[:status] == 'claimed' || state[:planning].key?(id)
+            next false if state[:exposures][id] && state[:exposures][id] != :queued
 
             retire_receipt!(identity: identity, state: state, receipt: row)
             true
           end
           # A smaller window can retire a correction previously indexed under a larger one.
-          @correction_receipts[identity.to_s]&.select! { |row| records.key?(row[:advisory_id]) }
+          state[:corrections] = state[:corrections].select { |id| records.key?(id) }
+          state[:exposures] = state[:exposures].select { |id, _| records.key?(id) }
+        end
+
+        def retained_receipt_ids(records:, policy:)
+          corrections = correction_ids(receipts: records, limit: policy[:max_corrections])
+          records.keys.last(policy[:max_recent_receipts]) | corrections
         end
 
         def receipt_rejection(identity:, state:, advisory_id:, applied:)
@@ -135,36 +139,19 @@ module Legion
           { adjustments: adjustments, sources: sources }
         end
 
-        def prepare_claim(identity:, observation:)
-          feedback_id = identifier(value: observation[:feedback_id])
-          state = @states[identity.to_s]
-          reason = feedback_rejection(identity: identity, observation: observation,
-                                      feedback_id: feedback_id, state: state)
-          return { claimed: false, reason: reason } if reason
+        def with_pending_delivery(identity:, context_key:, dialogue_scope:, conversation_id: nil, **links)
+          references = links.slice(:response_id, :advisory_id, :in_reply_to, :exchange_id).compact
+          return unless context_key && dialogue_scope && references.any?
+          return unless references.values.all? { |id| id.is_a?(String) && !id.strip.empty? }
+          return if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
-          match = feedback_match(identity: identity, state: state, observation: observation)
-          return { claimed: false, reason: match[:reason] } if match[:reason]
+          state = @journal.get.durable_owner(identity: identity.to_s)
+          return unless state
 
-          receipt = match[:receipt]
-          if receipt.fetch(:context_key, 'global') != observation.fetch(:context_key, 'global')
-            return { claimed: false, reason: :context_mismatch }
-          end
-          if observation[:reaction] && !applied_priority?(receipt: receipt, reaction: observation[:reaction])
-            return { claimed: false, reason: :unapplied_priority }
-          end
-
-          screened = Legion::Gaia::Correction.screened(payload: observation)
-          if observation[:corrected_constraint] && !screened[:corrected_constraint] &&
-             observation[:explicit_feedback].to_s != 'negative'
-            return { claimed: false, reason: :invalid_constraint }
-          end
-
-          receipt[:status] = 'claimed'
-          receipt[:feedback_id] = feedback_id
-          receipt[:feedback_evidence] = feedback_evidence(receipt: receipt, observation: screened)
-          receipt[:effects] = yield(receipt, state[:revision] + 1) if block_given?
-          changed!(state: state)
-          { claimed: true, receipt: copy(value: receipt), feedback_id: feedback_id }
+          observation = references.merge(context_key: context_key, conversation_id: conversation_id,
+                                         dialogue_scope: dialogue_scope)
+          receipt = feedback_match(identity: identity, state: state, observation: observation)[:receipt]
+          yield copy(value: receipt) if receipt
         end
 
         def feedback_rejection(identity:, observation:, feedback_id:, state:)

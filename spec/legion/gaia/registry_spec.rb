@@ -136,6 +136,35 @@ RSpec.describe Legion::Gaia::Registry do
       .to eq([{ trace: { trace_id: 'alice-secret' } }])
   end
 
+  it 'reads a published exchange while the scheduler is still checking the idle clock' do
+    entered = Queue.new
+    resume = Queue.new
+    host = double('tick host')
+    allow(host).to receive(:idle_transition) do
+      entered << true
+      raise 'idle check still waiting' unless resume.pop(timeout: 5)
+
+      { due: false }
+    end
+    scope = { identity: 'alice', conversation_id: 'one', context_key: 'global' }
+    result = { results: {}, exchange_id: 'one', individuality: { recorded: true } }
+    registry.record_tick_result(**scope, host: host, result: result)
+    scheduler = Thread.new { registry.next_idle_context }
+    expect(entered.pop(timeout: 2)).to be(true)
+    expect(registry.tick_result_for(**scope, exchange_id: 'one')).to eq(result)
+    expect(scheduler).to be_alive
+  ensure
+    resume << true
+    scheduler&.value
+  end
+
+  it 'does not deserialize an unrelated exchange on the inference path' do
+    scope = { identity: 'alice', conversation_id: 'one' }
+    registry.record_tick_result(**scope, result: { results: {}, exchange_id: 'prior' })
+    expect(Marshal).not_to receive(:load)
+    expect(registry.tick_result_for(**scope, exchange_id: 'current')).to be_nil
+  end
+
   it 'removes scoped state and snapshots so rediscovery cannot restore a forgotten host' do
     registry.discover
     host = registry.runner_instances_for(identity: 'alice')[:Attention_Attention]

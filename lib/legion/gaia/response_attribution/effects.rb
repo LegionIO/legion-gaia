@@ -15,19 +15,36 @@ module Legion
 
         def pending_feedback(identity: nil, **)
           limit = Legion::Settings[:gaia][:learning][:attribution][:max_recent_receipts]
-          @mutex.synchronize do
-            return [] if @hydration_failed
+          current = @journal.get
+          return [] if current.loading
 
-            owners = identity ? [identity] : @states.keys
-            owners.flat_map do |owner|
-              state = @states[owner]
-              next [] unless state && !state[:erased]
+          owners = identity ? [identity] : current.owners.keys
+          owners.flat_map do |owner|
+            state = current.owners[owner]
+            next [] unless state && !state[:erased]
 
-              rows = state[:receipts].values.select do |row|
-                row[:identity] == owner && row[:status] == 'claimed' && row[:effects].is_a?(Hash)
-              end
-              rows.sort_by { |row| row.dig(:effects, :sequence) }.first(limit).map { |row| copy(value: row) }
+            rows = state[:receipts].values.select do |row|
+              row[:identity] == owner && row[:status] == 'claimed' && row[:effects].is_a?(Hash)
             end
+            rows.sort_by { |row| row.dig(:effects, :sequence) }.first(limit).map { |row| copy(value: row) }
+          end
+        end
+
+        # Calibration and behavior destinations reject out-of-order sequence
+        # numbers. A later plan must wait for an earlier claim in this dialogue.
+        def feedback_ready?(receipt:, **)
+          owner = receipt.fetch(:identity)
+          return false if Legion::Gaia::BondRegistry.blocked?(identity: owner)
+
+          plan = receipt.fetch(:effects)
+          state = @journal.get.durable_owner(identity: owner)
+          return false unless state && state[:receipts][receipt[:advisory_id]] == receipt
+          return false if state[:planning].any? { |_, draft| draft[:sequence] < plan[:sequence] }
+
+          state[:receipts].each_value.none? do |row|
+            prior = row[:effects]
+            prior && prior[:generation] == plan[:generation] && row[:dialogue_scope] == receipt[:dialogue_scope] &&
+              prior[:sequence] < plan[:sequence]
           end
         end
 
@@ -35,38 +52,43 @@ module Legion
         # If this write fails, the same destination can recognize a retry.
         def checkpoint_feedback(receipt:, stage:, result:, store:, **)
           owner = receipt.fetch(:identity)
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            return false if Legion::Gaia::BondRegistry.blocked?(identity: owner)
+          return false if Legion::Gaia::BondRegistry.blocked?(identity: owner)
 
-            @mutex.synchronize do
-              row = @states.dig(owner, :receipts, receipt[:advisory_id])
-              return false unless row && row[:status] == 'claimed' && !@hydration_failed
-              return false unless row[:feedback_id] == receipt[:feedback_id] && row[:effects] == receipt[:effects]
-              return false unless row[:effects][:remaining].first == stage
+          id = receipt.fetch(:advisory_id)
+          generation = @journal.get.generation
+          change = @journal.update do |current|
+            return false if current.loading || !current.generation.equal?(generation)
 
-              row[:effects].merge!(copy(value: result.slice(:score, :growth)))
-              row[:effects][:remaining].shift
-              receipt[:effects] = copy(value: row[:effects])
-              changed!(state: @states.fetch(owner))
-            end
-            persist(store: store, identity: owner)
+            state = current.owners[owner]
+            row = state&.dig(:receipts, id)
+            return false unless current_stage?(row: row, receipt: receipt, stage: stage)
+
+            effects = row[:effects].merge(copy(value: result.slice(:score, :growth)))
+            effects[:remaining] = effects[:remaining].drop(1)
+            rows = state[:receipts].merge(id => row.merge(effects: effects).freeze)
+            current.publish(identity: owner, state: state.merge(receipts: rows), changed: true)
           end
+          receipt[:effects] = copy(value: change.owners.dig(owner, :receipts, id, :effects))
+          with_log_context(:checkpoint_feedback) { persist(store: store, identity: owner, change: change) }
         end
 
         def status_for(identity:, **)
-          @mutex.synchronize do
-            state = @states[identity.to_s]
-            next { pending: 0, uncertain: 0, completed: 0, retryable: 0 } unless state
+          state = @journal.get.owners[identity.to_s]
+          return { pending: 0, uncertain: 0, completed: 0, retryable: 0 } unless state
 
-            counts = state[:receipts].values.group_by { |receipt| receipt[:status] }
-            claimed = Array(counts['claimed'])
-            retryable = claimed.count { |row| row[:effects].is_a?(Hash) }
-            { pending: Array(counts['pending']).size, uncertain: claimed.size - retryable, retryable: retryable,
-              completed: Array(counts['completed']).size, erased: state[:erased] == true }
-          end
+          counts = state[:receipts].values.group_by { |receipt| receipt[:status] }
+          claimed = Array(counts['claimed'])
+          retryable = claimed.count { |row| row[:effects].is_a?(Hash) }
+          { pending: Array(counts['pending']).size, uncertain: claimed.size - retryable, retryable: retryable,
+            completed: Array(counts['completed']).size, erased: state[:erased] == true }
         end
 
         private
+
+        def current_stage?(row:, receipt:, stage:)
+          row && row[:status] == 'claimed' && row[:feedback_id] == receipt[:feedback_id] &&
+            row[:effects] == receipt[:effects] && row.dig(:effects, :remaining)&.first == stage
+        end
 
         def valid_effect_plan?(receipt:)
           return true unless receipt.key?(:effects)

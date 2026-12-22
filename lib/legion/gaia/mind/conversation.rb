@@ -46,7 +46,9 @@ module Legion
             previous_response: params[:in_reply_to] && previous_response, source_type: :human_direct,
             project_context: !params[:project].nil?, clarification: clarification
           )
-          { reader: reader, revision: partner.revision, conversation: thread }
+          # A linked correction or withdrawal must be resolved before offering
+          # the affected context in this reply.
+          { reader: reader, revision: partner.revision, conversation: thread, immediate: !prior.empty? }
         end
 
         def record_concept_feedback(identity:, concept_id:, outcome:, evidence_id:, replacement: nil, project: nil,
@@ -58,7 +60,7 @@ module Legion
                   Legion::Gaia::Mind::Store.valid_id?(value: evidence_id)
           return { recorded: false, reason: :invalid_feedback } unless valid
 
-          changed = nil
+          changed = through = nil
           result = @store.feedback(identity: identity, kind: 'concept', evidence_id: evidence_id,
                                    outcome: outcome, confirm: confirm, project: project) do |state, token|
             profile = experience(state, project)
@@ -69,30 +71,28 @@ module Legion
                                                 replacement: replacement)
             if epoch != state[:history_epoch]
               changed = profile.context.fetch(:key)
+              through = state[:observations]
               discard_measurements!(state: state, context_key: changed)
             end
             status
           end
           if result[:recorded] && changed
-            discard_turns(identity, context_key: changed)
+            discard_turns(identity: identity, context_key: changed, through: through)
             result = result.merge(history_changed: true, context_key: changed)
           end
+          message = "action=record_concept_feedback concept_id=#{concept_id} evidence_id=#{evidence_id} " \
+                    "outcome=#{outcome} recorded=#{result[:recorded]} reason=#{result[:reason]}"
+          result[:recorded] || result[:reason] == :duplicate ? log.info(message) : log.warn(message)
           result
         end
 
-        def reserve_work(now: Time.now.to_i, operation: nil, **, &)
-          initiative_claims.reserve_work(now: now, operation: operation, &)
-        end
+        def reserve_work(**, &) = initiative_claims.reserve_work(**, &)
 
-        def current_work?(claim:, now: Time.now.to_i, **)
-          initiative_claims.current_work?(claim: claim, now: now)
-        end
+        def current_work?(claim:, **) = initiative_claims.current_work?(claim: claim, **)
 
         def current_prompt?(identity:, item:, conversation_id:, exchange_id:, **)
           state = @store.read(identity: identity)
-          return false unless state
-
-          context = state[:contexts].find { |row| row[:key] == item[:scope] }
+          context = state&.dig(:contexts)&.find { |row| row[:key] == item[:scope] }
           return false unless context
 
           partner = work_partnership(store: @store, state: state, context: context)
@@ -106,18 +106,21 @@ module Legion
           return unless Legion::Gaia.private_capability?(capability: :read) &&
                         Legion::Gaia.private_capability?(capability: :learn)
 
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            if ledger.dirty? && !(Legion::Apollo::Local.started? &&
-                     Legion::Gaia::TrackerPersistence.flush_tracker(tracker: ledger, store: Legion::Apollo::Local))
-              raise IOError, 'GAIA delivery journal is still awaiting storage'
-            end
+          if ledger.dirty? && !(Legion::Apollo::Local.started? &&
+                                Legion::Gaia::TrackerPersistence.flush_tracker(tracker: ledger, store: Legion::Apollo::Local))
+            raise IOError, 'GAIA delivery journal is still awaiting storage'
+          end
 
-            ledger.apply_exposures(identity: identity) do |owner, receipt|
-              next unless Legion::Gaia::Mind::Store.valid_id?(value: owner)
-              next if @store.observed?(identity: owner, event: ['exposure', receipt[:advisory_id]])
+          ledger.apply_exposures(identity: identity) do |owner, receipt|
+            next unless Legion::Gaia::Mind::Store.valid_id?(value: owner)
+            next if @store.observed?(identity: owner, event: ['exposure', receipt[:advisory_id]])
 
-              record_exposure(identity: owner, receipt: receipt)
+            outcome = record_exposure(identity: owner, receipt: receipt)
+            if outcome&.dig(:recorded)
+              log.info("action=exposure advisory_id=#{receipt[:advisory_id]} response_id=#{receipt[:response_id]}",
+                       conv_id: receipt[:conversation_id], exchange_id: receipt[:exchange_id])
             end
+            !%i[contained learning_paused].include?(outcome&.dig(:reason))
           end
         end
 
@@ -174,13 +177,35 @@ module Legion
                                               references: references)
         end
 
-        def discard_turns(identity, context_key: nil)
-          owner = @store.owner_key(identity: identity)
-          @turns.delete_if { |key, turn| key.first == owner && (!context_key || turn[:key] == context_key) }
+        def cache_turn(identity:, key:, turn:, result:, previous:, **)
+          entry = ::Ractor.make_shareable(turn.merge(result.slice(:generation, :observations)), copy: true)
+          limit = Legion::Settings[:gaia][:tick][:signal_capacity]
+          @turns.update do |current|
+            # Recheck the project if a correction or erasure may have committed first.
+            delayed = !previous.equal?(current)
+            next current if delayed && !current_turn?(state: @store.read(identity: identity), turn: entry)
+
+            rows = current.dup
+            if result[:history_changed]
+              rows.delete_if do |id, queued|
+                id.first == key.first && queued[:key] == entry[:key] && queued[:observations] < entry[:observations]
+              end
+            end
+            rows[key.freeze] = entry
+            discard_domain_counts!(turns: rows, key: key, delayed: delayed)
+            (rows.size - limit).times { rows.shift }
+            rows.freeze
+          end
         end
 
-        def valid_event_key?(key)
-          key.nil? || (key.is_a?(String) && key.ascii_only? && key.match?(/\A[0-9a-f]{64}\z/))
+        def discard_turns(identity:, context_key: nil, through: nil, **)
+          owner = @store.owner_key(identity: identity)
+          @turns.update do |current|
+            current.reject do |key, turn|
+              key.first == owner && (!context_key || turn[:key] == context_key) &&
+                (!through || turn[:observations] <= through)
+            end.freeze
+          end
         end
 
         def readable_turn?(content)

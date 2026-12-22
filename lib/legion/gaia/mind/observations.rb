@@ -47,11 +47,14 @@ module Legion
           return { status: :skipped, meaningful: false, reason: :no_observations } unless human
 
           state = @store.read(identity: identity)
-          return { status: :skipped, reason: :unfamiliar } unless state
+          return { status: :skipped, reason: :unfamiliar } unless current_turn?(state: state, turn: turn)
 
           measurements = live_measurements(state: state, turn: turn, human: human, results: phases)
           return { status: :skipped, reason: :no_observations } unless measurements&.any?
 
+          log.debug(conv_id: human[:conversation_id], exchange_id: human[:exchange_id]) do
+            "action=identity_check status=preview signals=#{signals.size} measurements=#{measurements.size}"
+          end
           experience(state, nil).session.check_entropy(observations: measurements)
         end
 
@@ -59,33 +62,50 @@ module Legion
           human, turn, phases = observed_turn(identity, signals, results)
           return unless human && human.values_at(:conversation_id, :exchange_id) == [conversation_id, exchange_id]
 
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
           event = ['tick', conversation_id, exchange_id]
-          @store.update(identity: identity, event: event) do |state, _token|
+          result = @store.update(identity: identity, event: event) do |state, _token|
+            next { recorded: false, reason: :stale_turn } unless current_turn?(state: state, turn: turn)
+
             measurements = live_measurements(state: state, turn: turn, human: human, results: phases, consume: true)
             next { recorded: false, reason: :stale_turn } unless measurements
 
-            profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: turn[:key])
-            # Recompute against the transaction's current baseline. Only a completed
-            # phase contributes drift history, and the event key commits it once.
-            if measurement(phases[:identity_entropy_check], :entropy)
-              profile.session.check_entropy(observations: measurements)
-            end
-            observed = profile.learn_tick(results: phases, measurements: measurements)
-            decision = profile.decide(task: turn[:domain], turn: turn)
-            # Only an accepted, completed human turn can select a project. The
-            # clock commits in the same transaction as its replay marker.
-            if idle_clock && !human[:private] && human[:context_key] == turn[:key]
-              remember_idle_clock!(state: state, context_key: turn[:key], clock: idle_clock,
-                                   conversation: turn[:conversation])
-            else
-              state.delete(:idle_schedule)
-            end
-            { recorded: true, observation_count: observed.dig(:identity, :observation_count),
-              decision: decision.slice(:focus, :method, :reason, :status, :task) }
+            learn_observation!(state: state, turn: turn, human: human, phases: phases,
+                               measurements: measurements, idle_clock: idle_clock)
           end
+          elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+          if result[:recorded]
+            log.info("action=complete_tick conversation_id=#{conversation_id} exchange_id=#{exchange_id} " \
+                     "signals=#{signals.size} phases=#{phases.size} observations=#{result[:observation_count]} " \
+                     "duration_ms=#{elapsed}", conv_id: conversation_id, exchange_id: exchange_id, duration_ms: elapsed)
+          else
+            log.debug("action=complete_tick status=skipped reason=#{result[:reason]}",
+                      conv_id: conversation_id, exchange_id: exchange_id, duration_ms: elapsed)
+          end
+          result
         end
 
         private
+
+        def learn_observation!(state:, turn:, human:, phases:, measurements:, idle_clock:)
+          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: turn[:key])
+          # Recompute against the transaction's current baseline. Only a completed
+          # phase contributes drift history, and the event key commits it once.
+          if measurement(phases[:identity_entropy_check], :entropy)
+            profile.session.check_entropy(observations: measurements)
+          end
+          observed = profile.learn_tick(results: phases, measurements: measurements)
+          decision = profile.decide(task: turn[:domain], turn: turn)
+          # The project clock commits in the same transaction as its replay marker.
+          if idle_clock && !human[:private] && human[:context_key] == turn[:key]
+            remember_idle_clock!(state: state, context_key: turn[:key], clock: idle_clock,
+                                 conversation: turn[:conversation])
+          else
+            state.delete(:idle_schedule)
+          end
+          { recorded: true, observation_count: observed.dig(:identity, :observation_count),
+            decision: decision.slice(:focus, :method, :reason, :status, :task) }
+        end
 
         # Keep the approved agenda separate from the pursuit's criteria and
         # steps. Both preview and commit must build the same combined input.
@@ -160,7 +180,7 @@ module Legion
           return unless candidates.one?
 
           human = candidates.first
-          turn = @turns[turn_key(identity, human[:conversation_id], human[:exchange_id])]
+          turn = @turns.get[turn_key(identity, human[:conversation_id], human[:exchange_id])]
           return unless turn && same_exchange?(signals: signals, human: human, turn: turn, identity: identity)
 
           # A uniquely identified accepted message can share an exchange with

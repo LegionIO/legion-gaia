@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent'
 require 'legion/json'
 require 'legion/logging'
 require 'legion/logging/helper'
@@ -58,6 +59,11 @@ require 'legion/gaia/mind/bootstrap'
 
 module Legion
   module Gaia # rubocop:disable Metrics/ModuleLength
+    Operations = ::Data.define(:phase, :active, :drained)
+    private_constant :Operations
+    @operations = Concurrent::AtomicReference.new(Operations.new(:stopped, 0, nil))
+    @tick_active = Concurrent::AtomicBoolean.new(false)
+
     class << self # rubocop:disable Metrics/ClassLength
       include Legion::Logging::Helper
       include Legion::Gaia::TeamsAuth
@@ -67,7 +73,7 @@ module Legion
       include Legion::Gaia::FeedbackRecovery
 
       attr_reader :sensory_buffer, :registry, :channel_registry, :output_router, :session_store,
-                  :router_bridge, :agent_bridge, :last_valences, :partner_observations,
+                  :router_bridge, :agent_bridge, :last_valences,
                   :tick_history, :tick_count
 
       # The host admits trusted in-process callbacks and explicit owner
@@ -79,8 +85,10 @@ module Legion
       end
 
       def advise(conversation_id:, caller:, messages: [], exchange_id: nil, context_key: nil, **)
-        Legion::Gaia::Advisory.advise(conversation_id: conversation_id, messages: messages, caller: caller,
-                                      exchange_id: exchange_id, context_key: context_key)
+        with_active_operation(fallback: nil) do
+          Legion::Gaia::Advisory.advise(conversation_id: conversation_id, messages: messages, caller: caller,
+                                        exchange_id: exchange_id, context_key: context_key)
+        end
       end
 
       def boot(mode: nil, agent_id: nil, **)
@@ -88,11 +96,10 @@ module Legion
         agent_id = configured_agent_id(agent_id)
         validate_agent!(agent_id)
         return status if started?
-        return { started: false, reason: :shutting_down } if heartbeat_mutex.synchronize { @shutdown_pending }
+        return { started: false, reason: :shutting_down } if shutdown_pending?
 
         @mode = mode || (Legion::Settings[:gaia][:router][:mode] ? :router : :agent)
         @shutting_down = false
-        @active_heartbeats = 0
         @quiescing_phase_handlers_cache = nil
         log.info("Legion::Gaia booting mode=#{@mode}")
 
@@ -104,6 +111,7 @@ module Legion
           boot_agent
         end
 
+        @operations.set(Operations.new(:running, 0, nil))
         @started = true
         Legion::Settings[:gaia][:connected] = true
         refresh_bootstrap unless router_mode?
@@ -128,69 +136,69 @@ module Legion
       # The host hands this local capability to Memory, never to event
       # payloads. Reopening the same agent creates a different generation.
       def memory_snapshot_scope(**)
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          return unless started? && !router_mode? && !shutting_down? && @persistence_ready
-          return unless @snapshot_generation && Legion::Gaia::Mind::Store.valid_id?(value: @agent_id)
-          return unless mind && private_capability?(capability: :learn)
-          return unless Legion::Gaia::BondRegistry.lifecycle_ready?
+        return unless started? && !router_mode? && !shutting_down? && @persistence_ready
+        return unless @snapshot_generation && Legion::Gaia::Mind::Store.valid_id?(value: @agent_id)
+        return unless mind && private_capability?(capability: :learn)
+        return unless Legion::Gaia::BondRegistry.lifecycle_ready?
 
-          { agent_id: @agent_id, generation: @snapshot_generation }.freeze
-        end
+        { agent_id: @agent_id, generation: @snapshot_generation }.freeze
       end
 
       def shutdown(**)
         log.info('Legion::Gaia shutting down')
-        deferred = heartbeat_mutex.synchronize do
-          return { stopped: false, quiescing: true } if @shutdown_pending && !@shutdown_retryable
-
-          quiesce_heartbeats
-        end
-        return { stopped: false, quiescing: true } if deferred
+        return { stopped: false, quiescing: true } if quiesce_heartbeats
 
         finalize_shutdown
       end
 
       def started?(**)
-        @started == true
+        @started == true && @operations.get.phase == :running
       end
 
       def shutting_down?(**)
-        heartbeat_mutex.synchronize { @shutting_down == true }
+        @shutting_down == true || shutdown_pending?
       end
 
       def shutdown_pending?(**)
-        heartbeat_mutex.synchronize { @shutdown_pending == true }
+        %i[draining deferred finalizing retryable].include?(@operations.get.phase)
       end
 
       def shutdown_retryable?(**)
-        heartbeat_mutex.synchronize { @shutdown_retryable == true }
+        @operations.get.phase == :retryable
+      end
+
+      # Count work for shutdown. Requests never wait on one another.
+      def with_active_operation(fallback:, **)
+        return fallback unless begin_heartbeat
+
+        begin
+          yield
+        ensure
+          finish_heartbeat
+        end
       end
 
       def heartbeat(schedule_dream: false, **, &submit)
-        return { error: :not_started } unless begin_heartbeat
-
-        begin
+        with_active_operation(fallback: { error: :not_started }) do
           return { error: :router_only } if router_mode?
 
           Legion::Gaia::Settings.validate!(values: Legion::Settings[:gaia])
           job = nil
-          result = tick_execution_mutex.synchronize do
+          result = with_tick_admission do
             execute_heartbeat(schedule_dream: schedule_dream == true && !submit.nil?) do |tick, signals|
               job = dream_job(result: tick) || goal_job(result: tick, signals: signals) if submit
             end
           end
+          return { status: :skipped, reason: :in_flight } unless result
+
           if job
             submission = submit.call(**job) { discard_job(job) }
             accepted = submission && !(submission.is_a?(Hash) && submission[:success] == false)
           end
-          try_dispatch_pending if result.is_a?(Hash) && !result[:error] && !shutting_down?
+          try_dispatch_pending(result: result)
           result
         ensure
-          begin
-            discard_job(job) if job && !accepted
-          ensure
-            finish_heartbeat
-          end
+          discard_job(job) if job && !accepted
         end
       end
 
@@ -201,8 +209,9 @@ module Legion
         return { ingested: false, learned: false, reason: :not_started } unless started?
 
         Legion::Gaia::Settings.validate!(values: Legion::Settings[:gaia])
+        owner_bridge = @agent_bridge
         if mesh_session
-          if router_mode? || !@agent_bridge&.current_session?(session: mesh_session)
+          if router_mode? || !owner_bridge&.current_session?(session: mesh_session)
             return { ingested: false, learned: false, reason: :stale_session }
           end
         elsif router_mode?
@@ -215,28 +224,42 @@ module Legion
           return bridge.route_inbound(input_frame: input_frame).merge(ingested: false, learned: false)
         end
 
+        generation = @snapshot_generation
         understand_frame(input_frame, previous_response) do |interpretation|
-          commit_input(input_frame: input_frame, interpretation: interpretation, mesh_session: mesh_session)
+          commit_input(input_frame: input_frame, interpretation: interpretation, mesh_session: mesh_session,
+                       bridge: owner_bridge, generation: generation)
         end
       end
 
-      def commit_input(input_frame:, interpretation:, mesh_session: nil, **)
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          return { ingested: false, learned: false, reason: :not_started } unless started?
-          return { ingested: false, learned: false, reason: :router_only } if router_mode?
-
-          rejection = mesh_input_rejection(input_frame: input_frame, mesh_session: mesh_session)
-          return { ingested: false, learned: false, reason: rejection } if rejection
+      def commit_input(input_frame:, interpretation:, bridge:, generation:, mesh_session: nil, **)
+        rejected = { ingested: false, learned: false }
+        with_active_operation(fallback: rejected.merge(reason: :not_started)) do
+          return rejected.merge(reason: :router_only) if router_mode?
+          unless @snapshot_generation.equal?(generation) && @agent_bridge.equal?(bridge)
+            return rejected.merge(reason: :stale_session)
+          end
 
           identity = input_frame.authenticated_identity
           rejection = input_rejection(input_frame: input_frame, identity: identity)
-          return { ingested: false, learned: false, reason: rejection } if rejection
+          return rejected.merge(reason: rejection) if rejection
+          return accept_frame(input_frame, identity, interpretation) unless bridge
+          return rejected.merge(reason: :duplicate) if @inflight_routes.put_if_absent(input_frame.id, true)
 
-          result = accept_frame(input_frame, identity, interpretation)
-          if mesh_session
-            @agent_bridge.commit_reply!(input_frame: input_frame, session: mesh_session, accepted: result[:ingested])
+          begin
+            return rejected.merge(reason: :duplicate) if @input_routes.get.key?(input_frame.id)
+            if mesh_session && !bridge.staged_input?(input_frame: input_frame, session: mesh_session)
+              return rejected.merge(reason: :stale_session)
+            end
+
+            result = accept_frame(input_frame, identity, interpretation, mesh_session: mesh_session)
+            if mesh_session && result[:ingested]
+              committed = bridge.commit_reply!(input_frame: input_frame, session: mesh_session, accepted: true)
+              return rejected.merge(reason: :stale_session) unless committed == :committed
+            end
+            result
+          ensure
+            @inflight_routes.delete(input_frame.id)
           end
-          result
         end
       end
       private :commit_input
@@ -258,23 +281,11 @@ module Legion
       end
       private :input_rejection
 
-      # A routed ID stays bound to its original owner through publication.
-      # This check and remember_input_route run in the same commit lock.
-      def mesh_input_rejection(input_frame:, mesh_session:, **)
-        if mesh_session && !@agent_bridge&.staged_input?(input_frame: input_frame, session: mesh_session)
-          return :stale_session
-        end
-        return :duplicate if @agent_bridge && observation_mutex.synchronize { @input_routes.key?(input_frame.id) }
-
-        nil
-      end
-      private :mesh_input_rejection
-
       def respond(content:, channel_id:, in_reply_to: nil, session_continuity_id: nil, metadata: {}, **)
         return { delivered: false, reason: :gaia_shutting_down } if shutdown_pending?
 
         bridge = @agent_bridge
-        route = observation_mutex.synchronize { @input_routes&.dig(in_reply_to) }
+        route = @input_routes&.get&.dig(in_reply_to)
         if route && route[:channel_id] == channel_id
           if route[:identity] && identity_lifecycle_blocked?(identity: route[:identity])
             return { delivered: false,
@@ -303,20 +314,18 @@ module Legion
       end
 
       def erase_attribution!(identity:, **)
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          result = Legion::Gaia::ResponseAttribution.erase_partner!(identity: identity, store: apollo_local_store)
-          return result unless result.is_a?(Hash) && result[:erased]
+        result = Legion::Gaia::ResponseAttribution.erase_partner!(identity: identity, store: apollo_local_store)
+        return result unless result.is_a?(Hash) && result[:erased]
 
-          @calibration_runners&.delete(identity.to_s)
-          Legion::Gaia::TrackerPersistence.unregister_tracker(name: [:calibration, identity.to_s])
-          @sensory_buffer&.erase_identity!(identity: identity)
-          @tick_history&.erase_identity!(identity: identity)
-          @registry&.clear_tick_results!(identity: identity)
-          @notification_gate&.erase_identity!(identity: identity)
-          @proactive_dispatcher&.erase_identity!(identity: identity)
-          clear_identity_context(identity: identity.to_s)
-          result
-        end
+        @calibration_runners&.delete(identity.to_s)
+        Legion::Gaia::TrackerPersistence.unregister_tracker(name: [:calibration, identity.to_s])
+        @sensory_buffer&.erase_identity!(identity: identity)
+        @tick_history&.erase_identity!(identity: identity)
+        @registry&.clear_tick_results!(identity: identity)
+        @notification_gate&.erase_identity!(identity: identity)
+        @proactive_dispatcher&.erase_identity!(identity: identity)
+        clear_identity_context(identity: identity.to_s)
+        result
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.erase_attribution')
         { erased: false, durable: false, identity: identity, reason: :erase_failed }
@@ -394,7 +403,18 @@ module Legion
         result = with_mind(identity, {}) do |active|
           next {} unless private_capability?(capability: :reason) && private_capability?(capability: :learn)
           next {} if agent_id && agent_id != @agent_id
-          next {} unless selection_current?(identity: identity, advisory_id: advisory_id)
+
+          selected = selection_current?(identity: identity, advisory_id: advisory_id) do |revision|
+            # A late interpretation can add evidence after a first greeting
+            # was proposed. Only that input's own unconsumed notice can survive.
+            next false unless Legion::Gaia::ResponseAttribution.onboarding_only?(
+              identity: identity, advisory_id: advisory_id, revision: revision
+            )
+
+            token = @mind_store.digest(parts: ['input', conversation_id, exchange_id])
+            @mind_store.observed?(identity: identity, event: ['interpretation', token])
+          end
+          next {} unless selected
 
           scope = { conversation_id: conversation_id, exchange_id: exchange_id, context_key: context_key,
                     dialogue_scope: @mind_store.dialogue_scope(identity: identity) }
@@ -406,6 +426,7 @@ module Legion
           end
           { current: current }
         end
+        log.debug('Advisory delivery check', advisory_id: advisory_id, current: result[:current] == true)
         result[:current] == true
       end
 
@@ -415,7 +436,7 @@ module Legion
         return { recorded: false, reason: :unattributed_identity } if identity.to_s.strip.empty?
         return { recorded: false, reason: :identity_blocked } if identity_lifecycle_blocked?(identity: identity.to_s)
 
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
+        with_active_operation(fallback: { recorded: false, reason: :not_started }) do
           config = Legion::Settings[:gaia]
           return { recorded: false, reason: :learning_paused } if config[:enabled] != true ||
                                                                   config[:learning][:enabled] != true
@@ -463,7 +484,12 @@ module Legion
           identity: identity, conversation_id: source[:conversation_id], exchange_id: source[:exchange_id],
           context_key: source[:context_key], revision_only: true
         )
-        source[:revision] == revision
+        return true if source[:revision] == revision
+
+        log.debug('Advisory selection changed', advisory_id: advisory_id)
+        return false unless block_given? && revision.is_a?(String) && source[:agent_id] == @agent_id
+
+        yield(source[:revision])
       end
       private :selection_current?
 
@@ -509,7 +535,7 @@ module Legion
                            limit: limit) || empty
       end
 
-      def tick_result_for(identity:, conversation_id:, context_key: nil, **)
+      def tick_result_for(identity:, conversation_id:, context_key: nil, exchange_id: nil, **)
         return nil unless started? && @registry
         return nil unless private_capability?(capability: :read)
         return nil if identity.to_s.strip.empty? || identity_lifecycle_blocked?(identity: identity.to_s)
@@ -518,81 +544,90 @@ module Legion
         return if @mind_store && !generation
 
         @registry.tick_result_for(identity: identity, conversation_id: conversation_id,
-                                  context_key: context_key, generation: generation)
+                                  context_key: context_key, generation: generation, exchange_id: exchange_id)
       end
 
       def calibration_runner_for(identity:, create: true, **)
         return nil unless private_capability?(capability: :read)
         return nil if identity.to_s.strip.empty? || identity_lifecycle_blocked?(identity: identity.to_s)
 
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          @calibration_runners ||= {}
-          return @calibration_runners[identity.to_s] if @calibration_runners.key?(identity.to_s)
-          return nil unless create
+        runners = @calibration_runners
+        return unless runners
 
-          registry = Legion::Extensions::Agentic::Social::Calibration::Helpers::CalibrationRegistry.new
-          runner = Legion::Extensions::Agentic::Social::Calibration::Client.new(calibration_registry: registry)
-          provider = registry.for(identity: identity, agent_id: @agent_id)
-          tracker = Legion::Gaia::CalibrationTracker.new(identity: identity, tracker: provider)
-          store = apollo_local_store
-          return nil unless store && tracker.from_apollo(store: store)
+        known = runners[identity.to_s]
+        return known if known
+        return nil unless create
 
-          Legion::Gaia::TrackerPersistence.register_tracker(name: [:calibration, identity.to_s], tracker: tracker,
-                                                            tags: %w[bond calibration])
-          @calibration_runners[identity.to_s] = runner
+        registry = Legion::Extensions::Agentic::Social::Calibration::Helpers::CalibrationRegistry.new
+        runner = Legion::Extensions::Agentic::Social::Calibration::Client.new(calibration_registry: registry)
+        provider = registry.for(identity: identity, agent_id: @agent_id)
+        tracker = Legion::Gaia::CalibrationTracker.new(identity: identity, tracker: provider)
+        store = apollo_local_store
+        return nil unless store && tracker.from_apollo(store: store)
+
+        return unless @calibration_runners.equal?(runners) && private_capability?(capability: :read)
+        return if identity_lifecycle_blocked?(identity: identity.to_s)
+
+        existing = runners.put_if_absent(identity.to_s, runner)
+        return existing if existing
+
+        Legion::Gaia::TrackerPersistence.register_tracker(name: [:calibration, identity.to_s], tracker: tracker,
+                                                          tags: %w[bond calibration])
+        if !@calibration_runners.equal?(runners) || identity_lifecycle_blocked?(identity: identity.to_s)
+          runners.delete_pair(identity.to_s, runner)
+          Legion::Gaia::TrackerPersistence.unregister_tracker(name: [:calibration, identity.to_s], tracker: tracker)
+          return
         end
+        runner
       end
 
       def observe_from_pipeline(caller:, exchange_id:, **)
         return unless started?
 
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          return { observed: false, reason: :contained } unless private_capability?(capability: :learn)
+        return { observed: false, reason: :contained } unless private_capability?(capability: :learn)
 
-          config = Legion::Settings[:gaia]
-          return { observed: false, reason: :learning_paused } if config[:enabled] != true ||
-                                                                  config[:learning][:enabled] != true
+        config = Legion::Settings[:gaia]
+        return { observed: false, reason: :learning_paused } if config[:enabled] != true ||
+                                                                config[:learning][:enabled] != true
 
-          identity = Legion::Gaia::Advisory.human_identity(caller: caller)
-          return { observed: false, reason: :unattributed_identity } unless identity
-          return { observed: false, reason: :identity_blocked } if identity_lifecycle_blocked?(identity: identity.to_s)
-          return { observed: false, reason: :unattributed_exchange } if exchange_id.to_s.empty?
+        identity = Legion::Gaia::Advisory.human_identity(caller: caller)
+        return { observed: false, reason: :unattributed_identity } unless identity
+        return { observed: false, reason: :identity_blocked } if identity_lifecycle_blocked?(identity: identity.to_s)
+        return { observed: false, reason: :unattributed_exchange } if exchange_id.to_s.empty?
 
-          observed = mark_pipeline_observation(identity: identity, exchange_id: exchange_id, kind: :pipeline)
-          return { observed: false, reason: :duplicate } unless observed
+        observed = mark_pipeline_observation(identity: identity, exchange_id: exchange_id, kind: :pipeline)
+        return { observed: false, reason: :duplicate } unless observed
 
-          # This hook reports a returned pipeline result, not another human interaction.
-          # InputFrame ingestion owns reinforcement and coldstart observation counting.
-          { observed: true, identity: identity.to_s, exchange_id: exchange_id }
-        end
+        # This hook reports a returned pipeline result, not another human interaction.
+        # InputFrame ingestion owns reinforcement and coldstart observation counting.
+        { observed: true, identity: identity.to_s, exchange_id: exchange_id }
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.observe_from_pipeline')
         { observed: false, reason: :observation_failed }
       end
 
       def mark_pipeline_observation(identity:, exchange_id:, kind:, **)
-        return false if exchange_id.nil?
+        observations = @pipeline_observations
+        return false if exchange_id.nil? || !observations
 
-        observation_mutex.synchronize do
-          @pipeline_observations ||= {}
-          @pipeline_observation_order ||= []
-          key = [identity.to_s, exchange_id.to_s]
-          return false if @pipeline_observations.dig(key, kind)
+        key = [identity.to_s, exchange_id.to_s].freeze
+        limit = Legion::Settings[:gaia][:pipeline_observation][:max_tracked]
+        recorded = observations.update do |prior|
+          return false if prior.dig(key, kind)
 
-          @pipeline_observation_order << key unless @pipeline_observations.key?(key)
-          (@pipeline_observations[key] ||= {})[kind] = true
-          max_size = Legion::Settings[:gaia][:pipeline_observation][:max_tracked]
-          excess = @pipeline_observation_order.size - max_size
-          excess.times { @pipeline_observations.delete(@pipeline_observation_order.shift) }
-          true
+          event = prior.fetch(key, {}).merge(kind => true).freeze
+          next_set = prior.merge(key => event)
+          (next_set.size - limit).times { next_set.shift }
+          next_set.freeze
         end
+        recorded.dig(key, kind)
+      end
+
+      def partner_observations(**)
+        @partner_observations&.get
       end
 
       private
-
-      def observation_mutex
-        @observation_mutex ||= Mutex.new
-      end
 
       def validate_agent!(requested)
         return if requested.nil?
@@ -604,7 +639,7 @@ module Legion
         raise Legion::Gaia::InvalidAgentError, 'shut down the active GAIA before changing agent_id'
       end
 
-      def accept_frame(frame, identity, interpretation)
+      def accept_frame(frame, identity, interpretation, mesh_session: nil)
         session = input_session(frame, identity)
         conversation_id = frame.metadata[:conversation_id] || session&.id
         exchange_id = frame.metadata[:exchange_id] || frame.id
@@ -619,17 +654,45 @@ module Legion
           return { ingested: false, learned: false, reason: :duplicate, session_id: session&.id }
         end
 
-        @session_store.touch(session_id: session.id, channel_id: frame.channel_id) if session
+        return { ingested: false, learned: false, reason: :stale_session } if stale_lesson?(identity, lesson)
+
         scope = { conversation_id: conversation_id, exchange_id: exchange_id }
+        result = publish_input(frame: frame, identity: identity, lesson: lesson, session: session,
+                               mesh_session: mesh_session, scope: scope)
+        if result[:ingested] && lesson&.key?(:interpretation_revision)
+          result[:interpretation_status] = submit_interpretation(identity: identity, project: frame.metadata[:project],
+                                                                 scope: scope, input: lesson, view: interpretation)
+        end
+        result
+      end
+
+      def publish_input(frame:, identity:, lesson:, session:, mesh_session:, scope:, **)
+        @session_store.touch(session_id: session.id, channel_id: frame.channel_id) if session
         signal = frame.to_signal.merge(scope, identity: identity)
         submitted = frame.metadata[:submitted_exchange_id]
         signal[:submitted_exchange_id] = submitted if submitted
         details = contact_receipt(frame: frame, identity: identity, scope: scope, lesson: lesson, signal: signal)
+        if (mesh_session && !@agent_bridge&.staged_input?(input_frame: frame, session: mesh_session)) ||
+           (identity && identity_lifecycle_blocked?(identity: identity))
+          return { ingested: false, learned: false, reason: :stale_session }
+        end
+
         remember_input_route(input_frame: frame, identity: identity, context_key: lesson&.dig(:scope))
         @sensory_buffer.push(signal: signal)
+        log.debug do
+          "[gaia] action=buffer_input conversation_id=#{scope[:conversation_id]} exchange_id=#{scope[:exchange_id]} " \
+            "channel=#{frame.channel_id} learned=#{!lesson.nil?} depth=#{@sensory_buffer.size}"
+        end
         { ingested: true, learned: !lesson.nil?, status: lesson ? :accepted : :signal_only,
           buffer_depth: @sensory_buffer.size, session_id: session&.id,
-          exchange_id: submitted || exchange_id, **details }.compact
+          exchange_id: submitted || scope[:exchange_id], **details }.compact
+      end
+
+      def stale_lesson?(identity, lesson)
+        return false unless identity
+        return true if identity_lifecycle_blocked?(identity: identity)
+
+        lesson && @mind_store.partner_scope(identity: identity) != lesson[:generation]
       end
 
       def unrecorded_contact(lesson:, session_id:, identity:, conversation_id:, exchange_id:, project:, **)
@@ -670,16 +733,23 @@ module Legion
         @sensory_buffer.erase_identity!(identity: identity, context_key: context_key)
         @tick_history.erase_identity!(identity: identity, context_key: context_key)
         @registry.clear_tick_results!(identity: identity, context_key: context_key)
-        observation_mutex.synchronize do
-          @input_routes&.delete_if { |_id, route| route[:identity] == identity && route[:context_key] == context_key }
-          @partner_observations&.reject! do |item|
-            item[:identity] == identity && item[:context_key] == context_key
-          end
+        @input_routes&.update do |routes|
+          routes.reject { |_id, row| row[:identity] == identity && row[:context_key] == context_key }.freeze
+        end
+        @partner_observations&.update do |observations|
+          observations.reject { |row| row[:identity] == identity && row[:context_key] == context_key }.freeze
         end
       end
 
-      def tick_execution_mutex
-        @tick_execution_mutex ||= Mutex.new
+      # Skip an overlapping tick without queuing a request behind work in flight.
+      def with_tick_admission(**)
+        return unless @tick_active.make_true
+
+        begin
+          yield
+        ensure
+          @tick_active.make_false
+        end
       end
 
       def bind_growth_probe
@@ -693,52 +763,53 @@ module Legion
       end
 
       def quiesce_heartbeats
-        @shutdown_pending = true
-        @shutdown_retryable = false
-        @deferred_shutdown = nil
+        drained = Concurrent::Event.new
+        claimed = @operations.update do |state|
+          return true unless %i[running stopped retryable].include?(state.phase)
+
+          state.with(phase: :draining, drained: drained)
+        end
         @shutting_down = true
         @started = false
+        Legion::Extensions::Agentic::Learning::TurnJobs.reset! unless router_mode?
         Legion::Extensions::MindGrowth::Helpers::PhaseAllocator.probe = nil unless router_mode?
         Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { nil } unless router_mode?
         Legion::Settings[:gaia][:connected] = false
         @tick_unavailable_warned = false
         wait_for_active_heartbeats
-        @deferred_shutdown = @active_heartbeats.to_i.positive?
+        settled = @operations.update do |state|
+          state.with(phase: state.active.zero? ? :finalizing : :deferred)
+        end
+        settled.phase == :deferred
       ensure
-        # An interrupted wait has handed finalization to neither caller nor heartbeat.
-        @shutdown_retryable = true if @deferred_shutdown.nil?
+        # An interrupted wait has handed finalization to neither caller nor worker.
+        @operations.update { |state| state.with(phase: :retryable) } if claimed && !settled
       end
 
       def finalize_shutdown
         complete = false
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          if @registry && @persistence_ready && !router_mode?
-            unless flush_trackers_on_shutdown
-              return { stopped: false, quiescing: true, retryable: true, reason: :tracker_flush_failed }
-            end
-
-            @persistence_ready = false
+        if @registry && @persistence_ready && !router_mode?
+          unless flush_trackers_on_shutdown
+            return { stopped: false, quiescing: true, retryable: true, reason: :tracker_flush_failed }
           end
-          @router_bridge&.stop
-          @agent_bridge&.stop
-          @notification_gate&.clear
-          @proactive_dispatcher&.clear
-          @channel_registry&.stop_all
-          @registry&.reset!
-          reset_runtime_trackers
-          clear_runtime_state
-          complete = true
+
+          @persistence_ready = false
         end
+        @router_bridge&.stop
+        @agent_bridge&.stop
+        @notification_gate&.clear
+        @proactive_dispatcher&.clear
+        @channel_registry&.stop_all
+        @registry&.reset!
+        reset_runtime_trackers
+        clear_runtime_state
+        complete = true
         log.info('Legion::Gaia shut down')
         { stopped: true, quiescing: false }
       ensure
         # The final heartbeat can own this step after the shutdown caller has
         # returned. Keep boot blocked until the owner actually finishes.
-        heartbeat_mutex.synchronize do
-          @deferred_shutdown = false
-          @shutdown_pending = !complete
-          @shutdown_retryable = !complete
-        end
+        @operations.set(Operations.new(complete ? :stopped : :retryable, 0, nil))
       end
 
       def clear_runtime_state
@@ -767,27 +838,20 @@ module Legion
         @last_valences = nil
         @calibration_runners = nil
         @pipeline_observations = nil
-        @pipeline_observation_order = nil
+        @inflight_routes = nil
         @input_routes = nil
         @tick_history = nil
         @tick_count = nil
         @started_at = nil
-        @active_heartbeats = 0
         @quiescing_phase_handlers_cache = nil
       end
 
       def execute_heartbeat(schedule_dream: false, **, &)
-        lock = Legion::Gaia::TrackerPersistence.write_lock
-        tick = lock.synchronize do
-          prepared = prepare_heartbeat
-          return prepared if prepared[:error]
-          return run_heartbeat(**prepared, &) unless prepared[:context][:dream]
+        tick = prepare_heartbeat
+        return tick if tick[:error]
 
-          schedule_dream!(dream: prepared[:context][:dream]) if schedule_dream
-          prepared
-        end
-        # Standalone callers can narrate synchronously outside the tracker
-        # monitor. The scheduled Tick defers that step to its Language job.
+        dream = tick[:context][:dream]
+        schedule_dream!(dream: dream) if schedule_dream && dream
         run_heartbeat(**tick, &)
       end
 
@@ -836,7 +900,7 @@ module Legion
         return unless idle && !identity_lifecycle_blocked?(identity: idle[:identity])
         return if dream_in_flight?(identity: idle[:identity], context_key: idle[:context_key])
 
-        mind.reconsider_owner(**idle.slice(:identity, :context_key)) if !@goal_wake && goal_access?
+        mind.reconsider_owner(**idle.slice(:identity, :context_key)) if !goal_wake && goal_access?
         context = idle.slice(:identity, :context_key).merge(conversation_id: nil, exchange_id: nil,
                                                             partner_observations: [])
         context[:dream] = idle_dream(**idle) if idle[:mode] == :dormant_active
@@ -846,27 +910,30 @@ module Legion
       def run_heartbeat(host:, handlers:, signals:, context:, **)
         receipt = nil
         operation_id = nil
+        began = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
         result = host.execute_tick(signals: signals, phase_handlers: quiescing_phase_handlers(handlers), **context)
+        elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - began
+        log.debug(conv_id: context[:conversation_id], exchange_id: context[:exchange_id], duration_ms: elapsed) do
+          "[gaia] action=run_tick signals=#{signals.size} dreaming=#{!context[:dream].nil?} duration_ms=#{elapsed}"
+        end
         return result unless result.is_a?(Hash)
 
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          if context[:dream]
-            return { status: :skipped, reason: :stale_dream } unless current_dream?(context: context)
+        if context[:dream]
+          return { status: :skipped, reason: :stale_dream } unless current_dream?(context: context)
 
-            if context[:dream][:defer]
-              operation_id = reserve_dream(host: host, context: context, result: result)
-            else
-              receipt = commit_dream(host: host, context: context, result: result)
-              return rejected_review(receipt) if receipt && receipt != :reviewed
-            end
+          if context[:dream][:defer]
+            operation_id = reserve_dream(host: host, context: context, result: result)
+          else
+            receipt = commit_dream(host: host, context: context, result: result)
+            return rejected_review(receipt) if receipt && receipt != :reviewed
           end
-          learn_tick(result, context, signals, host: host) unless shutting_down?
-          result = record_scoped_tick(result: result, context: context, signals: signals, host: host)
-          finish_tick_work(result: result, handlers: handlers, identity: context[:identity])
-          dispatch = operation_id ? result.merge(dream_operation_id: operation_id) : result
-          yield dispatch, signals unless result[:error]
-          result
         end
+        learn_tick(result, context, signals, host: host) unless shutting_down?
+        result = record_scoped_tick(result: result, context: context, signals: signals, host: host)
+        finish_tick_work(result: result, handlers: handlers, identity: context[:identity])
+        dispatch = operation_id ? result.merge(dream_operation_id: operation_id) : result
+        yield dispatch, signals unless result[:error]
+        result
       ensure
         # Tick also backs off after an interrupted dream. Persist only the
         # clock, never a failed or stale phase result.
@@ -894,6 +961,7 @@ module Legion
         tick = result.fetch(:tick_number)
         return :stale unless host.awaiting_dream?(tick_number: tick)
 
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
         disposition = :deferred
         dream[:record]&.call do |entry|
           next false unless entry[:success] && entry[:scope] == [context[:identity], dream[:scope]]
@@ -906,6 +974,8 @@ module Legion
           disposition = :reviewed if accepted[:success] == true
           accepted[:success] == true
         end
+        elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+        log.info("[gaia] action=commit_dream tick=#{tick} status=#{disposition} duration_ms=#{elapsed}")
         disposition
       end
 
@@ -968,10 +1038,7 @@ module Legion
         if result[:results]
           valence = result.dig(:results, :emotional_evaluation, :valence)
           @last_valences = scope[:identity] ? nil : [valence].compact
-          unless scope[:identity]
-            log_cognitive_markers(result, signals: signals,
-                                          observations: context[:partner_observations])
-          end
+          log_cognitive_markers(result, signals: signals, observations: context[:partner_observations])
         end
         result
       end
@@ -995,9 +1062,10 @@ module Legion
         { dispatched: false, reason: :no_outreach_grant }
       end
 
-      # Only completed replies reach this step, outside the personal writer
-      # and Tick mutex. Manual reviews cannot drain replies.
-      def try_dispatch_pending
+      # Only a completed heartbeat may drain replies. Manual reviews cannot.
+      def try_dispatch_pending(result:)
+        return unless result.is_a?(Hash) && !result[:error] && !shutting_down?
+
         @output_router&.process_delayed
         proactive_dispatcher.process_pending
       end
@@ -1009,13 +1077,14 @@ module Legion
           route[:slack_channel] = input_frame.metadata[:slack_channel]
           route[:slack_thread_ts] = input_frame.metadata[:slack_thread_ts]
         end
-        observation_mutex.synchronize do
-          @input_routes ||= {}
-          @input_routes[input_frame.id] = {
-            identity: identity, channel_id: input_frame.channel_id, context_key: context_key,
-            metadata: route.transform_values { |value| value.is_a?(String) ? value.dup.freeze : value }.freeze
-          }
-          (@input_routes.size - limit).times { @input_routes.shift }
+        entry = {
+          identity: identity, channel_id: input_frame.channel_id, context_key: context_key,
+          metadata: route.transform_values { |value| value.is_a?(String) ? value.dup.freeze : value }.freeze
+        }.freeze
+        @input_routes.update do |routes|
+          items = routes.merge(input_frame.id => entry)
+          (items.size - limit).times { items.shift }
+          items.freeze
         end
       end
 
@@ -1026,7 +1095,7 @@ module Legion
         return false if identity && !advisory_access?(identity: identity)
         return true unless output_frame.in_reply_to
 
-        route = observation_mutex.synchronize { @input_routes&.dig(output_frame.in_reply_to) }
+        route = @input_routes&.get&.dig(output_frame.in_reply_to)
         return false unless route && route[:identity] == identity && route[:channel_id] == output_frame.channel_id
 
         expected = route[:context_key]
@@ -1037,12 +1106,9 @@ module Legion
       end
 
       def clear_identity_context(identity:)
-        observation_mutex.synchronize do
-          @partner_observations&.reject! { |item| item[:identity].to_s == identity }
-          @input_routes&.delete_if { |_id, route| route[:identity].to_s == identity }
-          @pipeline_observations&.delete_if { |(owner, _exchange), _value| owner == identity }
-          @pipeline_observation_order&.reject! { |owner, _exchange| owner == identity }
-        end
+        @partner_observations&.update { |rows| rows.reject { |row| row[:identity].to_s == identity }.freeze }
+        @input_routes&.update { |routes| routes.reject { |_id, row| row[:identity].to_s == identity }.freeze }
+        @pipeline_observations&.update { |rows| rows.reject { |(owner, _), _value| owner == identity }.freeze }
       end
 
       def record_confirmed_outcome(input_frame:, identity:, conversation_id:, context_key:, generation:)
@@ -1085,66 +1151,50 @@ module Legion
       end
 
       def drain_partner_observations(identity:, conversation_id:, exchange_id:)
-        observation_mutex.synchronize do
-          selected, remaining = Array(@partner_observations).partition do |observation|
+        selected = nil
+        @partner_observations.update do |rows|
+          selected, remaining = rows.partition do |observation|
             observation[:identity].to_s == identity.to_s &&
               observation[:conversation_id].to_s == conversation_id.to_s &&
               observation[:observed_exchange_id].to_s == exchange_id.to_s
           end
-          @partner_observations = remaining
-          selected
+          remaining.freeze
         end
-      end
-
-      def heartbeat_mutex
-        @heartbeat_mutex ||= Mutex.new
-      end
-
-      def heartbeat_condition
-        @heartbeat_condition ||= ConditionVariable.new
+        selected
       end
 
       def begin_heartbeat
-        heartbeat_mutex.synchronize do
-          return false unless @started == true && @shutting_down != true
+        @operations.update do |state|
+          return false unless state.phase == :running && @started && !@shutting_down
 
-          @active_heartbeats = (@active_heartbeats || 0) + 1
-          true
+          state.with(active: state.active + 1)
         end
       end
 
       def finish_heartbeat
-        finalize = heartbeat_mutex.synchronize do
-          @active_heartbeats = [@active_heartbeats.to_i - 1, 0].max
-          heartbeat_condition.broadcast if @active_heartbeats.zero?
-          @deferred_shutdown && @active_heartbeats.zero?
+        current = @operations.update do |state|
+          remaining = state.active - 1
+          phase = remaining.zero? && state.phase == :deferred ? :finalizing : state.phase
+          state.with(active: remaining, phase: phase)
         end
-        finalize_shutdown if finalize
+        return unless current.active.zero?
+
+        current.drained&.set
+        finalize_shutdown if current.phase == :finalizing
       end
 
       def wait_for_active_heartbeats
         shutdown = Legion::Settings[:gaia][:shutdown]
-        deadline = Time.now + shutdown[:heartbeat_wait_timeout]
-        next_log_at = Time.now
+        deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + shutdown[:heartbeat_wait_timeout]
+        while (state = @operations.get).active.positive?
+          remaining = deadline - ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+          break unless remaining.positive?
 
-        while @active_heartbeats.to_i.positive?
-          now = Time.now
-          break if now >= deadline
-
-          if now >= next_log_at
-            log.info("Legion::Gaia waiting for active heartbeats count=#{@active_heartbeats}")
-            next_log_at = now + shutdown[:heartbeat_wait_log_interval]
-          end
-
-          heartbeat_condition.wait(heartbeat_mutex, [deadline - now, 0.1].min)
+          log.info("Legion::Gaia waiting for active work count=#{state.active}")
+          state.drained.wait([remaining, shutdown[:heartbeat_wait_log_interval]].min)
         end
-
-        return unless @active_heartbeats.to_i.positive?
-
-        log.warn(
-          'Legion::Gaia shutdown heartbeat wait timed out ' \
-          "active_heartbeats=#{@active_heartbeats} timeout_s=#{shutdown[:heartbeat_wait_timeout]}"
-        )
+        pending = @operations.get.active
+        log.warn("Legion::Gaia shutdown still draining #{pending} active operations") if pending.positive?
       end
 
       def quiescing_phase_handlers(phase_handlers)
@@ -1197,7 +1247,7 @@ module Legion
       def boot_agent
         @snapshot_generation = Object.new.freeze
         @tick_unavailable_warned = false
-        @partner_observations = []
+        @partner_observations = Concurrent::AtomicReference.new([].freeze)
         @next_absence_scan = nil
         @absence_cursor = 0
         @absence_idle_passes = 0
@@ -1209,10 +1259,10 @@ module Legion
         @registry.reset!
         @registry.discover
         boot_channels
-        @calibration_runners = {}
-        @pipeline_observations = {}
-        @pipeline_observation_order = []
-        @input_routes = {}
+        @calibration_runners = Concurrent::Map.new
+        @pipeline_observations = Concurrent::AtomicReference.new({}.freeze)
+        @input_routes = Concurrent::AtomicReference.new({}.freeze)
+        @inflight_routes = Concurrent::Map.new
         Legion::Gaia::TrackerPersistence.register_tracker(name: :bonds, tracker: Legion::Gaia::BondTracker,
                                                           tags: Legion::Gaia::BondRegistry::TO_APOLLO_TAGS)
         register_behavioral_synapse_tracker
@@ -1367,9 +1417,8 @@ module Legion
         observation.merge!(context_key: lesson[:scope], reaction: lesson[:reaction], event_id: lesson[:event_id],
                            generation: lesson[:generation], target_domains: lesson[:target_domains])
         limit = Legion::Settings[:gaia][:tick][:signal_capacity]
-        observation_mutex.synchronize do
-          (@partner_observations ||= []) << observation
-          @partner_observations.shift(@partner_observations.size - limit) if @partner_observations.size > limit
+        @partner_observations.update do |rows|
+          (rows + [observation]).last(limit).freeze
         end
         run_partner_deep_learning(
           identity_str,
@@ -1422,30 +1471,28 @@ module Legion
       end
 
       def evaluate_calibration(observation)
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          identity = observation[:identity]
-          recover_feedback(identity: identity)
-          feedback = Legion::Extensions::Agentic::Social::Calibration.feedback(
-            content: observation[:content], content_type: observation[:content_type]
-          )
-          if feedback == :neutral && !observation[:corrected_constraint] && !observation[:reaction]
-            return { graded: false, reason: :neutral }
-          end
-          unless observation.values_at(:advisory_id, :exchange_id, :in_reply_to).any? { |ref| !ref.to_s.empty? }
-            return { graded: false, reason: :missing_correlation }
-          end
-
-          observation = observation.merge(explicit_feedback: feedback)
-          store = apollo_local_store
-          claim = Legion::Gaia::ResponseAttribution.claim_feedback(
-            identity: identity, observation: observation, store: store
-          ) do |receipt, sequence|
-            feedback_plan(receipt: receipt, sequence: sequence, observation: observation)
-          end
-          return claim unless claim[:claimed]
-
-          apply_claimed_feedback(receipt: claim.fetch(:receipt), store: store)
+        identity = observation[:identity]
+        recover_feedback(identity: identity)
+        feedback = Legion::Extensions::Agentic::Social::Calibration.feedback(
+          content: observation[:content], content_type: observation[:content_type]
+        )
+        if feedback == :neutral && !observation[:corrected_constraint] && !observation[:reaction]
+          return { graded: false, reason: :neutral }
         end
+        unless observation.values_at(:advisory_id, :exchange_id, :in_reply_to).any? { |ref| !ref.to_s.empty? }
+          return { graded: false, reason: :missing_correlation }
+        end
+
+        observation = observation.merge(explicit_feedback: feedback)
+        store = apollo_local_store
+        claim = Legion::Gaia::ResponseAttribution.claim_feedback(
+          identity: identity, observation: observation, store: store
+        ) do |receipt, sequence|
+          feedback_plan(receipt: receipt, sequence: sequence, observation: observation)
+        end
+        return claim unless claim[:claimed]
+
+        dispatch_claimed_feedback(receipt: claim.fetch(:receipt), store: store)
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.evaluate_calibration')
         { graded: false, reason: :calibration_failed }
@@ -1633,7 +1680,7 @@ module Legion
 
         results = result[:results]
         tick_number = result[:tick_number]
-        parts = cognitive_marker_base_parts(signals, observations)
+        parts = cognitive_marker_base_parts(signals, Array(observations), result)
 
         append_memory_markers(parts, results[:memory_retrieval], tick_number, signals)
         append_knowledge_markers(parts, results[:knowledge_retrieval], tick_number)
@@ -1643,13 +1690,22 @@ module Legion
 
         return if parts.empty?
 
-        log.info("[gaia] cognition tick=#{tick_number} #{parts.join(' ')}")
+        if signals.empty? && results.keys.all? { |phase| phase == :memory_consolidation }
+          log.debug { "[gaia] cognition tick=#{tick_number} #{parts.join(' ')}" }
+        else
+          log.info("[gaia] cognition tick=#{tick_number} #{parts.join(' ')}")
+        end
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.log_cognitive_markers')
       end
 
-      def cognitive_marker_base_parts(signals, observations)
+      def cognitive_marker_base_parts(signals, observations, result)
+        results = result[:results]
         parts = []
+        parts << "conversation_id=#{result[:conversation_id]}" if result[:conversation_id]
+        parts << "exchange_id=#{result[:exchange_id]}" if result[:exchange_id]
+        parts << "mode=#{result[:mode]}" if result[:mode]
+        parts << "phases=#{results.keys.join(',')}" if results.any?
         parts << "signals=#{signals.size}" if signals.any?
         parts << 'idle=true' if signals.empty?
 

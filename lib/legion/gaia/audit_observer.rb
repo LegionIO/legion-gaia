@@ -34,24 +34,22 @@ module Legion
           end
         end
 
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          config = Legion::Settings[:gaia]
-          if identity && (config[:enabled] != true || config[:learning][:enabled] != true)
-            return { observed: false, reason: :learning_paused }
-          end
+        config = Legion::Settings[:gaia]
+        if identity && (config[:enabled] != true || config[:learning][:enabled] != true)
+          return { observed: false, reason: :learning_paused }
+        end
 
-          if identity && !Legion::Gaia.private_capability?(capability: :learn)
-            return { observed: false, reason: :contained }
-          end
+        if identity && !Legion::Gaia.private_capability?(capability: :learn)
+          return { observed: false, reason: :contained }
+        end
 
-          if identity && Legion::Gaia::BondRegistry.blocked?(identity: identity)
-            return { observed: false, reason: :identity_blocked }
-          end
+        if identity && Legion::Gaia::BondRegistry.blocked?(identity: identity)
+          return { observed: false, reason: :identity_blocked }
+        end
 
-          @mutex.synchronize do
-            record_routing_preference(event: event, identity: identity)
-            record_tool_patterns(event: event, identity: identity)
-          end
+        @mutex.synchronize do
+          record_routing_preference(event: event, identity: identity)
+          record_tool_patterns(event: event, identity: identity)
         end
         log.debug("[gaia:audit_observer] action=observe tools=#{Array(event[:tools_used]).size}")
       end

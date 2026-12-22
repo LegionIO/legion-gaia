@@ -17,7 +17,12 @@ module Legion
           result = initiative.decision(task: task, options: options, methods: methods)
           return result unless result[:status] == :chosen
 
-          result.merge(next_action: goal_plan(goal_id: result[:goal_id]).fetch(:next_action))
+          action = goal_plan(goal_id: result[:goal_id]).fetch(:next_action)
+          log.debug do
+            "[gaia] action=choose_initiative scope=#{@context[:key]} goal_id=#{result[:goal_id]} " \
+              "stage=#{result[:stage]} next_action=#{action}"
+          end
+          result.merge(next_action: action)
         end
 
         def record_feedback(goal_id:, outcome:, token:, **)
@@ -37,7 +42,13 @@ module Legion
           claim = initiative.reserve(now: now)
           return unless claim
 
-          claim.merge(context_revision: goal_plan(goal_id: claim[:step][:goal_id]).fetch(:revision))
+          plan = goal_plan(goal_id: claim[:step][:goal_id])
+          revision = plan.fetch(:revision)
+          log.debug do
+            "[gaia] action=reserve_initiative scope=#{@context[:key]} goal_id=#{claim[:step][:goal_id]} " \
+              "stage=#{claim[:step][:stage]} next_action=#{plan[:next_action]} expires_at=#{claim[:expires_at]}"
+          end
+          claim.merge(context_revision: revision)
         end
 
         def current?(claim:, now: Time.now.to_i, **)
@@ -45,9 +56,20 @@ module Legion
         end
 
         def finish(claim:, response:, now:, **)
-          return unless current_context?(claim: claim)
+          unless current_context?(claim: claim)
+            log.debug { "[gaia] action=stage_initiative scope=#{@context[:key]} status=stale reason=context_changed" }
+            return
+          end
 
-          initiative.finish(claim: claim, response: response, now: now)
+          result = initiative.finish(claim: claim, response: response, now: now)
+          if result
+            log.debug do
+              "[gaia] action=stage_initiative scope=#{@context[:key]} goal_id=#{claim[:step][:goal_id]} " \
+                "stage=#{claim[:step][:stage]} status=#{result[:status]} reason=#{result[:reason]} " \
+                "next_due=#{@context[:work_due]}"
+            end
+          end
+          result
         end
 
         private

@@ -44,7 +44,6 @@ RSpec.describe Legion::Gaia::Router::RouterBridge do
     bridge.worker_routing.register(identity: owner, worker_id: 'worker-a')
     sent = nil
     expect(session).to receive(:publish_input) do |frame:, worker_id:, **|
-      expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
       expect(worker_id).to eq('worker-a')
       expect(Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_frame?(role: :agent, payload: frame)).to be(true)
       sent = Legion::JSON.load(Legion::JSON.dump(frame))
@@ -129,6 +128,60 @@ RSpec.describe Legion::Gaia::Router::RouterBridge do
       expect(bridge.route_outbound(payload: payload, session: session))
         .to include(delivered: false, reason: :unmatched_reply)
       expect(cli_adapter.drain_output).to eq(['response text'])
+    end
+
+    it 'keeps a delivery claim exclusive while another channel completes independently' do
+      first = send_request(frame: cli_frame)
+      second = send_request(frame: input_frame)
+      entered = Queue.new
+      release = Queue.new
+      expect(channel_registry).to receive(:deliver).twice do |output_frame:|
+        if output_frame.channel_id == :cli
+          entered << true
+          raise 'delivery fixture timed out' unless release.pop(timeout: 8)
+        end
+        { delivered: true, channel_id: output_frame.channel_id }
+      end
+      slow = Thread.new { bridge.route_outbound(payload: first, session: session) }
+      expect(entered.pop(timeout: 3)).to be(true)
+      fast = Thread.new do
+        [bridge.route_outbound(payload: first, session: session),
+         bridge.route_outbound(payload: second, session: session)]
+      end
+      expect(fast.join(3)).to equal(fast)
+      expect(fast.value.first).to include(delivered: false, reason: :unmatched_reply)
+      expect(fast.value.last).to include(delivered: true, channel_id: :teams)
+      release << true
+      expect(slow.value).to include(delivered: true, channel_id: :cli)
+    ensure
+      release&.push(true)
+      slow&.join
+      fast&.join
+    end
+
+    it 'restores only its own claim after an adapter exception and never across a restart' do
+      payload = send_request(frame: cli_frame)
+      expect(channel_registry).to receive(:deliver).ordered.and_raise(IOError, 'adapter failed')
+      expect { bridge.route_outbound(payload: payload, session: session) }.to raise_error(IOError, 'adapter failed')
+      expect(channel_registry).to receive(:deliver).ordered do
+        bridge.stop
+        bridge.start
+        bridge.worker_routing.register(identity: 'principal-a', worker_id: 'worker-a')
+        { delivered: false, error: :offline }
+      end
+      expect(bridge.route_outbound(payload: payload, session: session)).to include(delivered: false, error: :offline)
+      current = Legion::Extensions::Mesh::Helpers::GaiaRouter.session(role: :router)
+      expect(bridge.route_outbound(payload: payload, session: current)).to include(reason: :unmatched_reply)
+    end
+
+    it 'checks the exact worker binding again after a callback changes it' do
+      payload = send_request(frame: cli_frame)
+      allow(Legion::Gaia::BondRegistry).to receive(:blocked?) do |identity:|
+        bridge.worker_routing.register(identity: identity, worker_id: 'worker-a')
+        false
+      end
+      expect(channel_registry).not_to receive(:deliver)
+      expect(bridge.route_outbound(payload: payload, session: session)).to include(reason: :unmatched_reply)
     end
 
     it 'prevents a worker from replacing the owner or selecting another destination' do

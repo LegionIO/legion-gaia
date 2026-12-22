@@ -68,7 +68,8 @@ module Legion
         private_class_method :valid_sample?
 
         def measurement_scan_due?(**)
-          !@measurement_scan_complete || (!@trace_retry_at.nil? && Time.now.to_i >= @trace_retry_at)
+          @measurement_wake.true? || !@measurement_scan_complete ||
+            (!@trace_retry_at.nil? && Time.now.to_i >= @trace_retry_at)
         end
 
         # Quiet heartbeats visit at most one owner, by the existing indexed
@@ -77,6 +78,9 @@ module Legion
         def recover_measurement(**)
           return unless measurement_scan_due? && recovery_active?
 
+          # Only the heartbeat advances the cursor. Consume committed admissions
+          # before the query so a new wake survives even an empty result.
+          @measurement_rescan = true if @measurement_wake.make_false && @measurement_cursor
           if @trace_retry_at && Time.now.to_i >= @trace_retry_at
             @measurement_rescan = true if @measurement_cursor
             @trace_retry_at = nil
@@ -87,6 +91,7 @@ module Legion
             @measurement_cursor = nil
             @measurement_scan_complete = !@measurement_rescan
             @measurement_rescan = false
+            log.debug { "[gaia] action=recover_measurement scan_complete=#{@measurement_scan_complete}" }
             return
           end
 
@@ -112,7 +117,9 @@ module Legion
           return unless @measurement_owner.call(owner: owner[:owner])
           return unless @store.current_work?(**owner) { |state| state[:pending_ticks]&.any? }
 
-          @store.finish_work(**owner) do |state|
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
+          measured = resumed = nil
+          result = @store.finish_work(**owner) do |state|
             next unless state[:pending_ticks]&.any? && recovery_active? && @measurement_owner.call(owner: owner[:owner])
 
             measured = consume_oldest!(state: state)
@@ -120,6 +127,13 @@ module Legion
             resumed = retry_contact!(state: state)
             measured || resumed
           end
+          if result
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+            message = "[gaia] action=recover_measurement sample=#{measured || :none} trace=#{resumed || :none} " \
+                      "duration_ms=#{elapsed}"
+            resumed == :deferred ? log.warn(message) : log.info(message)
+          end
+          result
         end
 
         def stage_measurement!(state:, identity:, token:, content:, context_key:, changed:, metadata:, **)
@@ -140,7 +154,6 @@ module Legion
             return immediate_contact!(state: state, row: row, identity: identity, metadata: metadata)
           end
           rows << row
-          wake_measurements!
           row[:trace] ? :pending : :unavailable
         end
 
@@ -154,11 +167,6 @@ module Legion
             row[:trace] = trace if trace
           end
           row
-        end
-
-        def wake_measurements!(**)
-          @measurement_rescan = true if @measurement_cursor
-          @measurement_scan_complete = false
         end
 
         def consume_oldest!(state:, **)

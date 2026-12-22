@@ -55,6 +55,60 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     expect(described_class.flush_all(store: store)).to be true
   end
 
+  def during_bond_write
+    entered = Queue.new
+    resume = Queue.new
+    bonds.register(identity: 'shared', bond: :partner, strength: 0.7)
+    allow(store).to receive(:write_entry).and_wrap_original do |original, **args|
+      if args[:tags].include?('bond')
+        entered << true
+        raise 'bond write was never released' unless resume.pop(timeout: 5)
+      end
+      original.call(**args)
+    end
+    writer = Thread.new { described_class.flush_tracker(tracker: Legion::Gaia::BondTracker, store: store) }
+    begin
+      expect(entered.pop(timeout: 2)).to be(true)
+      yield
+    ensure
+      resume << true
+      writer.join
+      allow(store).to receive(:write_entry).and_call_original
+    end
+    writer.value
+  end
+
+  it 'lets the same owner update and persist independent state while a bond snapshot is in flight' do
+    written = during_bond_write do
+      bonds.reinforce(identity: 'shared')
+      behavior.crystallize(identity: 'shared', domain: 'format', directive: 'plain', origin: 'explicit')
+      expect(described_class.flush_dirty(store: store)).to be(false)
+      expect(bonds.dirty?).to be(true)
+      expect(behavior.dirty?).to be(false)
+      expect(described_class.last_flush_at).to be_nil
+    end
+    expect(written).to be(true)
+    expect(bonds.dirty?).to be(true)
+    expect(described_class.flush_dirty(store: store)).to be(true)
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.entry(identity: 'shared')[:reinforcement_count]).to eq(1)
+    expect(behavior.for(identity: 'shared', domain: 'format')[:directive]).to eq('plain')
+  end
+
+  it 'defers erasure acknowledgement until a previously admitted write can no longer restore a row' do
+    written = during_bond_write do
+      expect(bonds.persist_lifecycle(identity: 'shared', state: :revoked, store: store)).to be(true)
+      expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+        .to include(erased: false, durable: false, reason: :snapshot_in_flight)
+    end
+    expect(written).to be(false)
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: true, durable: true, count: 1)
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.blocked?(identity: 'shared')).to be(true)
+    expect(described_class.entries_for(store: store, tags: bonds::TO_APOLLO_TAGS)).to be_empty
+  end
+
   it 'keeps the same human independent on two agents in one SQLite database, including identical bond snapshots' do
     allow(Time).to receive(:now).and_return(Time.utc(2026, 1, 1))
     expect(store).not_to receive(:query_by_tags)

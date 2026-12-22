@@ -39,6 +39,17 @@ module Legion
         def accept(turn:, token:, conversation:, **)
           @state[:observations] += 1
           follow_up.observe(turn: turn, conversation: conversation, token: token)
+          apply_choices(turn: turn, token: token)
+          { recorded: true, task: turn[:domain], observations: @state[:observations] }
+        end
+
+        # A reviewed addition shares the original evidence token. Its agenda
+        # entries follow the positions already used by the typed signals.
+        def apply_choices(turn:, token:, offset: 0, **)
+          log.debug do
+            "[gaia] action=stage_choices scope=#{@context[:key]} event_id=#{token} offset=#{offset} " \
+              "preferences=#{turn[:preferences].size} signals=#{turn[:signals].size}"
+          end
           turn[:preferences].each { |preference| revise(preference, token) }
           turn[:signals].each_with_index do |signal, i|
             next if signal[:temporary] || %w[exclude question].include?(signal[:kind])
@@ -46,9 +57,8 @@ module Legion
             next if signal[:scope] == 'turn' && !%w[accepted rejected].include?(signal[:kind])
 
             follow_up.forget!(task: signal[:domain], focus: signal[:focus]) if signal[:veto]
-            @agenda.observe(signal: signal.merge(id: "#{token}.#{i}", source: 'human', at: Time.now.to_f))
+            @agenda.observe(signal: signal.merge(id: "#{token}.#{offset + i}", source: 'human', at: Time.now.to_f))
           end
-          { recorded: true, task: turn[:domain], observations: @state[:observations] }
         end
 
         def partnership(**)
@@ -58,6 +68,27 @@ module Legion
 
         def preferences(**)
           resolve_preferences(**)[:preferences]
+        end
+
+        # A general style change can only retire an existing choice in this
+        # context. Inherited defaults and pending withdrawals are not targets.
+        def revocable_preference?(turn:, receipt:, token:, **)
+          return false unless receipt[:preferences] == [] && receipt[:signals] == []
+          return false unless receipt[:revision] == partnership.revision
+          return false unless standalone_revocation?(turn: turn)
+
+          preference = turn[:preferences].first
+          scope = @context[:key] == GLOBAL ? 'standing' : 'project'
+          return false unless preference[:scope] == scope
+
+          targets = @context[:preferences].select do |row|
+            row.values_at(:domain, :task) == preference.values_at(:domain, :task)
+          end
+          return false unless targets.one?
+
+          target = targets.first
+          target[:operation] == 'set' && target[:id] != token && target[:scope] == scope &&
+            partnership.visible_preferences.include?(target)
         end
 
         def resolve_preferences(turn: nil, seeds: [], recall: [], **)
@@ -85,7 +116,13 @@ module Legion
             signal[:domain] == task && %w[question preference].include?(signal[:kind]) &&
               (signal[:scope] != 'project' || @context[:key] != GLOBAL)
           end
-          @agenda.decide(task: task, immediate: immediate&.dig(:focus), methods: methods, options: choices)
+          decision = @agenda.decide(task: task, immediate: immediate&.dig(:focus), methods: methods, options: choices)
+          log.debug do
+            "[gaia] action=decide scope=#{@context[:key]} task=#{task} status=#{decision[:status]} " \
+              "reason=#{decision[:reason]} focus=#{decision[:focus]} method=#{decision[:method]} " \
+              "options=#{choices.size} exclusions=#{exclusions.size} evidence=#{decision[:evidence_ids].size}"
+          end
+          decision
         end
 
         def session(**)
@@ -102,6 +139,10 @@ module Legion
           observed = session.observe_tick(tick_results: results, observations: measurements)
           session.reflect(tick_results: results)
           @state[:self] = session.snapshot
+          log.debug do
+            "[gaia] action=stage_tick scope=#{@context[:key]} measurements=#{measurements.size} " \
+              "observations=#{observed.dig(:identity, :observation_count)}"
+          end
           observed
         end
 
@@ -140,6 +181,16 @@ module Legion
         end
 
         private
+
+        def standalone_revocation?(turn:)
+          return false unless turn[:preferences].one? && turn[:signals].empty? && turn[:concepts].empty?
+          return false unless Array(turn[:relevant_ids]).empty?
+          return false unless (turn.keys - %i[domain topic cues relevant_ids preferences signals concepts]).empty?
+
+          item = turn[:preferences].first
+          item[:operation] == 'revoke' && item.key?(:value) && item[:value].nil? &&
+            (item.keys - %i[domain value task operation scope]).empty?
+        end
 
         def active_preparations(plan)
           active = plan[:goals].select { |goal| goal[:status] == 'active' }

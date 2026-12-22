@@ -19,20 +19,32 @@ module Legion
 
       def queue_intent(intent:, **)
         entry = pending_entry(intent: intent)
+        log.debug("Proactive request bound=#{!intent[:in_reply_to].nil?} channel=#{intent[:channel_id]}",
+                  conv_id: intent[:conversation_id], exchange_id: intent[:exchange_id])
         # Operators can retain a proposal for review. Only an explicitly
         # bound, completed reply can ever enter heartbeat delivery.
-        return retain(entry: entry) unless intent[:in_reply_to]
-        return withheld(:duplicate) unless claim(entry: entry, queued: false)
+        result = if intent[:in_reply_to]
+                   return withheld(:duplicate, entry: entry) unless claim(entry: entry, queued: false)
 
-        dispatch_claim(entry: entry, compose: true, enqueue: true)
+                   dispatch_claim(entry: entry, compose: true, enqueue: true)
+                 else
+                   retain(entry: entry)
+                 end
+        if result[:queued]
+          log.info("Proactive request queued pending=#{result[:pending]} evicted=#{result[:evicted]}",
+                   conv_id: intent[:conversation_id], exchange_id: intent[:exchange_id])
+        end
+        result
       end
 
       def drain_pending(**)
-        @mutex.synchronize do
+        drained = @mutex.synchronize do
           items = @pending_buffer.map { |entry| entry[:intent] }
           @pending_buffer.clear
           items
         end
+        log.info("Proactive review buffer drained count=#{drained.size}") if drained.any?
+        drained
       end
 
       def process_pending(**)
@@ -105,21 +117,26 @@ module Legion
 
       def retain(entry:)
         capacity = Legion::Settings[:gaia][:proactive][:max_pending]
-        @mutex.synchronize do
-          return { queued: false, reason: :retired } if @retired
-          return { queued: false, reason: :duplicate } if duplicate?(entry: entry)
-          return { queued: false, reason: :queue_full } if capacity.zero?
+        result = @mutex.synchronize do
+          next { queued: false, reason: :retired } if @retired
+          next { queued: false, reason: :duplicate } if duplicate?(entry: entry)
+          next { queued: false, reason: :queue_full } if capacity.zero?
 
           if @pending_buffer.size >= capacity
             # Preserve the old bounded review buffer for unaddressed items.
             index = @pending_buffer.index { |item| item[:intent][:identity].nil? }
-            return { queued: false, reason: :queue_full } unless index
+            next { queued: false, reason: :queue_full } unless index
 
             @pending_buffer.delete_at(index)
           end
           @pending_buffer << entry
           { queued: true, pending: @pending_buffer.size, evicted: !index.nil? }
         end
+        unless result[:queued]
+          log.warn("Proactive queue refused reason=#{result[:reason]} capacity=#{capacity}",
+                   conv_id: entry[:intent][:conversation_id], exchange_id: entry[:intent][:exchange_id])
+        end
+        result
       end
     end
 
@@ -183,24 +200,26 @@ module Legion
       end
 
       def record_ignored!(identity: nil, channel_id: nil, delivery_id: nil, **)
-        @mutex.synchronize do
-          return false if @retired
+        recorded = @mutex.synchronize do
+          next false if @retired
 
           unless identity
-            return false if channel_id || delivery_id
+            next false if channel_id || delivery_id
 
             @last_ignored_at = Time.now.utc
-            return true
+            next true
           end
 
           prune_old_dispatches!
           row = history(identity: identity, channel_id: channel_id).find { |item| item[:id] == delivery_id }
-          return false unless row && !row[:dismissed]
+          next false unless row && !row[:dismissed]
 
           row[:dismissed] = true
           @ignored[[identity, channel_id]] = Time.now.utc
           true
         end
+        log.debug("Proactive dismissal channel=#{channel_id} recorded=#{recorded}")
+        recorded
       end
 
       def dispatches_today(identity: nil, channel_id: nil, **)
@@ -212,7 +231,7 @@ module Legion
 
       def dispatch_with_gate(intent:, **)
         entry = pending_entry(intent: intent)
-        return withheld(:duplicate) unless claim(entry: entry, queued: false)
+        return withheld(:duplicate, entry: entry) unless claim(entry: entry, queued: false)
 
         dispatch_claim(entry: entry, compose: true)
       end
@@ -234,27 +253,29 @@ module Legion
       def dispatch_claim(entry:, compose: false, enqueue: false)
         intent = entry[:intent]
         frame = entry[:frame] ||= reply_frame(intent: intent)
-        return withheld(:no_bound_reply) unless frame
+        return withheld(:no_bound_reply, entry: entry) unless frame
 
         router = Legion::Gaia.output_router
-        return withheld(:stale_reply) unless router&.bound_reply?(output_frame: frame)
-        return withheld(:expired) if expired?(entry: entry)
+        return withheld(:stale_reply, entry: entry) unless router&.bound_reply?(output_frame: frame)
+        return withheld(:expired, entry: entry) if expired?(entry: entry)
 
         budget = { identity: intent[:identity], channel_id: frame.channel_id }
         decision = router.notification_gate.evaluate(frame: frame)
-        return withheld(decision) unless %i[deliver delay].include?(decision)
+        log.debug("Proactive reply channel=#{frame.channel_id} gate=#{decision} compose=#{compose} enqueue=#{enqueue}",
+                  conv_id: intent[:conversation_id], exchange_id: intent[:exchange_id])
+        return withheld(decision, entry: entry) unless %i[deliver delay].include?(decision)
 
         unless can_dispatch?(**budget)
-          return withheld(:rate_limited) unless frame.content
+          return withheld(:rate_limited, entry: entry) unless frame.content
 
           return postpone(entry: entry, reason: :rate_limited)
         end
 
         unless frame.content
-          return withheld(:no_content) unless compose
+          return withheld(:no_content, entry: entry) unless compose
 
           content = generate_content(intent)
-          return withheld(:no_content) unless content
+          return withheld(:no_content, entry: entry) unless content
 
           entry[:frame] = frame.with(content: content.dup.freeze)
         end
@@ -262,26 +283,31 @@ module Legion
         submit(entry: entry, router: router, budget: budget, enqueue: enqueue)
       rescue IOError, SystemCallError, Timeout::Error => e
         handle_exception(e, level: :warn, operation: 'gaia.proactive_dispatcher.dispatch_with_gate')
-        withheld(:delivery_failed)
+        withheld(:delivery_failed, entry: entry)
       ensure
         @mutex.synchronize { @active.delete(entry[:owner]) }
       end
 
       def submit(entry:, router:, budget:, enqueue:)
         frame = entry.fetch(:frame)
-        return withheld(:expired) if expired?(entry: entry)
-        return withheld(:stale_reply) unless router.bound_reply?(output_frame: frame)
+        return withheld(:expired, entry: entry) if expired?(entry: entry)
+        return withheld(:stale_reply, entry: entry) unless router.bound_reply?(output_frame: frame)
         return postpone(entry: entry, reason: :rate_limited) unless can_dispatch?(**budget)
 
         return retain(entry: entry) if enqueue
 
         result = router.route(output_frame: frame, queue_delay: false)
         return postpone(entry: entry, reason: :delayed) if result[:reason] == :delayed
-        return withheld(result[:reason] || :delivery_failed) unless result[:delivered] == true && !result[:error]
+        unless result[:delivered] == true && !result[:error]
+          return withheld(result[:reason] || :delivery_failed, entry: entry)
+        end
 
         id = result[:message_id] || result[:ts] || result[:id]
-        return withheld(:unconfirmed_delivery) unless record_dispatch!(**budget, delivery_id: id)
+        return withheld(:unconfirmed_delivery, entry: entry) unless record_dispatch!(**budget, delivery_id: id)
 
+        duration = (Time.now.utc - entry[:at]) * 1000
+        log.info("Proactive reply delivered channel=#{frame.channel_id} age_ms=#{duration.round(2)}",
+                 conv_id: entry[:intent][:conversation_id], exchange_id: entry[:intent][:exchange_id])
         { dispatched: true, delivered: true, delivery_id: id, channel_id: frame.channel_id,
           user_id: frame.metadata[:identity], result: result, content: frame.content }
       end
@@ -311,10 +337,18 @@ module Legion
 
       def postpone(entry:, reason:)
         result = retain(entry: entry)
-        withheld(result.fetch(:reason, reason)).merge(result)
+        withheld(result.fetch(:reason, reason), entry: entry).merge(result)
       end
 
-      def withheld(reason)
+      def withheld(reason, entry:)
+        intent = entry[:intent]
+        context = { conv_id: intent[:conversation_id], exchange_id: intent[:exchange_id] }
+        message = "Proactive reply withheld channel=#{intent[:channel_id]} reason=#{reason}"
+        if %i[rate_limited delayed paused duplicate retired withheld].include?(reason)
+          log.debug(message, **context)
+        else
+          log.warn(message, **context)
+        end
         { dispatched: false, delivered: false, reason: reason }
       end
 
@@ -324,6 +358,7 @@ module Legion
         trigger = intent[:trigger]
         return unless trigger.is_a?(Hash) && trigger[:reason]
 
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
         prompt = build_prompt(trigger[:reason], trigger[:content])
         result = llm_chat(message: prompt, tools: [], tool_choice: { mode: :none }, debate: false,
                           caller: { requested_by: { type: :service, identity: 'gaia:reply' } })
@@ -332,7 +367,12 @@ module Legion
         return unless result.message.is_a?(Hash) && result.message[:role] == :assistant
 
         text = result.message[:content]
-        text if identifier?(text)
+        return unless identifier?(text)
+
+        elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
+        log.info("Proactive reply composed duration_ms=#{elapsed.round(3)}",
+                 conv_id: intent[:conversation_id], exchange_id: intent[:exchange_id])
+        text
       rescue IOError, SystemCallError, Timeout::Error, Legion::LLM::ProviderError, Legion::LLM::ProviderDown,
              Legion::LLM::RoutingUnavailable, Legion::LLM::RateLimitError, Legion::LLM::ContextOverflow,
              Legion::LLM::DaemonUnavailableError, Legion::LLM::Errors::NoLaneAvailable,

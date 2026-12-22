@@ -21,7 +21,7 @@ RSpec.describe Legion::Gaia, 'owner-requested dream review' do
     stub_const('Legion::Dispatch', Module.new)
     stub_const('Legion::Ingress', Module.new)
     allow(Legion::Dispatch).to receive(:submit) do |&job|
-      expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
+      expect(db.in_transaction?).to be(false)
       jobs << job
       true
     end
@@ -127,6 +127,18 @@ RSpec.describe Legion::Gaia, 'owner-requested dream review' do
     expect(Legion::LLM).not_to have_received(:chat)
   end
 
+  it 'returns immediately without changing the clock while an ordinary tick is admitted' do
+    host = due
+    before = host.idle_clock
+    described_class.send(:with_tick_admission) do
+      expect(request).to eq(requested: false, status: :not_due, reason: :in_flight, next_due_at: nil)
+    end
+    expect(host.idle_clock).to eq(before)
+    expect(jobs).to be_empty
+    expect(request).to include(requested: true, status: :queued)
+    expect(jobs.shift.call).to eq(success: true, status: :reviewed)
+  end
+
   it 'checks disabled state, provider readiness and the exact registered operator before admission' do
     host = due
     before = host.idle_clock
@@ -139,8 +151,13 @@ RSpec.describe Legion::Gaia, 'owner-requested dream review' do
     Legion::Settings.with_overlay(llm: { enabled: false }) do
       expect(request).to include(requested: false, reason: :provider_unavailable)
     end
-    allow(timer).to receive(:operation).and_return(-> { raise 'replacement' })
-    expect(request).to include(requested: false, status: :unavailable, reason: :scheduler_unavailable)
+    registered = timer.operation
+    begin
+      timer.operation = -> { raise 'replacement' }
+      expect(request).to include(requested: false, status: :unavailable, reason: :scheduler_unavailable)
+    ensure
+      timer.operation = registered
+    end
     expect(host.idle_clock).to eq(before)
     expect(jobs).to be_empty
     expect(Legion::LLM).not_to have_received(:chat)

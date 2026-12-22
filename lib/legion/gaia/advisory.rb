@@ -22,15 +22,19 @@ module Legion
       # This path reads scoped local evidence only. Selected adjustments are
       # proposals; only the final-output receipt can report that they were applied.
       def advise(caller:, conversation_id: nil, exchange_id: nil, context_key: nil, **)
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          return nil unless Legion::Gaia.started?
+        return nil unless Legion::Gaia.started?
 
-          identity = human_identity(caller: caller)
-          return {} unless Legion::Gaia.advisory_access?(identity: identity)
+        identity = human_identity(caller: caller)
+        return {} unless Legion::Gaia.advisory_access?(identity: identity)
 
-          build_advisory(identity: identity, conversation_id: conversation_id, context_key: context_key,
-                         exchange_id: exchange_id || value_for(hash: caller, key: :exchange_id))
-        end
+        exchange = exchange_id || value_for(hash: caller, key: :exchange_id)
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
+        advice = build_advisory(identity: identity, conversation_id: conversation_id, context_key: context_key,
+                                exchange_id: exchange)
+        elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+        log.debug("action=advise fields=#{advice.keys.join(',')} duration_ms=#{elapsed}",
+                  conv_id: conversation_id, exchange_id: exchange, duration_ms: elapsed)
+        advice
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.advisory.advise')
         {}
@@ -93,7 +97,7 @@ module Legion
 
       def scoped_tick(identity:, conversation_id:, exchange_id:, context_key: nil, **)
         tick = Legion::Gaia.tick_result_for(identity: identity, conversation_id: conversation_id,
-                                            context_key: context_key)
+                                            context_key: context_key, exchange_id: exchange_id)
         return unless tick
         return if exchange_id && tick[:exchange_id].to_s != exchange_id.to_s
 

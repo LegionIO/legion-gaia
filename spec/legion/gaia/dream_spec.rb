@@ -18,7 +18,6 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
       expect(system).to include('dream journal')
       expect(caller).to include(extension: 'lex-agentic-language')
       expect(db.in_transaction?).to be(false)
-      expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
       prompts << Legion::JSON.load(message)
       pending.shift&.call
       narration(text: replies.shift)

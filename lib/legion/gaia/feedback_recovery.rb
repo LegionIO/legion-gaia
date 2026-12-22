@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent/map'
 require 'digest/sha2'
 require 'legion/json'
 require 'legion/logging/helper'
@@ -9,10 +10,159 @@ require 'legion/gaia/visible_growth'
 
 module Legion
   module Gaia
+    # A queued task is only a wake-up. The journal owns the verified claim,
+    # its sequence, and the exact stages left to apply after a restart.
+    module FeedbackJobs
+      include Legion::Logging::Helper
+
+      JOBS = Concurrent::Map.new
+      private_constant :JOBS
+
+      private
+
+      def dispatch_claimed_feedback(receipt:, store:)
+        return apply_claimed_feedback(receipt: receipt, store: store) unless learning_hosted?
+
+        queue_feedback(identity: receipt.fetch(:identity))
+      end
+
+      def recover_feedback(identity: nil, **)
+        return unless started? && mind && @persistence_ready && private_capability?(capability: :learn)
+
+        pending = Legion::Gaia::ResponseAttribution.pending_feedback(identity: identity)
+        return if pending.empty?
+
+        log.debug("Pending feedback receipts=#{pending.size}", count: pending.size)
+        return resume_feedback(pending: pending) unless learning_hosted?
+
+        pending.map { |receipt| receipt[:identity] }.uniq.each { |owner| queue_feedback(identity: owner) }
+      end
+
+      def queue_feedback(identity:)
+        unless learning_job_available?
+          log.warn('Feedback deferred because the learning worker is unavailable')
+          return { success: false, status: :deferred }
+        end
+
+        key = [@snapshot_generation, identity.dup.freeze].freeze
+        ticket = { id: Object.new.freeze }.freeze
+        active = JOBS.compute(key) do |prior|
+          next ticket unless prior
+
+          prior[:running] ? prior.merge(again: true).freeze : prior
+        end
+        unless active.equal?(ticket)
+          log.debug('Feedback joined an existing learning job', running: active[:running] == true)
+          return { success: true, status: :queued }
+        end
+
+        cleanup = -> { JOBS.delete_pair(key, ticket) }
+        operation = -> { perform_feedback_job(key: key, ticket: ticket) }
+        result = Legion::Extensions::Agentic::Learning::TurnJobs.submit(
+          principal: scheduled_principal, operation: operation, cleanup: cleanup
+        )
+        accepted = result.is_a?(Hash) && result[:success] == true && result[:status] == :queued
+        if accepted
+          log.debug('Feedback queued for the learning worker')
+          result
+        else
+          log.warn('Feedback job was not admitted', status: result.is_a?(Hash) ? result[:status] : :rejected)
+          { success: false, status: :deferred }
+        end
+      ensure
+        cleanup&.call unless accepted
+      end
+
+      def perform_feedback_job(key:, ticket:)
+        stale = { success: false, status: :stale }
+        running = JOBS.replace_pair(key, ticket, ticket.merge(running: true).freeze)
+        return stale unless running
+
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+        result = with_active_operation(fallback: stale) do
+          boot, identity = key
+          next stale unless @snapshot_generation.equal?(boot) && started? && mind && @persistence_ready
+          next stale unless private_capability?(capability: :learn) && !identity_lifecycle_blocked?(identity: identity)
+
+          with_log_context(:recover_feedback) { drain_feedback(identity: identity) }
+        end
+      ensure
+        finish_feedback_job(key: key, result: result) if running
+        if started
+          duration = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+          status = result&.dig(:status) || :failed
+          message = "Feedback job finished status=#{status} duration_ms=#{duration}"
+          if result&.dig(:success)
+            log.info(message, status: status, duration_ms: duration)
+          else
+            log.warn(message, status: status, duration_ms: duration)
+          end
+        end
+      end
+
+      # Include claims admitted during a grade, even when this worker holds
+      # the only engine slot. Never spin on a failed or superseded stage.
+      def drain_feedback(identity:)
+        remaining = Legion::Settings[:gaia][:learning][:attribution][:max_recent_receipts]
+        result = { success: false, status: :stale }
+        remaining.times do
+          pending = Legion::Gaia::ResponseAttribution.pending_feedback(identity: identity).first(remaining)
+          break if pending.empty?
+
+          result = resume_feedback(pending: pending)
+          remaining -= pending.length
+          break if remaining.zero? || !result[:success]
+        end
+        result
+      end
+
+      def finish_feedback_job(key:, result:)
+        # Release before checking for another batch. A new arrival either
+        # signalled this worker or can now submit its own wake-up.
+        job = JOBS.delete(key)
+        return unless job[:again] || result&.dig(:success)
+
+        boot, identity = key
+        return unless @snapshot_generation.equal?(boot) && started? && learning_hosted?
+        return if Legion::Gaia::ResponseAttribution.pending_feedback(identity: identity).empty?
+
+        queue_feedback(identity: identity)
+      end
+
+      def resume_feedback(pending:)
+        return { success: false, status: :stale } if pending.empty?
+
+        store = apollo_local_store
+        ledger = Legion::Gaia::ResponseAttribution
+        return { success: false, status: :deferred } unless store
+        if ledger.dirty? && !Legion::Gaia::TrackerPersistence.flush_tracker(tracker: ledger, store: store)
+          return { success: false, status: :deferred }
+        end
+
+        results = pending.map do |receipt|
+          apply_claimed_feedback(receipt: receipt, store: store)
+        rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+          handle_exception(e, level: :warn, operation: 'gaia.recover_feedback')
+          { graded: false, reason: :learning_flush_failed }
+        end
+        return { success: true, status: :learned } if results.all? { |row| row[:completed] == true }
+        return { success: false, status: :stale } if results.all? { |row| row[:reason] == :stale_feedback }
+        return { success: false, status: :failed } if results.any? { |row| row[:reason] == :learning_flush_failed }
+
+        { success: false, status: :deferred }
+      end
+    end
+
     # Only a previously admitted human action can produce this plan. Each
     # destination records its own replay key before the journal advances.
     module FeedbackRecovery
       include Legion::Logging::Helper
+      include Legion::Gaia::FeedbackJobs
+
+      # The caller that admitted the plan and the recovery pass can observe
+      # the same durable row. Only the first should invoke its destination.
+      ACTIVE_PLANS = Concurrent::Map.new
+      private_constant :ACTIVE_PLANS
 
       private
 
@@ -43,26 +193,6 @@ module Legion
         Digest::SHA256.hexdigest(Legion::JSON.dump([@agent_id, references, target]))
       end
 
-      def recover_feedback(identity: nil, **)
-        return unless started? && mind && @persistence_ready && private_capability?(capability: :learn)
-
-        ledger = Legion::Gaia::ResponseAttribution
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          pending = ledger.pending_feedback(identity: identity)
-          return if pending.empty?
-
-          store = apollo_local_store
-          return unless store
-          return if ledger.dirty? && !Legion::Gaia::TrackerPersistence.flush_tracker(tracker: ledger, store: store)
-
-          pending.each do |receipt|
-            apply_claimed_feedback(receipt: receipt, store: store)
-          rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
-            handle_exception(e, level: :warn, operation: 'gaia.recover_feedback')
-          end
-        end
-      end
-
       def feedback_current?(receipt:, plan:)
         owner = receipt[:identity]
         return false unless mind && private_capability?(capability: :learn)
@@ -78,17 +208,42 @@ module Legion
       end
 
       def apply_claimed_feedback(receipt:, store:)
-        ledger = Legion::Gaia::ResponseAttribution
         plan = receipt.fetch(:effects)
+        active = ACTIVE_PLANS.put_if_absent(plan.fetch(:id), plan).nil?
+        return { graded: false, reason: :feedback_pending } unless active
         return { graded: false, reason: :stale_feedback } unless feedback_current?(receipt: receipt, plan: plan)
 
+        result = advance_feedback(receipt: receipt, store: store)
+        status = result[:completed] ? :completed : result[:reason]
+        log.info("[gaia] action=apply_feedback status=#{status} sequence=#{plan[:sequence]} " \
+                 "conversation_id=#{receipt[:conversation_id]} exchange_id=#{receipt[:exchange_id]} " \
+                 "response_id=#{receipt[:response_id]} observed_exchange_id=#{plan[:exchange]} " \
+                 "feedback_id=#{receipt[:feedback_id]}", advisory_id: receipt[:advisory_id], status: status)
+        result
+      ensure
+        ACTIVE_PLANS.delete(plan[:id]) if active
+      end
+
+      def advance_feedback(receipt:, store:)
+        ledger = Legion::Gaia::ResponseAttribution
+        plan = receipt.fetch(:effects)
         plan[:remaining].dup.each do |stage|
+          return { graded: false, reason: :feedback_pending } unless ledger.feedback_ready?(receipt: receipt)
+
+          log.debug("Applying feedback stage=#{stage} feedback_id=#{receipt[:feedback_id]}",
+                    stage: stage, sequence: plan[:sequence])
           result = feedback_effect(stage: stage, receipt: receipt, store: store)
-          return { graded: false, reason: :feedback_pending } unless result
+          unless result
+            log.warn("Feedback stage pending stage=#{stage} feedback_id=#{receipt[:feedback_id]}",
+                     stage: stage, sequence: plan[:sequence])
+            return { graded: false, reason: :feedback_pending }
+          end
           unless ledger.checkpoint_feedback(receipt: receipt, stage: stage, result: result, store: store)
             return { graded: false, reason: :learning_flush_failed }
           end
         end
+        return { graded: false, reason: :feedback_pending } unless ledger.feedback_ready?(receipt: receipt)
+
         ledger.complete_feedback(identity: receipt[:identity], advisory_id: receipt[:advisory_id],
                                  feedback_id: receipt[:feedback_id], store: store,
                                  growth: receipt.dig(:effects, :growth))

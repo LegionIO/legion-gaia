@@ -730,7 +730,12 @@ module Legion
 
         args = arg_builder ? arg_builder.call(**ctx) : {}
         skipped_result = skipped_phase_result(args: args)
-        return skipped_result if skipped_result
+        if skipped_result
+          log.debug do
+            "action=phase phase=#{phase} status=#{skipped_result[:status]} reason=#{skipped_result[:reason]}"
+          end
+          return skipped_result
+        end
 
         results = active.map do |handler|
           timed_phase_result(phase: phase) do
@@ -762,7 +767,12 @@ module Legion
       def timed_phase_result(phase:, **)
         started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
         result = yield
-        annotate_phase_result(result: result, status: phase_status(result: result), started_at: started_at)
+        report = annotate_phase_result(result: result, status: phase_status(result: result), started_at: started_at)
+        log.debug do
+          "action=phase phase=#{phase} provider=#{report[:provider]} status=#{report[:status]} " \
+            "meaningful=#{report[:meaningful]} reason=#{report[:reason]} duration_ms=#{report[:elapsed_ms]}"
+        end
+        report
       rescue FrozenError
         raise
       rescue RuntimeError, *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e

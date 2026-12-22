@@ -32,6 +32,11 @@ module Legion
 
         private
 
+        def learning_enabled?(removal:)
+          config = Legion::Settings[:gaia]
+          config[:enabled] == true && (config[:learning][:enabled] == true || removal)
+        end
+
         def legacy_feedback_conflict(identity:, state:, event:, project_key:)
           return unless project_key
           return unless observed?(identity: identity, event: event)
@@ -342,24 +347,23 @@ module Legion
 
           key = owner_key(identity: identity)
           write_transaction(savepoint: true) do
-            config = Legion::Settings[:gaia]
-            unless config[:enabled] == true && (config[:learning][:enabled] == true || removal)
-              next { recorded: false, reason: :learning_paused }
-            end
+            next { recorded: false, reason: :learning_paused } unless learning_enabled?(removal: removal)
 
             row = rows(key).first
             next { recorded: false, reason: :unfamiliar } if removal && !row
             next { recorded: false, reason: :identity_blocked } if row && row[:blocked]
 
             token, keys, proof = event_markers(owner: key, event: event, replay: replay_key, content: retry_digest)
-            duplicate = duplicate_event(owner: key, keys: keys, proof: row && proof)
+            duplicate = duplicate_event(identity: identity, owner: key, keys: keys, proof: row && proof)
             next duplicate if duplicate
 
             state = row ? decode_snapshot(row: row) : initial_state(key)
             result = yield(state, token)
             next result unless result[:recorded] == true
 
-            raise InvalidUpdate, 'owner access changed' unless authorized?(identity: identity, capability: :learn)
+            unless learning_enabled?(removal: removal) && authorized?(identity: identity, capability: :learn)
+              raise InvalidUpdate, 'owner access changed'
+            end
 
             keys.each { |id| marks(key).insert(agent_key: @agent_key, owner_key: key, event_key: id) }
             persist_state!(state: state, row: row, owner: key)
@@ -455,11 +459,13 @@ module Legion
           [token, keys, proof]
         end
 
-        def duplicate_event(owner:, keys:, proof:)
+        def duplicate_event(identity:, owner:, keys:, proof:)
           return if keys.empty?
 
           seen = marks(owner).where(event_key: keys).select_map(:event_key)
           return if seen.empty?
+          # A waiting writer must still hold permission to replay a receipt.
+          return { recorded: false, reason: :contained } unless authorized?(identity: identity, capability: :learn)
 
           duplicate = { recorded: false, reason: :duplicate }
           duplicate[:same_turn] = true if proof && (keys - seen).empty?

@@ -51,11 +51,11 @@ module Legion
         # Read only the exact accepted turn and its task. This method neither
         # consumes a receipt nor creates an additional observation.
         def task_evidence(identity:, context_key:, conversation_id:, exchange_id:, **)
-          turn = @turns[turn_key(identity, conversation_id, exchange_id)]
+          turn = @turns.get[turn_key(identity, conversation_id, exchange_id)]
           return {} unless turn && turn[:key] == context_key
 
           state = @store.read(identity: identity)
-          return {} unless state && state[:generation] == turn[:generation]
+          return {} unless current_turn?(state: state, turn: turn)
 
           context = state[:contexts].find { |row| row[:key] == context_key }
           snapshot = context&.dig(:attachment)

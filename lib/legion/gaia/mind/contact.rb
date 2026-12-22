@@ -15,6 +15,95 @@ module Legion
 
         private
 
+        def valid_turn?(identity, conversation, exchange, project)
+          valid_project?(project) &&
+            [identity, conversation, exchange].all? { |id| Legion::Gaia::Mind::Store.valid_id?(value: id) }
+        end
+
+        def valid_event_key?(key)
+          key.nil? || (key.is_a?(String) && key.ascii_only? && key.match?(/\A[0-9a-f]{64}\z/))
+        end
+
+        def contact_rejection(identity:, conversation_id:, exchange_id:, project:, replay_key:)
+          return :invalid_scope unless valid_turn?(identity, conversation_id, exchange_id, project)
+          return :invalid_event_key unless valid_event_key?(replay_key)
+          return :contained unless @store.authorized?(identity: identity, capability: :learn)
+
+          nil
+        end
+
+        def prior_artifacts(identity:, metadata:, context_key:, dialogue:)
+          links = metadata.values_at(:advisory_id, :in_reply_to, :response_exchange_id).compact
+          return [] if links.empty? || !links.all? { |id| Legion::Gaia::Mind::Store.valid_id?(value: id) }
+
+          # The current exchange identifies the new human event. Only the
+          # explicit response exchange can identify the earlier delivery.
+          Legion::Gaia::ResponseAttribution.delivered_goals(
+            identity: identity, conversation_id: metadata[:conversation_id], context_key: context_key,
+            dialogue_scope: dialogue, advisory_id: metadata[:advisory_id],
+            in_reply_to: metadata[:in_reply_to], exchange_id: metadata[:response_exchange_id]
+          )
+        end
+
+        def turn_key(identity, conversation, exchange)
+          [@store.owner_key(identity: identity), @store.digest(parts: [conversation, exchange])]
+        end
+
+        def parse_turn(content, content_type, metadata, project, insights)
+          parsed = Legion::Extensions::Agentic::Language.partner_signals(
+            content: content, content_type: content_type, source_type: :human_direct,
+            **metadata.slice(:domain, :role, :quoted, :forwarded, :document, :tool_call_id, :tool_result, :replayed)
+          )
+          parsed[:observed_domain] = parsed[:domain]
+          parsed = combine(parsed, insights)
+          parsed[:preferences].reject! { |pref| pref[:scope] == 'project' && project.nil? }
+          limits = Legion::Settings[:extensions][:agentic][:language][:partner]
+          size = [limits[:max_signal_bytes], limits[:max_input_bytes]].min
+          parsed[:routing_only] = !content.is_a?(String) || content.bytesize > size || content.match?(/[\r\n:`]/)
+          separate_reaction!(turn: parsed, metadata: metadata)
+          log.debug do
+            "[gaia] action=parse_turn task=#{parsed[:domain]} interpreted=#{!insights.nil?} " \
+              "preferences=#{parsed[:preferences].size} signals=#{parsed[:signals].size} " \
+              "routing_only=#{parsed[:routing_only]} reaction=#{!parsed[:reaction].nil?}"
+          end
+          parsed
+        end
+
+        def separate_reaction!(turn:, metadata:)
+          references = metadata.values_at(:in_reply_to, :advisory_id, :response_exchange_id)
+          return unless references.any? { |ref| !ref.to_s.strip.empty? }
+
+          paired, standalone = turn[:signals].partition do |signal|
+            !signal[:veto] && %w[accepted rejected].include?(signal[:kind])
+          end
+          turn[:signals] = standalone
+          turn[:reaction] = paired.first if paired.one?
+        end
+
+        def queued_interpretation?(interpretation:, profile:, conversation:)
+          return false unless interpretation&.dig(:status) == :queued
+
+          current = interpretation[:conversation] == conversation && interpretation[:policy] &&
+                    interpretation[:revision] == profile.partnership.revision
+          log.warn('[gaia] action=stage_interpretation status=rejected reason=stale_view') unless current
+          current
+        end
+
+        # Retain the fields needed to recognize a repeated choice.
+        # Only the local reader retains the prompt and the previous answer.
+        def interpretation_receipt(state:, profile:, token:, turn:, interpretation:)
+          key = interpretation.slice(:policy, :revision, :conversation).merge(
+            domain: turn[:domain],
+            preferences: turn[:preferences].map { |item| item.slice(:domain, :scope, :task) },
+            signals: turn[:signals].map { |item| item.slice(:domain, :focus, :scope) }
+          )
+          revision = interpretation_revision(state: state, profile: profile, key: key, token: token,
+                                             observations: state[:observations])
+          key = ::Ractor.make_shareable(key, copy: true)
+          key = key.merge(boot: Legion::Gaia.memory_snapshot_scope&.fetch(:generation)).freeze if @installation
+          { interpretation_key: key, interpretation_revision: revision.freeze }
+        end
+
         # Old direct project input used the unqualified exchange as its
         # receipt. Accept the same label elsewhere only while the original
         # context can still be established from retained, committed evidence.
@@ -27,9 +116,13 @@ module Legion
           state ||= @store.read(identity: identity)
           token = @store.digest(parts: event)
           keys = legacy_contexts(state: state, token: token)
-          return { recorded: false, reason: :ambiguous_legacy_input } unless keys.one?
+          unless keys.one?
+            log.warn("[gaia] action=check_contact status=rejected reason=ambiguous_legacy_input matches=#{keys.size}")
+            return { recorded: false, reason: :ambiguous_legacy_input }
+          end
           return unless keys.first == @store.digest(parts: ['project', project])
 
+          log.debug { "[gaia] action=check_contact status=duplicate scope=#{keys.first} event_id=#{token}" }
           { recorded: false, reason: :duplicate }
         end
 
@@ -45,10 +138,37 @@ module Legion
           keys.uniq
         end
 
+        def commit_contact(origin:, event:, retry_digest:, references:, content:, content_type:, metadata:,
+                           interpretation:)
+          identity, conversation_id, project = origin.values_at(:identity, :conversation, :project)
+          turn = nil
+          result = @store.update(identity: identity, event: event, replay_key: metadata[:event_key],
+                                 retry_digest: retry_digest) do |state, token|
+            prior = legacy_input(**origin, state: state)
+            next prior if prior
+
+            profile = experience(state, project, references: references)
+            next { recorded: false, reason: :project_capacity } unless profile
+
+            partner = profile.partnership
+            conversation = partner.thread(conversation_id: conversation_id)
+            if stale_view?(interpretation, partner, conversation)
+              next { recorded: false, reason: :stale_interpretation }
+            end
+
+            turn = parse_turn(content, content_type, metadata, project, interpretation&.dig(:turn))
+            accept_turn(identity: identity, state: state, profile: profile, token: token, turn: turn, content: content,
+                        conversation: conversation, interpretation: interpretation, metadata: metadata)
+          end
+          [result, turn]
+        end
+
         def accept_turn(identity:, state:, profile:, token:, turn:, content:, conversation:, interpretation:, metadata:)
           epoch = state[:history_epoch]
           dialogue = epoch || state[:generation]
-          scope = profile.context[:key]
+          context = profile.context
+          scope = context[:key]
+          queued = queued_interpretation?(interpretation: interpretation, profile: profile, conversation: conversation)
           delivered = prior_artifacts(identity: identity, metadata: metadata, context_key: scope, dialogue: dialogue)
           previous = profile.imprint
           status = profile.accept(turn: turn, token: token, conversation: conversation)
@@ -61,11 +181,15 @@ module Legion
                                                   previous: previous, imprint: imprint, reply: metadata[:in_reply_to])
           status[:clarification_answered] = true if answered == true
           status.merge!(history_changed: true, history_scope: state[:history_epoch]) if state[:history_epoch] != epoch
-          record_domain!(context: profile.context, turn: turn, changed: status[:history_changed])
+          record_domain!(context: context, turn: turn, changed: status[:history_changed])
           status[:trace_status] = stage_measurement!(state: state, identity: identity, token: token, content: content,
                                                      context_key: scope, changed: status[:history_changed],
                                                      metadata: metadata)
-          turn.merge!(key: scope, conversation: conversation, input_id: token)
+          turn.merge!(key: scope, conversation: conversation, input_id: token, work_epoch: context[:work_epoch])
+          if queued
+            status.merge!(interpretation_receipt(state: state, profile: profile, token: token, turn: turn,
+                                                 interpretation: interpretation))
+          end
           status.merge(imprint: imprint, scope: scope, reaction: turn[:reaction], dialogue_scope: dialogue,
                        generation: state[:generation], event_id: token,
                        interpreted: interpretation&.dig(:status) == :interpreted,
@@ -85,6 +209,7 @@ module Legion
           result = @installation.accept_observation(event_id: event_id)
           return if result[:success] || result[:reason] == :disabled
 
+          log.warn("[gaia] action=record_contact status=failed event_id=#{event_id} reason=#{result[:reason]}")
           raise IOError, 'installation observation could not be recorded'
         end
       end

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
 require 'singleton'
 require 'legion/logging/helper'
 require 'legion/gaia/phase_wiring'
@@ -204,7 +205,7 @@ module Legion
         @idle_contexts = {}
         @capabilities = {}
         @pending_outcomes = {}
-        @tick_results = {}
+        @tick_results = Concurrent::AtomicReference.new({}.freeze)
         @discovered = false
         @mutex = Mutex.new
       end
@@ -342,7 +343,7 @@ module Legion
           @idle_contexts.delete(identity)
           @capabilities.delete(identity)
           @pending_outcomes.delete(identity)
-          @tick_results.delete_if { |(owner, _), _| owner == identity }
+          forget_snapshots!(identity: identity)
         end
         { erased: prediction[:erased] == true || prediction[:not_applicable] == true, identity: identity,
           prediction: prediction }

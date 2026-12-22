@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'concurrent/atomic/atomic_reference'
 require 'legion/extensions/agentic/executive/goal_management/helpers/goal_validation'
 require 'legion/extensions/agentic/executive/helpers/goal_routes'
 require 'legion/extensions/agentic/executive/settings'
@@ -11,8 +12,8 @@ require 'legion/logging/helper'
 module Legion
   module Gaia
     class Mind
-      # The heartbeat lock owns one queued handoff. The existing pending
-      # and work_due indexes remain authoritative across a process restart.
+      # Each boot owns one local handoff. The pending and work_due indexes
+      # remain authoritative across a process restart.
       module GoalJobs
         include Legion::Logging::Helper
 
@@ -37,9 +38,11 @@ module Legion
 
         def bind_goal_operations
           boot = @started_at
-          Legion::Extensions::Agentic::Executive::Helpers::GoalRoutes.context = lambda do |**args, &operation|
+          @goal_slot = Concurrent::AtomicReference.new
+          @goal_context = lambda do |**args, &operation|
             with_goal_context(**args, &operation) if @started_at.equal?(boot)
           end
+          Legion::Extensions::Agentic::Executive::Helpers::GoalRoutes.context = @goal_context
           @scheduled_heartbeat = lambda do |&submit|
             next { error: :stale_heartbeat } unless @started_at.equal?(boot)
             next heartbeat(schedule_dream: true) unless submit
@@ -69,26 +72,33 @@ module Legion
         # A fast worker can finish before Dispatch returns. Only a confirmed
         # queue admission followed by no Runner admission warrants a delay.
         def settle_handoff(job:, queued: nil, released_at: nil, **)
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            wake = @goal_wake
-            next unless wake && !wake[:admitted] && wake[:job] == job
+          wake = @goal_slot&.update do |current|
+            next current unless current && current[:job] == job && !current[:admitted] && !current[:closing]
 
-            wake[:submitted] = queued unless queued.nil?
-            wake[:released_at] ||= released_at if released_at
-            release_goal_job(job, 'rejected') if wake.key?(:submitted) && wake[:released_at]
+            if released_at
+              current.merge(released_at: current[:released_at] || released_at).freeze
+            else
+              current.merge(submitted: queued).freeze
+            end
           end
+          release_goal_job(job, 'rejected') if wake && wake[:job] == job && wake.key?(:submitted) && wake[:released_at]
         end
 
+        def goal_wake = @goal_slot&.get
+
         def unbind_goal_operations
-          Legion::Extensions::Tick::Helpers::Heartbeat.operation = nil
+          Legion::Extensions::Tick::Helpers::Heartbeat.unbind!(operation: @scheduled_heartbeat)
+          Legion::Extensions::Agentic::Executive::Helpers::GoalRoutes.unbind!(context: @goal_context)
           @scheduled_heartbeat = nil
-          Legion::Extensions::Agentic::Executive::Helpers::GoalRoutes.context = nil
-          @goal_wake = nil
+          @goal_context = nil
+          @goal_slot = nil
           @goal_cursor = nil
         end
 
         def goal_job(result:, signals:)
-          return if @goal_wake || !goal_access?
+          slot = @goal_slot
+          tick = { tick: @tick_count, started_at: @started_at.iso8601(9).freeze }.freeze
+          return unless slot&.compare_and_set(nil, tick) && goal_access?
 
           prepare_only = Array(result[:phases_scheduled]).include?(:memory_audit) || work_policy_revision.nil?
           return unless @mind_store.work_due?(prepare_only: prepare_only)
@@ -106,10 +116,14 @@ module Legion
           end
           return unless wake
 
-          args = { tick: @tick_count, started_at: @started_at.iso8601(9), prepare_only: prepare_only,
-                   operation_id: wake.fetch(:id) }
-          @goal_wake = wake.merge(job: args.freeze)
+          args = tick.merge(prepare_only: prepare_only, operation_id: wake.fetch(:id)).freeze
+          return unless slot.compare_and_set(tick, wake.merge(job: args).freeze)
+
+          log.debug { "[gaia] action=reserve_goal tick=#{tick[:tick]} kind=#{wake[:kind]} operation_id=#{wake[:id]}" }
           args
+        ensure
+          # A deferred or interrupted selection must leave the next tick free.
+          slot&.compare_and_set(tick, nil) if tick
         end
 
         def occupied_owners(signals = [])
@@ -160,19 +174,47 @@ module Legion
         end
 
         def admit_goal_job(job, task_id)
-          wake = @goal_wake
-          return unless wake && !wake[:admitted] && !wake[:released_at] && wake[:job] == job
-          return release_goal_job(job, 'stale') unless goal_ready?(wake)
+          slot = @goal_slot
+          admission = Object.new
+          wake = slot&.update do |current|
+            next current unless current && current[:job] == job
+            next current if current[:admitted] || current[:released_at] || current[:closing]
 
-          accepted = update_goal_job(wake, 'running', task_id)
-          return release_goal_job(job, 'stale') unless accepted
+            current.merge(admitted: admission).freeze
+          end
+          return unless wake && wake[:admitted].equal?(admission)
 
-          wake[:admitted] = true
-          wake
+          begin
+            accepted = goal_ready?(wake) && update_goal_job(wake, 'running', task_id)
+            return wake if accepted
+
+            release_goal_job(job, 'stale')
+          ensure
+            slot.compare_and_set(wake, nil) unless accepted
+          end
+        end
+
+        # The store reopens the exact project inside its writer transaction.
+        # A correction can arrive after admission but before this second read.
+        def goal_operation(wake)
+          eligible = lambda do |state:, context:|
+            goal_ready?(wake) && current_goal_evidence?(wake, state, context)
+          end
+          wake.slice(:owner, :generation, :id, :kind, :key).merge(eligible: eligible).freeze
+        end
+
+        def current_goal_evidence?(wake, state, context)
+          wake[:revision] == Legion::Gaia::Mind::GoalJobs.revision(store: @mind_store, state: state, context: context)
         end
 
         def goal_ready?(wake)
-          goal_access? && work_owner?(owner: wake[:owner]) && !occupied_owners.include?(wake[:owner])
+          current_goal_wake?(wake) && !occupied_owners.include?(wake[:owner])
+        end
+
+        # An idle owner is needed to start work. Once leased, the store
+        # checks the exact operation, step and request against the live state.
+        def current_goal_wake?(wake)
+          goal_wake.equal?(wake) && goal_access? && work_owner?(owner: wake[:owner])
         end
 
         def goal_access?
@@ -183,13 +225,25 @@ module Legion
         end
 
         def release_goal_job(job, status)
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            wake = @goal_wake
-            next unless wake && wake[:job] == job
-            next if status == 'rejected' && wake[:admitted]
+          slot = @goal_slot
+          closing = Object.new
+          wake = slot&.update do |current|
+            next current unless current && current[:job] == job && !current[:closing]
+            next current if status == 'rejected' && current[:admitted]
 
-            @goal_wake = nil
-            update_goal_job(wake, status) if goal_access? && work_owner?(owner: wake[:owner])
+            current.merge(closing: closing).freeze
+          end
+          return unless wake && wake[:closing].equal?(closing)
+
+          begin
+            saved = update_goal_job(wake, status) if goal_access? && work_owner?(owner: wake[:owner])
+            if saved && status == 'rejected'
+              log.warn do
+                "[gaia] action=goal status=rejected operation_id=#{wake[:id]} queued=#{wake[:submitted] == true}"
+              end
+            end
+          ensure
+            slot.compare_and_set(wake, nil)
           end
           nil
         end
@@ -205,8 +259,7 @@ module Legion
             next unless current_goal_job?(operation: current, wake: wake)
 
             if status == 'running'
-              revision = Legion::Gaia::Mind::GoalJobs.revision(store: @mind_store, state: state, context: row)
-              next unless current[:status] == 'queued' && revision == wake[:revision]
+              next unless current[:status] == 'queued' && current_goal_evidence?(wake, state, row) && goal_ready?(wake)
             elsif status == 'rejected' && wake[:submitted] && wake[:released_at]
               row[:goal_retry_revision] = wake.fetch(:revision)
             end

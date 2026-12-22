@@ -11,6 +11,7 @@ RSpec.describe Legion::Gaia::DeathProtocol do
   let(:db) { Sequel.sqlite }
   let(:store) { Legion::Apollo::Local }
   let(:bonds) { Legion::Gaia::BondRegistry }
+  let(:lifecycle_tags) { Legion::Gaia::BondRegistry::LIFECYCLE_TAGS }
   let(:behavior) { Legion::Gaia::BehavioralSynapse }
   let(:persistence) { Legion::Gaia::TrackerPersistence }
   let(:memory) { Legion::Extensions::Agentic::Memory::Trace::Client.new }
@@ -84,6 +85,50 @@ RSpec.describe Legion::Gaia::DeathProtocol do
       Legion::JSON.load(row[:content])[:identity]
     end)
       .to contain_exactly('a', 'a:b')
+  end
+
+  it 'rejects a competing termination or revocation while unrelated owners remain available' do
+    entered = Queue.new
+    release = Queue.new
+    allow(Legion::Gaia).to receive(:erase_source_approvals!).and_wrap_original do |method, **args|
+      entered << true
+      raise 'erasure fixture timed out' unless release.pop(timeout: 8)
+
+      method.call(**args)
+    end
+    operation = -> { described_class.terminate_bond!(identity: 'a', confirm: true, store: store) }
+    first = Thread.new(&operation)
+    expect(entered.pop(timeout: 3)).to be(true)
+    expect(bonds.terminating?(identity: 'a')).to be(true)
+    duplicate = Thread.new(&operation)
+    expect(duplicate.join(3)&.value).to include(terminated: false, durable: false, reason: :in_progress)
+    expect(bonds.persist_lifecycle(identity: 'a', state: :revoked, store: store)).to be(false)
+    expect(bonds.reinforce(identity: 'a')).to be_nil
+    expect(bonds.reinforce(identity: 'a:b')).to include(reinforcement_count: 1)
+    release << true
+    expect(first.join(3)&.value).to include(terminated: true, durable: true)
+    expect(persistence.entries_for(store: store, tags: lifecycle_tags).size).to eq(1)
+  ensure
+    release << true
+    first&.join(3)
+    duplicate&.join(3)
+  end
+
+  it 'keeps the durable and live state pending until the final marker is acknowledged' do
+    allow(store).to receive(:write_entry).and_wrap_original do |method, **args|
+      next method.call(**args) unless args[:tags].include?('gaia_lifecycle')
+      next method.call(**args) unless Legion::JSON.load(args[:content])[:state] == 'terminated'
+
+      { success: false }
+    end
+    result = described_class.terminate_bond!(identity: 'a', confirm: true, store: store)
+    expect(result).to include(terminated: false, durable: false)
+    expect(bonds.terminating?(identity: 'a')).to be(true)
+    entries = persistence.entries_for(store: store, tags: lifecycle_tags)
+    expect(entries.map { |row| Legion::JSON.load(row[:content])[:state] }).to eq(['terminating'])
+    allow(store).to receive(:write_entry).and_call_original
+    expect(described_class.resume_pending(store: store).fetch('a')).to include(terminated: true, durable: true)
+    expect(bonds.terminated?(identity: 'a')).to be(true)
   end
 
   it 'physically erases the exact identity while preserving another identity and its state after restart' do

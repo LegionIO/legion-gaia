@@ -13,6 +13,7 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
   let(:entered) { Queue.new }
   let(:release) { Queue.new }
   let(:submitted) { [] }
+  let(:discards) { [] }
 
   before do
     submit(text: 'For releases, always check rollback first.')
@@ -20,7 +21,6 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
     allow(Legion::LLM).to receive(:chat) do |message:, caller:, **|
       expect(caller).to include(extension: 'lex-agentic-language')
       expect(db.in_transaction?).to be(false)
-      expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
       entered << Legion::JSON.load(message)
       raise 'test narration stalled' unless release.pop(timeout: 5)
 
@@ -30,8 +30,9 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
 
   def schedule(accepted: true)
     host.set_mode(mode: :dormant_active)
-    result = described_class.heartbeat(schedule_dream: true) do |**operation|
+    result = described_class.heartbeat(schedule_dream: true) do |**operation, &discard|
       submitted << operation
+      discards << discard
       accepted
     end
     expect(result.dig(:results, :dream_narration)).to include(status: :deferred, reason: :pending_journal)
@@ -57,6 +58,7 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
     expect(entered).to be_empty
     expect(report.dig(:activity, :dream)).to include(status: :waiting, reason: :queued)
     outcome = while_narrating(id: id) do |prompt|
+      discards.first.call
       expect(report.dig(:activity, :dream)).to include(status: :running, reason: :narrating)
       expect(prompt[:reflection]).to eq(tentative: true, field: 'next_checks', index: 0)
       expect(runner.review(operation_id: id)).to include(success: false, status: :stale)
@@ -69,6 +71,17 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
     expect(host.idle_clock[:last_dream_completed_at]).to be_an(Integer)
     expect(report.dig(:activity, :dream)).to include(status: :waiting, reason: :backoff, reviews: 1)
     expect(runner.review(operation_id: id)).to include(success: false, status: :stale)
+    expect(Legion::LLM).to have_received(:chat).once
+  end
+
+  it 'leaves the original clock deferred if Language detaches during the model call' do
+    id = schedule
+    outcome = while_narrating(id: id) do
+      Legion::Extensions::Agentic::Language.bind_dream_review!(handler: nil)
+    end
+    expect(outcome).to eq(success: false, status: :stale)
+    expect(host.idle_clock[:last_dream_completed_at]).to be_nil
+    expect(report.dig(:activity, :dream)).to include(reason: :backoff, reviews: 0)
     expect(Legion::LLM).to have_received(:chat).once
   end
 

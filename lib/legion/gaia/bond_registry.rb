@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
 require 'digest'
 require 'time'
 require 'legion/logging/helper'
@@ -17,13 +18,35 @@ module Legion
       LIFECYCLE_TAGS = %w[gaia_lifecycle].freeze
       BLOCKED_STATES = %i[terminating terminated revoked].freeze
 
-      @bonds = {}
-      @bond_states = {}
-      @legacy_barriers = {}
-      @revision = 0
-      @clean_revision = 0
-      @lifecycle_ready = true
-      @mutex = Mutex.new
+      # A writer publishes its change and the applicable privacy checks together.
+      # Only detached values are edited. A retry never repeats storage or caller work.
+      Ledger = ::Data.define(:bonds, :barriers, :legacy, :attempts, :ready, :hydration, :store,
+                             :generation, :revision, :clean_revision) do
+        include Legion::Logging::Helper
+
+        def self.empty(revision: 0, **)
+          new(bonds: {}.freeze, barriers: {}.freeze, legacy: {}.freeze, attempts: {}.freeze, ready: true,
+              hydration: nil, store: nil, generation: Object.new.freeze, revision: revision, clean_revision: revision)
+        end
+
+        def state_for(identity:, **)
+          return :revoked if !legacy.empty? && legacy["i:#{Digest::SHA256.hexdigest(identity.to_s)[0, 62]}"]
+
+          barriers[identity.to_s]
+        end
+
+        def blocked?(identity:, **)
+          !ready || !state_for(identity: identity).nil?
+        end
+
+        def write_bond(identity:, value:, changed: true, **)
+          with(bonds: bonds.merge(identity => value.freeze).freeze,
+               revision: changed ? revision + 1 : revision)
+        end
+      end
+      private_constant :Ledger
+
+      @ledger = Concurrent::AtomicReference.new(Ledger.empty)
 
       module_function
 
@@ -33,28 +56,29 @@ module Legion
 
         attributes = registration_attributes(**attributes)
         effective_bond = (bond || role || :unknown).to_sym
-        readable = effective_bond != :unknown || familiarity_readable?
-        @mutex.synchronize do
-          return nil if blocked?(identity: identity)
-
-          existing = @bonds[identity]
-          return nil if existing&.dig(:automatic) && !readable
-
+        since = Time.now.utc
+        registered = change_bond(identity: identity, explicit: effective_bond != :unknown) do |existing|
           if existing && !(existing[:automatic] && effective_bond != :unknown)
             update_registration(existing: existing, bond: effective_bond, attributes: attributes)
+            existing
           else
-            attributes[:origin] ||= :provisional if effective_bond == :partner
-            @bonds[identity] = attributes.merge(identity: identity, bond: effective_bond, role: effective_bond,
-                                                since: Time.now.utc)
+            value = attributes.merge(identity: identity, bond: effective_bond, role: effective_bond, since: since)
+            value[:origin] ||= :provisional if effective_bond == :partner
+            value
           end
-          @revision += 1
-          snapshot(value: @bonds[identity])
         end
+        log.debug { "[gaia] action=register_bond requested=#{effective_bond} accepted=#{!registered.nil?}" }
+        registered
       end
 
       def entry(identity:, **)
-        value, store = @mutex.synchronize { [snapshot(value: @bonds[identity.to_s]), @familiarity_store] }
-        return if value&.dig(:automatic) && (!familiarity_readable?(store: store) || blocked?(identity: identity))
+        current = @ledger.get
+        store = current.store
+        value = snapshot(value: current.bonds[identity.to_s])
+        if value&.dig(:automatic)
+          return unless familiarity_readable?(store: store)
+          return unless current.generation.equal?(@ledger.get.generation) && !blocked?(identity: identity)
+        end
         return value if value || !store
 
         # A first accepted turn may have committed before the first tracker
@@ -90,30 +114,29 @@ module Legion
       end
 
       def all_bonds(**)
-        readable = familiarity_readable?
-        @mutex.synchronize do
-          @bonds.values.filter_map do |value|
-            next if value[:automatic] && (!readable || blocked?(identity: value[:identity]))
+        prior = @ledger.get
+        readable = familiarity_readable?(store: prior.store)
+        current = @ledger.get
+        return [] unless current.generation.equal?(prior.generation)
 
-            snapshot(value: value)
-          end
+        current.bonds.values.filter_map do |value|
+          next if value[:automatic] && !readable
+          next if current.blocked?(identity: value[:identity])
+
+          snapshot(value: value)
         end
       end
 
       def record_channel(identity:, channel_id:, channel_identity: nil, **)
-        readable = familiarity_readable?
-        @mutex.synchronize do
-          return nil if blocked?(identity: identity)
-
-          value = @bonds[identity.to_s]
+        channel_id = channel_id&.to_sym
+        channel_identity = channel_identity&.to_s&.dup
+        change_bond(identity: identity.to_s) do |value|
           return nil unless value
-          return nil if value[:automatic] && !readable
 
-          value[:last_channel] = channel_id.to_sym if channel_id
-          value[:preferred_channel] ||= channel_id&.to_sym
-          value[:channel_identity] ||= channel_identity&.to_s&.dup
-          @revision += 1
-          snapshot(value: value)
+          value[:last_channel] = channel_id if channel_id
+          value[:preferred_channel] ||= channel_id
+          value[:channel_identity] ||= channel_identity
+          value
         end
       end
 
@@ -131,114 +154,82 @@ module Legion
       end
 
       def reinforce(identity:, direct_address: false, new_channel: false, multiplier: 1.0, **)
-        readable = familiarity_readable?
-        @mutex.synchronize do
-          return nil if blocked?(identity: identity)
-
-          value = @bonds[identity.to_s]
+        partner = Legion::Settings[:gaia][:partner]
+        rate = partner[:r_amount] * multiplier
+        rate *= partner[:direct_address_weight] if direct_address
+        rate *= partner[:corroboration_weight] if new_channel
+        now = Time.now.utc
+        change_bond(identity: identity.to_s) do |value|
           return nil unless value
-          return readable ? snapshot(value: value) : nil if value[:automatic]
+          return snapshot(value: value) if value[:automatic]
 
-          partner = Legion::Settings[:gaia][:partner]
-          weight = 1.0
-          weight *= partner[:direct_address_weight] if direct_address
-          weight *= partner[:corroboration_weight] if new_channel
-          rate = partner[:r_amount]
-          value[:strength] = (value[:strength] + (rate * (1 - value[:strength]) * weight * multiplier)).clamp(0.0, 1.0)
+          value[:strength] = (value[:strength] + (rate * (1 - value[:strength]))).clamp(0.0, 1.0)
           value[:reinforcement_count] += 1
-          value[:last_reinforced] = Time.now.utc
+          value[:last_reinforced] = now
           value[:origin] = :earned if value[:origin] == :provisional && value[:strength] >= partner[:partner_threshold]
-          @revision += 1
-          snapshot(value: value)
+          value
         end
       end
 
       def apply_decay(**)
         rate = Legion::Settings[:gaia][:partner][:identity_decay_rate]
-        @mutex.synchronize do
-          @bonds.each_value do |value|
-            next if value[:automatic] || blocked?(identity: value[:identity])
+        updated = @ledger.update do |current|
+          return nil if current.bonds.empty?
 
-            value[:strength] = (value[:strength] * (1 - rate)).clamp(0.0, 1.0)
+          bonds = current.bonds.transform_values do |value|
+            next value if value[:automatic] || current.blocked?(identity: value[:identity])
+
+            value.merge(strength: (value[:strength] * (1 - rate)).clamp(0.0, 1.0)).freeze
           end
-          @revision += 1 unless @bonds.empty?
+          current.with(bonds: bonds.freeze, revision: current.revision + 1)
         end
+        log.debug { "[gaia] action=decay_bonds rate=#{rate} revision=#{updated.revision}" }
+        updated.revision
       end
 
-      def dirty?(**) = @mutex.synchronize { @revision != @clean_revision }
+      def dirty?(**)
+        current = @ledger.get
+        current.revision != current.clean_revision
+      end
 
-      def dirty_revision(**) = @mutex.synchronize { @revision }
+      def dirty_revision(**) = @ledger.get.revision
 
       def mark_clean!(revision: dirty_revision, **)
-        @mutex.synchronize { @clean_revision = revision if @revision == revision }
-      end
+        @ledger.update do |current|
+          return nil unless current.revision == revision
 
-      def lifecycle_identities(**) = @mutex.synchronize { @bond_states.keys.dup }
-
-      # The private SQLite event and a periodic bond snapshot have different
-      # lifetimes. An interrupted first turn may have durable work with no
-      # cached bond yet. Always honor the revocation ledger. A legacy hashed
-      # barrier needs a known identity before it can be ruled out.
-      def authorized_owner?(**, &)
-        @mutex.synchronize do
-          return false unless @lifecycle_ready
-          return false if @bond_states.keys.any?(&)
-          return true if @legacy_barriers.empty?
-
-          identity = @bonds.keys.find(&)
-          identity && !blocked?(identity: identity)
-        end
+          current.with(clean_revision: revision)
+        end.clean_revision
       end
 
       def erase_partner!(identity:, **)
-        @mutex.synchronize do
-          removed = @bonds.delete(identity.to_s)
-          @revision += 1 if removed
-          { erased: true, count: removed ? 1 : 0, durable: false }
+        @ledger.update do |current|
+          return { erased: true, count: 0, durable: false } unless current.bonds.key?(identity.to_s)
+
+          current.with(bonds: current.bonds.except(identity.to_s).freeze, revision: current.revision + 1)
         end
+        log.debug('[gaia] action=erase_bond removed=1')
+        { erased: true, count: 1, durable: false }
       end
-
-      # In-memory barrier only. Privacy operations must call persist_lifecycle.
-      def record_bond_state!(identity:, state:, **)
-        raise ArgumentError, 'invalid lifecycle barrier' unless BLOCKED_STATES.include?(state.to_sym)
-
-        @mutex.synchronize { @bond_states[identity.to_s] = state.to_sym }
-      end
-
-      def bond_state(identity:, **)
-        unless @legacy_barriers.empty?
-          legacy_key = "i:#{Digest::SHA256.hexdigest(identity.to_s)[0, 62]}"
-          return :revoked if @legacy_barriers[legacy_key]
-        end
-
-        @bond_states[identity.to_s]
-      end
-
-      def blocked?(identity:, **)
-        !@lifecycle_ready || BLOCKED_STATES.include?(bond_state(identity: identity))
-      end
-
-      def lifecycle_ready?(**) = @lifecycle_ready == true
-
-      def mark_lifecycle_unavailable!(**)
-        @mutex.synchronize { @lifecycle_ready = false }
-      end
-
-      def terminating?(identity:, **) = @bond_states[identity.to_s] == :terminating
-
-      def terminated?(identity:, **) = @bond_states[identity.to_s] == :terminated
 
       def reset!(**)
-        @mutex.synchronize do
-          @bonds = {}
-          @familiarity_store = nil
-          @bond_states = {}
-          @legacy_barriers = {}
-          @revision = 0
-          @clean_revision = 0
-          @lifecycle_ready = true
-        end
+        @ledger.update { |current| Ledger.empty(revision: current.revision + 1) }.ready
       end
+
+      def change_bond(identity:, explicit: false)
+        prior = @ledger.get
+        readable = explicit || familiarity_readable?(store: prior.store)
+        updated = @ledger.update do |current|
+          return nil unless current.generation.equal?(prior.generation) && !current.blocked?(identity: identity)
+
+          value = current.bonds[identity]
+          return nil if value&.dig(:automatic) && !readable
+
+          current.write_bond(identity: identity, value: yield(value&.dup))
+        end
+        snapshot(value: updated.bonds[identity])
+      end
+      private_class_method :change_bond
 
       def registration_attributes(priority: :normal, channel_identity: nil, preferred_channel: nil, last_channel: nil,
                                   origin: nil, strength: nil, reinforcement_count: nil, last_reinforced: nil, **)

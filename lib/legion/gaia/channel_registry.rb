@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent/map'
 require 'legion/logging/helper'
 
 module Legion
@@ -8,69 +9,81 @@ module Legion
       include Legion::Logging::Helper
 
       def initialize
-        @adapters = {}
-        @mutex = Mutex.new
+        @adapters = Concurrent::Map.new
       end
 
       def register(adapter:, **)
-        @mutex.synchronize do
-          @adapters[adapter.channel_id] = adapter
-        end
+        channel = adapter.channel_id
+        @adapters[channel] = adapter
+        log.info("Channel registered channel=#{channel} adapter=#{adapter.class}")
+        adapter
       end
 
       def unregister(channel_id)
-        @mutex.synchronize do
-          adapter = @adapters.delete(channel_id)
-          adapter&.stop
-          adapter
-        end
+        removed = @adapters.delete(channel_id)
+        removed&.stop
+        log.info("Channel unregistered channel=#{channel_id}") if removed
+        removed
       end
 
       def adapter_for(channel_id)
-        @mutex.synchronize { @adapters[channel_id] }
+        @adapters[channel_id]
       end
 
       def active_channels
-        @mutex.synchronize { @adapters.keys }
+        @adapters.keys
       end
 
       def active_adapters
-        @mutex.synchronize { @adapters.values.select(&:started?) }
+        @adapters.values.select(&:started?)
       end
 
       def size
-        @mutex.synchronize { @adapters.size }
+        @adapters.size
       end
 
       def deliver(output_frame:, **)
-        adapter = adapter_for(output_frame.channel_id)
-        return { delivered: false, reason: :no_adapter, channel_id: output_frame.channel_id } unless adapter
-        unless adapter.started?
-          return { delivered: false, reason: :adapter_stopped, channel_id: output_frame.channel_id }
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+        channel = output_frame.channel_id
+        context = { conv_id: output_frame.metadata[:conversation_id], exchange_id: output_frame.metadata[:exchange_id] }
+        log.debug("Channel dispatch frame=#{output_frame.id} channel=#{channel}", **context)
+        adapter = adapter_for(channel)
+        unless adapter&.started?
+          reason = adapter ? :adapter_stopped : :no_adapter
+          log.warn("Channel dispatch rejected channel=#{channel} reason=#{reason}", **context)
+          return { delivered: false, reason: reason, channel_id: channel }
         end
 
-        # Proactive direct messages are an optional channel plugin capability.
-        if output_frame.metadata[:proactive] && adapter.respond_to?(:deliver_proactive)
-          result = adapter.deliver_proactive(output_frame: output_frame)
-          return normalize_delivery_result(result: result, channel_id: output_frame.channel_id)
+        result = deliver_to_adapter(adapter, output_frame)
+        delivery = normalize_delivery_result(result: result, channel_id: channel)
+        elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
+        details = "frame=#{output_frame.id} channel=#{channel} duration_ms=#{elapsed.round(3)}"
+        if delivery[:delivered]
+          log.info("Channel delivery confirmed #{details}", **context)
+        else
+          reason = delivery[:reason] || delivery[:error]
+          log.warn("Channel delivery unconfirmed #{details} reason=#{reason}", **context)
         end
-
-        rendered = adapter.translate_outbound(output_frame: output_frame)
-        result = deliver_to_adapter(adapter, rendered, output_frame)
-        normalize_delivery_result(result: result, channel_id: output_frame.channel_id)
+        delivery
       end
 
       def start_all
-        @mutex.synchronize { @adapters.each_value(&:start) }
+        @adapters.each_pair.to_h.each_value(&:start)
       end
 
       def stop_all
-        @mutex.synchronize { @adapters.each_value(&:stop) }
+        @adapters.each_pair.to_h.each_value(&:stop)
       end
 
       private
 
-      def deliver_to_adapter(adapter, rendered, output_frame)
+      def deliver_to_adapter(adapter, output_frame)
+        # Proactive direct messages are an optional channel plugin capability.
+        if output_frame.metadata[:proactive] && adapter.respond_to?(:deliver_proactive)
+          return adapter.deliver_proactive(output_frame: output_frame)
+        end
+
+        rendered = adapter.translate_outbound(output_frame: output_frame)
         conversation_id = output_frame.metadata[:conversation_id]
         if output_frame.channel_id.to_s == 'teams'
           tenant_id = output_frame.metadata[:tenant_id]

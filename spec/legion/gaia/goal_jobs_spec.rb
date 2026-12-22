@@ -33,6 +33,65 @@ RSpec.describe Legion::Gaia, 'local goal admission' do
     expect(runner.advance(**pending.first)).to include(success: true, status: :prepared)
   end
 
+  it 'admits one runner and ignores a duplicate and a late dispatch release during preparation' do
+    prepare_for
+    release = nil
+    binding_helper.operation.call do |**job, &callback|
+      pending << job
+      release = callback
+      { success: true, status: :queued }
+    end
+    entered = Queue.new
+    resume = Queue.new
+    allow(described_class.mind).to receive(:prepare_next).and_wrap_original do |prepare, **options|
+      entered << true
+      raise 'preparation timed out' unless resume.pop(timeout: 8)
+
+      prepare.call(**options)
+    end
+    job = pending.fetch(0)
+    first = Thread.new { runner.advance(**job, task_id: 345) }
+    expect(entered.pop(timeout: 4)).to be(true)
+    release.call
+    duplicate = Thread.new { runner.advance(**job, task_id: 346) }
+    expect(duplicate.join(4)&.value).to include(success: false, status: :stale)
+    expect(operation).to include(status: 'running', task_id: 345)
+    resume << true
+    expect(first.join(4)&.value).to include(success: true, status: :prepared)
+    expect(operation).to include(status: 'prepared', task_id: 345)
+    expect(report[:preparations].size).to eq(1)
+  ensure
+    resume&.push(true)
+    first&.join(4)
+    duplicate&.join(4)
+  end
+
+  it 'does not apply an admitted preparation to a correction committed before reservation' do
+    prepare_for
+    queued
+    allow(described_class.mind).to receive(:prepare_next).and_wrap_original do |prepare, **options|
+      submit(text: 'For releases, always check upgrade first.')
+      prepare.call(**options)
+    end
+    expect(runner.advance(**pending.fetch(0))).to include(success: false, status: :stale)
+    expect(report[:preparations]).to be_empty
+    allow(described_class.mind).to receive(:prepare_next).and_call_original
+    queued
+    expect(runner.advance(**pending.fetch(1))).to include(success: true, status: :prepared)
+    expect(report[:preparations].first[:focus]).to eq('upgrade')
+  end
+
+  it 'releases a failed admission for the next heartbeat without crediting it' do
+    prepare_for
+    queued
+    allow(described_class).to receive(:update_goal_job).and_raise(IOError, 'interrupted write')
+    expect { runner.advance(**pending.fetch(0)) }.to raise_error(IOError, 'interrupted write')
+    expect(report[:preparations]).to be_empty
+    allow(described_class).to receive(:update_goal_job).and_call_original
+    queued
+    expect(runner.advance(**pending.fetch(1))).to include(success: true, status: :prepared)
+  end
+
   it 'waits from worker rejection, survives restart and retries once without assigning itself roles' do
     worker = stub_const('Legion::Rbac::Principal', Struct.new(:id, :type, keyword_init: true))
     now = Time.at(Time.now.to_i).utc

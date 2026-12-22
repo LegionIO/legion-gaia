@@ -57,15 +57,13 @@ module Legion
         return false unless scope_current? && store && Legion::Gaia::BondRegistry.lifecycle_ready?
         return true if Legion::Gaia::BondRegistry.blocked?(identity: @identity)
 
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          rows = Legion::Gaia::TrackerPersistence.entries_for(store: store, tags: TAGS + [@identity_tag])
-          return true if rows.empty?
+        rows = Legion::Gaia::TrackerPersistence.entries_for(store: store, tags: TAGS + [@identity_tag])
+        return true if rows.empty?
 
-          weights, history = latest_snapshots(rows: rows)
-          return false unless weights
+        weights, history = latest_snapshots(rows: rows)
+        return false unless weights
 
-          @tracker.restore!(snapshot: weights, history: history) == true
-        end
+        @tracker.restore!(snapshot: weights, history: history) == true
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.calibration_tracker.from_apollo')
         false

@@ -40,7 +40,7 @@ RSpec.describe Legion::Gaia::Advisory do
   end
 
   it 'selects only the requesting human and conversation tick data' do
-    scope = { identity: 'alice', conversation_id: 'c1', context_key: 'global' }
+    scope = { identity: 'alice', conversation_id: 'c1', context_key: 'global', exchange_id: nil }
     allow(Legion::Gaia).to receive(:tick_result_for).with(**scope).and_return(
       results: { prediction_engine: { predictions: [{ 'tool' => 'read_file', 'confidence' => 0.9 }] },
                  emotional_evaluation: { valence: 0.4 },

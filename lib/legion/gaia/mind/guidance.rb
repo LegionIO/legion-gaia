@@ -24,10 +24,11 @@ module Legion
         end
 
         def projection(identity:, conversation_id:, exchange_id:, context_key: nil, **)
+          turn = @turns.get[turn_key(identity, conversation_id, exchange_id)]
           state = @store.read(identity: identity, empty: true)
           return { preferences: [], directives: [] } unless state
 
-          turn = @turns[turn_key(identity, conversation_id, exchange_id)]
+          turn = nil unless current_turn?(state: state, turn: turn)
           key = projection_key(state: state, turn: turn, context_key: context_key)
           return unless key
 
@@ -66,6 +67,27 @@ module Legion
         def grade(identity:, receipt:, reaction:, **)
           return unless reaction && %w[accepted rejected].include?(reaction[:kind])
 
+          source = applied_priority(receipt: receipt, reaction: reaction)
+          return unless source
+
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
+          event = ['feedback', receipt.fetch(:advisory_id)]
+          result = @store.update(identity: identity, event: event) do |state, token|
+            apply_reaction(state, source, reaction[:kind], token)
+          end
+          elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+          log.debug(conv_id: receipt[:conversation_id], exchange_id: receipt[:exchange_id], duration_ms: elapsed) do
+            "action=grade_priority advisory_id=#{receipt[:advisory_id]} response_id=#{receipt[:response_id]} " \
+              "feedback_id=#{receipt[:feedback_id]} observed_exchange_id=#{receipt.dig(:effects, :exchange)} " \
+              "recorded=#{result[:recorded]} changed=#{result[:changed]} reason=#{result[:reason]} " \
+              "duration_ms=#{elapsed}"
+          end
+          result
+        end
+
+        private
+
+        def applied_priority(receipt:, reaction:)
           applied_ids = Array(receipt[:adjustment_ids])
           references = Array(receipt.dig(:selected, :adjustments)).select do |source|
             source[:field].to_s == 'partner_priority' && applied_ids.include?(source[:adjustment_id])
@@ -74,15 +96,9 @@ module Legion
 
           source = references.first
           return if source[:temporary] || reaction[:temporary]
-          return unless reaction[:focus] == source[:focus] && reaction[:domain] == source[:task]
 
-          event = ['feedback', receipt.fetch(:advisory_id)]
-          @store.update(identity: identity, event: event) do |state, token|
-            apply_reaction(state, source, reaction[:kind], token)
-          end
+          source if reaction[:focus] == source[:focus] && reaction[:domain] == source[:task]
         end
-
-        private
 
         # A scoped retry can read only its original project's current evidence.
         def projection_key(state:, turn:, context_key:)

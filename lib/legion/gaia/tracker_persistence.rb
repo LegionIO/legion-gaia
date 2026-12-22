@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
+require 'concurrent'
 require 'digest'
-require 'monitor'
 require 'time'
 require 'timeout'
 require 'legion/apollo/local'
@@ -82,7 +82,9 @@ module Legion
       def validate_write!(entry:, store:)
         raise IOError, 'scoped GAIA storage unavailable' unless store && (!apollo_local?(store: store) || agent_tag)
 
-        validate_owner!(tags: entry.fetch(:tags), payload: Legion::JSON.load(entry.fetch(:content)))
+        payload = Legion::JSON.load(entry.fetch(:content))
+        validate_owner!(tags: entry.fetch(:tags), payload: payload)
+        payload
       end
 
       def valid_row?(row:, scope:)
@@ -151,61 +153,61 @@ module Legion
 
       STORAGE_ERRORS = [IOError, SystemCallError, Timeout::Error, Sequel::Error, Legion::JSON::ParseError].freeze
 
-      @write_lock = Monitor.new
-      @mutex = Mutex.new
+      @trackers = Concurrent::Map.new
+      @writes = Concurrent::Map.new
+      @last_flush_at = Concurrent::AtomicReference.new
+      @hydration = Concurrent::AtomicReference.new
 
       module_function
 
-      def write_lock(**)
-        @write_lock
-      end
-
       def register_tracker(name:, tracker:, tags:, **)
-        @mutex.synchronize do
-          @trackers ||= {}
-          @trackers[name] = { tracker: tracker, tags: tags }
-        end
+        @trackers[name] = { tracker: tracker, tags: tags }.freeze
       end
 
-      def unregister_tracker(name:, **)
-        write_lock.synchronize { @mutex.synchronize { @trackers&.delete(name) } }
+      def unregister_tracker(name:, tracker: nil, **)
+        return @trackers.delete(name) unless tracker
+
+        entry = @trackers[name]
+        @trackers.delete_pair(name, entry) if entry && entry[:tracker].equal?(tracker)
       end
 
       def registered_trackers(**)
-        @mutex.synchronize { (@trackers || {}).dup }
+        @trackers.each_pair.to_h
       end
 
       def flush_dirty(store: nil, **)
         return false unless store
 
-        write_lock.synchronize do
-          results = registered_trackers.values.map do |entry|
-            tracker = entry[:tracker]
-            !tracker.dirty? || flush_tracker(tracker: tracker, store: store)
-          rescue *STORAGE_ERRORS => e
-            handle_exception(e, level: :warn, operation: 'gaia.tracker_persistence.flush_dirty')
-            false
-          end
-          @mutex.synchronize { @last_flush_at = Time.now.utc } if results.all?
-          results.all?
+        results = registered_trackers.values.map do |entry|
+          tracker = entry[:tracker]
+          !tracker.dirty? || flush_tracker(tracker: tracker, store: store)
+        rescue *STORAGE_ERRORS => e
+          handle_exception(e, level: :warn, operation: 'gaia.tracker_persistence.flush_dirty')
+          false
         end
+        acknowledge_flush(results: results)
       end
 
       def flush_all(store: nil, **)
         return false unless store
 
-        write_lock.synchronize do
-          results = registered_trackers.values.map { |entry| flush_tracker(tracker: entry[:tracker], store: store) }
-          @mutex.synchronize { @last_flush_at = Time.now.utc } if results.all?
-          results.all?
-        end
+        results = registered_trackers.values.map { |entry| flush_tracker(tracker: entry[:tracker], store: store) }
+        acknowledge_flush(results: results)
       end
 
-      def hydrate_all(store: nil, **)
-        @mutex.synchronize do
-          @hydration_succeeded = false
-          @last_hydration_attempt_at = Time.now.utc if store
+      def acknowledge_flush(results:, **)
+        acknowledged = results.all?
+        @last_flush_at.set(Time.now.utc) if acknowledged
+        log.debug do
+          "action=flush trackers=#{results.size} acknowledged=#{acknowledged} pending=#{results.count(false)}"
         end
+        acknowledged
+      end
+      private_class_method :acknowledge_flush
+
+      def hydrate_all(store: nil, **)
+        attempt = { at: store && Time.now.utc, ready: false }.freeze
+        @hydration.set(attempt)
 
         # Barriers must be loaded before any private tracker can restore data.
         return false unless Legion::Gaia::BondRegistry.hydrate_lifecycle(store: store)
@@ -216,68 +218,90 @@ module Legion
           handle_exception(e, level: :warn, operation: 'gaia.tracker_persistence.hydrate_all')
           false
         end
-        @mutex.synchronize { @hydration_succeeded = results.all? }
+        ready = results.all? && @hydration.compare_and_set(attempt, attempt.merge(ready: true).freeze)
+        log.info("action=restore_trackers ready=#{ready} trackers=#{results.size} failed=#{results.count(false)}")
+        ready
       end
 
       def hydration_due?(**)
-        interval = Legion::Settings[:gaia][:persistence][:flush_interval]
-        @mutex.synchronize do
-          !@hydration_succeeded &&
-            (@last_hydration_attempt_at.nil? || Time.now.utc - @last_hydration_attempt_at >= interval)
-        end
+        state = @hydration.get
+        return true unless state && state[:at]
+
+        !state[:ready] && Time.now.utc - state[:at] >= Legion::Settings[:gaia][:persistence][:flush_interval]
       end
 
       def last_flush_at(**)
-        @mutex.synchronize { @last_flush_at }
+        @last_flush_at.get
       end
 
       def should_flush?(**)
-        interval = Legion::Settings[:gaia][:persistence][:flush_interval]
-        @mutex.synchronize { @last_flush_at.nil? || Time.now.utc - @last_flush_at >= interval }
+        last = last_flush_at
+        !last || Time.now.utc - last >= Legion::Settings[:gaia][:persistence][:flush_interval]
       end
 
       def reset!(**)
-        @mutex.synchronize do
-          @trackers = {}
-          @last_flush_at = nil
-          @hydration_succeeded = false
-          @last_hydration_attempt_at = nil
-        end
+        @trackers.clear
+        @last_flush_at.set(nil)
+        @hydration.set(nil)
       end
 
       def flush_tracker(tracker:, store:, **)
-        return false unless store
+        return false unless store && Legion::Gaia::BondRegistry.lifecycle_ready?
 
-        write_lock.synchronize do
-          return false unless Legion::Gaia::BondRegistry.lifecycle_ready?
-
-          revision = tracker.dirty_revision
-          entries = tracker.to_apollo_entries
-          results = entries.map { |entry| write_entry(entry: entry, store: store) }
-          return false unless results.all?
-
-          # A legacy tracker's unconditional mark_clean! can lose a concurrent update.
-          # Keep it dirty until its owner implements revision-aware acknowledgement.
-          tracker.mark_clean!(revision: revision) unless revision.nil?
-          true
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
+        revision = tracker.dirty_revision
+        entries = tracker.to_apollo_entries
+        results = entries.map do |entry|
+          write_entry(entry: entry, store: store) { tracker.dirty_revision == revision }
         end
+        log.debug do
+          elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+          "action=save_tracker tracker=#{tracker.is_a?(Module) ? tracker.name : tracker.class.name} " \
+            "revision=#{revision} entries=#{entries.size} accepted=#{results.count(true)} duration_ms=#{elapsed}"
+        end
+        return false unless results.all?
+
+        # Keep legacy trackers dirty unless they can acknowledge a specific revision.
+        tracker.mark_clean!(revision: revision) unless revision.nil?
+        true
       rescue *STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.tracker_persistence.flush_tracker',
                             tracker_class: tracker.class.to_s)
         false
       end
 
+      # Apollo replaces one exact set of tags. Never wait for a background
+      # flush or acknowledge a revision that still needs a subsequent write.
       def write_entry(entry:, store:, **)
-        validate_write!(entry: entry, store: store)
-        result = store.write_entry(
-          content: entry.fetch(:content), tags: entry.fetch(:tags), **entry.slice(:confidence, :expires_at),
-          source_channel: 'gaia', access_scope: 'private',
-          identity_canonical_name: nil, identity_principal_id: nil, identity_id: nil
-        )
-        success = result == true || (result.is_a?(Hash) && result[:success] == true && !result[:error])
-        log.warn('TrackerPersistence write was not acknowledged') unless success
-        success
+        payload = validate_write!(entry: entry, store: store)
+        key = entry.fetch(:tags).uniq.sort.freeze
+        return false if @writes.put_if_absent(key, payload.fetch(:identity_key))
+
+        begin
+          return false unless writable?(tags: key, payload: payload)
+          return false if block_given? && !yield
+
+          result = store.write_entry(
+            content: entry.fetch(:content), tags: entry.fetch(:tags), **entry.slice(:confidence, :expires_at),
+            source_channel: 'gaia', access_scope: 'private',
+            identity_canonical_name: nil, identity_principal_id: nil, identity_id: nil
+          )
+          success = result == true || (result.is_a?(Hash) && result[:success] == true && !result[:error])
+          log.warn('TrackerPersistence write was not acknowledged') unless success
+          success && writable?(tags: key, payload: payload)
+        ensure
+          @writes.delete(key)
+        end
       end
+
+      def writable?(tags:, payload:, **)
+        return false unless payload[:agent_tag] == agent_tag
+        return true if tags.include?('gaia_lifecycle')
+        return true if tags.include?('response-attribution') && payload[:erased] == true
+
+        !Legion::Gaia::BondRegistry.blocked?(identity: payload[:identity])
+      end
+      private_class_method :writable?
 
       def record_order(entry:, **)
         [entry[:updated_at].to_s, entry[:created_at].to_s, entry[:id].to_i, entry[:content].to_s]
@@ -290,16 +314,22 @@ module Legion
           return { erased: false, durable: false, reason: :local_erasure_unavailable }
         end
 
-        write_lock.synchronize do
-          result = store.delete_gaia_entries(tags: [agent_tag, identity_tag(identity: identity)]) do |row|
-            owned_entry?(row: row, identity: identity)
-          end
-          unless result.is_a?(Hash) && result[:success] == true && result[:count].is_a?(Integer) && result[:count] >= 0
-            return { erased: false, durable: false, reason: :local_erasure_failed }
-          end
+        # The durable revocation already rejects new snapshots. A writer
+        # accepted before it must finish before erasure can be acknowledged.
+        # Concurrent::Map#value? compares object identity. The decoded key
+        # and the freshly computed tag are different strings with equal bytes.
+        owner = identity_tag(identity: identity)
+        return { erased: false, durable: false, reason: :snapshot_in_flight } if @writes.values.include?(owner)
 
-          { erased: true, durable: true, count: result[:count] }
+        result = store.delete_gaia_entries(tags: [agent_tag, owner]) do |row|
+          owned_entry?(row: row, identity: identity)
         end
+        unless result.is_a?(Hash) && result[:success] == true && result[:count].is_a?(Integer) && result[:count] >= 0
+          return { erased: false, durable: false, reason: :local_erasure_failed }
+        end
+
+        log.info("action=erase_snapshots count=#{result[:count]} durable=true")
+        { erased: true, durable: true, count: result[:count] }
       rescue *STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.tracker_persistence.erase_identity_entries')
         { erased: false, durable: false, reason: :local_erasure_failed }

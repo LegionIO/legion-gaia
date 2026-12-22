@@ -13,6 +13,23 @@ RSpec.describe Legion::Gaia, 'installation and relationship bootstrap' do
     described_class.status.fetch(:coldstart)
   end
 
+  it 'keeps the same installation verifier when another refresh overlaps firmware validation' do
+    verifier = Legion::Extensions::Coldstart::Helpers::Bootstrap
+    revision = verifier.verification
+    nested = nil
+    allow(verifier).to receive(:firmware_checks).and_wrap_original do |method, **args|
+      if nested.nil?
+        nested = :refreshing
+        nested = described_class.refresh_bootstrap
+      end
+      method.call(**args)
+    end
+    expect(described_class.refresh_bootstrap).to include(success: true, observation_count: 0)
+    expect(nested).to include(success: true, observation_count: 0)
+    expect(verifier.verification).to equal(revision)
+    expect(described_class.sensory_buffer).to be_empty
+  end
+
   it 'starts one installation without inventing evidence or adopting the historical node count' do
     expect(status).to include(started: true, scope: :installation, observation_count: 0, firmware_loaded: true,
                               firmware_checks: { containment: true, authority: true, privacy: true })

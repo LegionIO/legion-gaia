@@ -75,8 +75,11 @@ and draft work. Audit records can include that content under the configured capt
 policy. Set `gaia.learning.understand_conversations` to `false` to keep conversation
 learning and goal work off the model while retaining the offline parser.
 
-An eligible new turn can make one interpretation call and a second review call before
-answering. GAIA requests `tool_choice: none`. If Legion LLM is stopped or disabled, GAIA
+In this standalone example an eligible turn can make one interpretation call
+and a second review call before answering. A running host with Learning
+registered hands ordinary unlinked API turns to the local Learning runner.
+See [conversation learning](../../README.md#conversation-learning-and-latency).
+GAIA requests `tool_choice: none`. If Legion LLM is stopped or disabled, GAIA
 uses the offline parser and leaves model work pending. A missing review cannot
 approve a typed edit or a withdrawal.
 The owner report distinguishes `interpreted`, `partial`, `offline` and `ineligible`.

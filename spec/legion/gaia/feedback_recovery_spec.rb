@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'legion/extensions/agentic/learning/turn_jobs'
 
 RSpec.describe Legion::Gaia, 'recovering delivered feedback' do
   include_context 'a verified GAIA partnership'
@@ -8,22 +9,23 @@ RSpec.describe Legion::Gaia, 'recovering delivered feedback' do
   let(:ledger) { Legion::Gaia::ResponseAttribution }
   let(:behavior) { Legion::Gaia::BehavioralSynapse }
 
-  def deliver_habit
+  def deliver_habit(id: 'one', wire: 'wire')
     Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
-    rule = behavior.crystallize(identity: person, domain: 'tone', directive: 'Be direct', origin: 'explicit')
-    request = described_class.observe_turn(identity: person, conversation_id: 'thread', exchange_id: 'one',
+    rule = behavior.for(identity: person, domain: 'tone') ||
+           behavior.crystallize(identity: person, domain: 'tone', directive: 'Be direct', origin: 'explicit')
+    request = described_class.observe_turn(identity: person, conversation_id: 'thread', exchange_id: id,
                                            content: 'Can you review this release?')
     expect(request[:observed]).to be(true)
-    proposal = advice(id: 'one', thread: 'thread')
+    proposal = advice(id: id, thread: 'thread')
     applied = { behavioral_synapse_ids: [rule.fetch(:id)], delivery_status: :sent,
-                context_key: request[:context_key], conversation_id: 'thread', exchange_id: 'one', response_id: 'wire' }
+                context_key: request[:context_key], conversation_id: 'thread', exchange_id: id, response_id: wire }
     expect(described_class.record_response_applied(identity: person, advisory_id: proposal.fetch(:advisory_id),
                                                    applied: applied)).to include(recorded: true, durable: true)
   end
 
-  def react
-    described_class.observe_turn(identity: person, conversation_id: 'thread', exchange_id: 'two',
-                                 content: 'That was helpful.', in_reply_to: 'wire')
+  def react(id: 'two', reply: 'wire')
+    described_class.observe_turn(identity: person, conversation_id: 'thread', exchange_id: id,
+                                 content: 'That was helpful.', in_reply_to: reply)
   end
 
   def successes
@@ -41,6 +43,156 @@ RSpec.describe Legion::Gaia, 'recovering delivered feedback' do
 
       original.call(**keywords)
     end
+  end
+
+  context 'when hosted by the learning job engine' do
+    let(:scheduler) { Legion::Extensions::Agentic::Learning::TurnJobs }
+    let(:jobs) { [] }
+    let(:admission) { { success: true, status: :queued } }
+    let(:principal) { Object.new }
+
+    before do
+      deliver_habit
+      allow(described_class).to receive(:learning_hosted?).and_return(true)
+      allow(described_class).to receive(:learning_job_available?).and_return(true)
+      allow(described_class).to receive(:scheduled_principal).and_return(principal)
+      allow(scheduler).to receive(:submit) do |**job|
+        jobs << job
+        admission.dup
+      end
+    end
+
+    after { jobs.each { |job| job.fetch(:cleanup).call } }
+
+    def recover
+      described_class.send(:recover_feedback, identity: person)
+    end
+
+    it 'journals before scheduling and coalesces recovery until the admitted worker runs' do
+      expect(react).to include(observed: true)
+      expect(ledger).not_to be_dirty
+      expect(ledger.status_for(identity: person)).to include(retryable: 1, completed: 0)
+      expect(react).to include(observed: false, reason: :duplicate)
+      2.times { recover }
+      expect(jobs.size).to eq(1)
+      expect(jobs.first.keys).to contain_exactly(:principal, :operation, :cleanup)
+      expect(jobs.first[:principal]).to equal(principal)
+      expect(grade_count).to eq(0)
+      expect(successes).to eq(0)
+      run = jobs.first.fetch(:operation)
+      expect(run.call).to eq(success: true, status: :learned)
+      expect(run.call).to eq(success: false, status: :stale)
+      recover
+      expect(jobs.size).to eq(1)
+      expect(grade_count).to eq(1)
+      expect(successes).to eq(1)
+      expect(ledger.status_for(identity: person)).to include(retryable: 0, completed: 1)
+    end
+
+    it 'leaves an unavailable or rejected submission pending without falling back to direct grading' do
+      allow(described_class).to receive(:learning_job_available?).and_return(false)
+      expect(react).to include(observed: true)
+      expect(jobs).to be_empty
+      allow(described_class).to receive(:learning_job_available?).and_return(true)
+      admission.replace(success: false, status: :rejected)
+      recover
+      expect(jobs.size).to eq(1)
+      expect(ledger.status_for(identity: person)).to include(retryable: 1)
+      expect(grade_count).to eq(0)
+      expect(successes).to eq(0)
+
+      admission.replace(success: true, status: :queued)
+      recover
+      expect(jobs.size).to eq(2)
+      expect(jobs.first[:operation].call).to eq(success: false, status: :stale)
+      expect(jobs.last[:operation].call).to eq(success: true, status: :learned)
+      expect(successes).to eq(1)
+    end
+
+    it 'drains a second verified claim admitted during grading in the same worker' do
+      deliver_habit(id: 'other', wire: 'other-wire')
+      expect(react).to include(observed: true)
+      added = false
+      allow(described_class).to receive(:feedback_effect).and_wrap_original do |method, **args|
+        unless added
+          added = true
+          expect(react(id: 'another', reply: 'other-wire')).to include(observed: true)
+        end
+        method.call(**args)
+      end
+      expect(jobs.fetch(0)[:operation].call).to eq(success: true, status: :learned)
+      expect(jobs.size).to eq(1)
+      expect(grade_count).to eq(2)
+      expect(successes).to eq(2)
+      expect(ledger.status_for(identity: person)).to include(retryable: 0, completed: 2)
+    end
+
+    it 'releases an expired handoff without letting late cleanup discard its replacement' do
+      react
+      expired = jobs.fetch(0)
+      expired.fetch(:cleanup).call
+      recover
+      expired.fetch(:cleanup).call
+      recover
+      expect(jobs.size).to eq(2)
+      expect(expired[:operation].call).to eq(success: false, status: :stale)
+      expect(jobs.last[:operation].call).to eq(success: true, status: :learned)
+      expect(grade_count).to eq(1)
+    end
+
+    it 'resumes a durable plan on a fresh boot and refuses the previous worker' do
+      react
+      previous = jobs.fetch(0)
+      restart
+      expect(jobs.size).to eq(2)
+      expect(previous[:operation].call).to eq(success: false, status: :stale)
+      expect(grade_count).to eq(0)
+      expect(jobs.last[:operation].call).to eq(success: true, status: :learned)
+      expect(grade_count).to eq(1)
+      expect(successes).to eq(1)
+    end
+
+    it 'recovers an acknowledged destination without grading it a second time' do
+      interrupt_after(stage: 'calibration')
+      react
+      expect(jobs.fetch(0)[:operation].call).to eq(success: false, status: :failed)
+      expect(grade_count).to eq(1)
+      expect(successes).to eq(0)
+      allow(ledger).to receive(:checkpoint_feedback).and_call_original
+      recover
+      expect(jobs.fetch(1)[:operation].call).to eq(success: true, status: :learned)
+      expect(grade_count).to eq(1)
+      expect(successes).to eq(1)
+    end
+
+    it 'does not apply a queued plan after erasure' do
+      react
+      expect(described_class.erase_private_mind!(identity: person)).to include(erased: true)
+      expect(jobs.fetch(0)[:operation].call).to eq(success: false, status: :stale)
+      expect(grade_count).to eq(0)
+      expect(successes).to eq(0)
+    end
+  end
+
+  it 'admits only one worker for an active plan and refuses its stale copy after completion' do
+    deliver_habit
+    copied = nil
+    allow(described_class).to receive(:feedback_effect).and_wrap_original do |method, **args|
+      if args[:stage] == 'calibration' && copied.nil?
+        copied = ledger.pending_feedback(identity: person).fetch(0)
+        competitor = Thread.new { described_class.send(:apply_claimed_feedback, receipt: copied, store: args[:store]) }
+        expect(competitor.join(2)&.value).to include(graded: false, reason: :feedback_pending)
+      end
+      method.call(**args)
+    end
+
+    expect(react).to include(observed: true)
+    expect(copied).not_to be_nil
+    expect(described_class.send(:apply_claimed_feedback, receipt: copied, store: Legion::Apollo::Local))
+      .to include(graded: false, reason: :feedback_pending)
+    expect(grade_count).to eq(1)
+    expect(successes).to eq(1)
+    expect(ledger.status_for(identity: person)).to include(completed: 1, retryable: 0)
   end
 
   it 'resumes a missing required calibration exactly once without inventing new input' do

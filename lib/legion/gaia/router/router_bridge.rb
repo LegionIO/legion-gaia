@@ -26,55 +26,50 @@ module Legion
         end
 
         def stop(**)
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            @worker_routing.clear!
-            super
-          end
+          super { @worker_routing.clear! }
         end
 
         def route_inbound(input_frame:, **)
-          session, payload = Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            return { success: false, routed: false, reason: :not_started } unless current_session?(session: @session)
-            return { success: false, routed: false, reason: :invalid_frame } unless valid_input?(input_frame)
+          attachment = active_attachment
+          return unrouted(:not_started) unless attachment
+          return unrouted(:invalid_frame) unless valid_input?(input_frame)
 
-            identity = authorized_identity(frame: input_frame)
-            return { success: false, routed: false, reason: :unauthorized_identity } unless identity
+          identity = authorized_identity(frame: input_frame)
+          return unrouted(:unauthorized_identity) unless identity
+          return unrouted(:stale_session) unless current_session?(session: attachment.session)
 
-            tenant = input_frame.auth_context[:tenant_id] || input_frame.auth_context[:team_id]
-            route = @worker_routing.resolve(identity: identity, tenant_id: tenant, discover: true)
-            unless route
-              return { success: false, routed: false, queued: false,
-                       reason: :worker_not_found, frame_id: input_frame.id }
-            end
+          context = { conv_id: input_frame.metadata[:conversation_id], exchange_id: input_frame.metadata[:exchange_id] }
+          log.debug("Mesh route lookup frame=#{input_frame.id} channel=#{input_frame.channel_id}", **context)
+          tenant = input_frame.auth_context[:tenant_id] || input_frame.auth_context[:team_id]
+          route = @worker_routing.resolve(identity: identity, tenant_id: tenant, discover: true)
+          return unrouted(:worker_not_found, **context).merge(queued: false, frame_id: input_frame.id) unless route
 
-            [@session, reserve_input(input_frame, identity, route)]
-          end
+          payload = reserve_input(attachment, input_frame, identity, route)
+          return unrouted(:duplicate, **context) unless payload
 
-          # A local Mesh delivery may run the recipient on this thread.
-          # Release the shared state lock before invoking the handoff.
-          publish_input(session, payload)
+          publish_input(attachment, payload, identity, route)
         end
 
         # Only the active Mesh attachment can return a reply. Recheck the
         # binding and use the destination captured by this router at ingress.
         def route_outbound(payload:, session: nil, **)
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            return rejected(:not_started) unless started?
-            return rejected(:stale_session) unless current_session?(session: session)
-            return rejected(:invalid_frame) unless valid_payload?(role: :router, payload: payload)
+          return rejected(:not_started) unless started?
 
-            token = payload[:route_token]
-            route = @pending[token]
-            return rejected(:unmatched_reply) unless route && authorized_reply?(route, payload)
+          attachment = active_attachment(session)
+          return rejected(:stale_session) unless attachment
+          return rejected(:invalid_frame) unless valid_payload?(role: :router, payload: payload)
 
-            frame = output_frame(payload, route)
-            return rejected(:invalid_frame) unless frame
+          token = payload[:route_token]
+          route = attachment.pending[token]
+          return rejected(:unmatched_reply) unless route.is_a?(Hash) && authorized_reply?(route, payload)
 
-            delivery = @channel_registry.deliver(output_frame: frame)
-            delivered = delivery[:delivered] == true && !delivery[:error] && delivery[:success] != false
-            @pending.delete(token) if delivered
-            delivery.merge(success: delivered, delivered: delivered, frame_id: frame.id)
-          end
+          frame = output_frame(payload, route)
+          return rejected(:invalid_frame) unless frame
+
+          claim = Object.new
+          return rejected(:unmatched_reply) unless attachment.pending.replace_pair(token, route, claim)
+
+          deliver_reply(attachment, token, route, claim, frame)
         end
 
         private
@@ -97,31 +92,67 @@ module Legion
           end
         end
 
-        def reserve_input(frame, identity, binding)
+        def reserve_input(attachment, frame, identity, binding)
           worker_id = binding[:worker_id]
           token = SecureRandom.hex(32)
           destination = frame.metadata.slice(*DESTINATION_FIELDS).merge(frame.auth_context.slice(:tenant_id, :team_id))
           route = { binding: binding, identity: identity, id: frame.id.dup.freeze, channel_id: frame.channel_id.to_sym,
+                    exchange_id: frame.metadata[:exchange_id]&.dup&.freeze,
                     session_id: frame.session_continuity_id&.dup&.freeze,
                     destination: destination.transform_values { |value| value.dup.freeze } }
           payload = frame.to_h.merge(
             auth_context: frame.auth_context.slice(*AUTH_FIELDS), received_at: frame.received_at.iso8601(9),
             worker_id: worker_id, route_token: token, routed_at: Time.now.utc.iso8601(9)
           )
-          remember(key: token, route: route)
-          payload
+          payload if remember(pending: attachment.pending, key: token, route: route)
         end
 
-        def publish_input(session, payload)
-          result = session.publish_input(frame: payload, worker_id: payload[:worker_id])
+        def publish_input(attachment, payload, identity, binding)
+          context = { conv_id: payload[:metadata][:conversation_id], exchange_id: payload[:metadata][:exchange_id] }
+          return unrouted(:unauthorized_identity, **context) if Legion::Gaia::BondRegistry.blocked?(identity: identity)
+          unless current_session?(session: attachment.session) &&
+                 @worker_routing.current?(identity: identity, binding: binding)
+            return unrouted(:stale_session, **context)
+          end
+
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+          result = attachment.session.publish_input(frame: payload, worker_id: payload[:worker_id])
           success = result[:success] == true
+          elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
+          details = "frame=#{payload[:id]} worker=#{payload[:worker_id]} duration_ms=#{elapsed.round(3)}"
+          if success
+            log.info("Mesh input published #{details}", **context)
+          else
+            log.warn("Mesh input publication failed #{details} reason=#{result[:reason]}", **context)
+          end
           { success: success, routed: success, worker_id: payload[:worker_id], frame_id: payload[:id],
             reason: result[:reason] }.compact
         ensure
-          unless success
-            Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-              @pending.delete(payload[:route_token]) if session.equal?(@session)
-            end
+          attachment.pending.delete(payload[:route_token]) unless success
+        end
+
+        def deliver_reply(attachment, token, route, claim, frame)
+          identity = route[:identity]
+          binding = route[:binding]
+          context = { conv_id: route[:destination][:conversation_id], exchange_id: route[:exchange_id] }
+          log.debug("Mesh reply claimed frame=#{frame.id} channel=#{frame.channel_id}", **context)
+          return rejected(:unmatched_reply) if Legion::Gaia::BondRegistry.blocked?(identity: identity)
+          return rejected(:stale_session) unless current_session?(session: attachment.session)
+          return rejected(:unmatched_reply) unless @worker_routing.current?(identity: identity, binding: binding)
+
+          delivery = @channel_registry.deliver(output_frame: frame)
+          delivered = delivery[:delivered] == true && !delivery[:error] && delivery[:success] != false
+          if delivered
+            log.info("Mesh reply delivered frame=#{frame.id} channel=#{frame.channel_id}", **context)
+          else
+            log.warn("Mesh reply unconfirmed frame=#{frame.id} channel=#{frame.channel_id}", **context)
+          end
+          delivery.merge(success: delivered, delivered: delivered, frame_id: frame.id)
+        ensure
+          if delivered
+            attachment.pending.delete_pair(token, claim)
+          else
+            attachment.pending.replace_pair(token, claim, route)
           end
         end
 
@@ -133,7 +164,6 @@ module Legion
 
           binding = @worker_routing.resolve(identity: identity, tenant_id: route[:binding][:tenant_id])
           return false unless binding.equal?(route[:binding])
-          return false if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
           metadata = payload[:metadata] || {}
           return false if metadata[:proactive] || metadata[:target_user] || metadata[:identity] != identity
@@ -154,7 +184,13 @@ module Legion
           )
         end
 
+        def unrouted(reason, **context)
+          log.warn("Mesh input not routed reason=#{reason}", **context)
+          { success: false, routed: false, reason: reason }
+        end
+
         def rejected(reason)
+          log.warn("Mesh reply rejected reason=#{reason}")
           { success: false, delivered: false, reason: reason }
         end
       end

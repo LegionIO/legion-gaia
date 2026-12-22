@@ -78,6 +78,7 @@ permission for the jobs the deployment allows.
 
 | Job | Resource |
 | --- | --- |
+| Interpret an accepted turn or apply recorded feedback | `runners/agentic/learning/runners/turns/interpret` |
 | Advance an approved goal | `runners/agentic/executive/runners/goals/advance` |
 | Review an idle period | `runners/agentic/language/runners/dream/review` |
 
@@ -186,10 +187,44 @@ observations still starts a new person at zero. Accepted contacts update the
 installation receipt and private relationship in one local transaction.
 A repeated exchange, a generated reply or an idle heartbeat adds nothing.
 
-Each request still waits for its own interpretation and any review. Two
-conversations can run those calls concurrently. If the underlying knowledge
-changes before a reply arrives, GAIA returns `observed: false` with
-`:stale_interpretation`. The caller can retry the original exchange.
+### Conversation learning and latency
+
+The host records the authenticated turn, literal choices, replay marker and
+contact once. On an ordinary API turn with an event key and no prior reference
+or linked reply, the registered Learning extension submits interpretation and
+any independent review to the LegionIO job engine. The client can receive
+its answer or tool call while the Learning worker is still running.
+A stored style preference alone does not force an inline call.
+
+A linked answer, clarification or request involving prior evidence can change
+which context is safe to use immediately. These calls still run inline.
+Standalone clients and direct ingestion keep their synchronous contract.
+GAIA uses the ordinary `Legion::LLM.structured` service path with tools and
+debate disabled. The provider handles the current answer using its own
+request settings. `gaia.learning.conversation_thinking` controls optional
+thinking for interpretation and review only and defaults to `false`.
+
+On the hosted path, `observed: true` acknowledges the local contact.
+`interpretation_status: queued` means the model work was submitted. The
+Learning runner reports `learned` only after the additional evidence commits.
+GAIA rechecks boot, owner, policy, project, conversation and evidence before
+applying a result. A conflicting result is stale. Independent evidence in
+other conversations can still commit. A queue refusal, expired job or restart
+can leave the base contact without an interpretation. The queued reader lives
+only in memory. Unfinished, journaled feedback can be recovered after restart.
+
+`extensions.agentic.learning.turn_jobs.max_pending` limits queued and running
+work to 16 operations by default. `queue_timeout` defaults to 30 seconds.
+A disabled or full hosted queue never falls back to calling the provider on
+the request thread.
+
+Use the original conversation ID to follow a request through the local log.
+At debug level, `action=interpret_turn` reports the execution path.
+`action=structured_request` shows the stage, input and byte counts.
+`action=structured_response` includes elapsed time, model and output size.
+Learning reports queue and execution time. Check `action=apply_interpretation`
+for the commit outcome and `action=observe_turn` for the original contact.
+The service calls retain their own request IDs and usage.
 
 With the host running, use `legion gaia mind` to inspect preferences and
 standing goals. Set `GOAL_ID` to an ID from that report and run
@@ -462,7 +497,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.17`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual interpretation, semantic review and answer context |
-| `lex-agentic-learning 0.1.16`, `lex-synapse 0.4.41` | Local follow-up forecasts, attempt verification and benefit attribution |
+| `lex-agentic-learning 0.1.16`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.8`, `lex-agentic-homeostasis 0.1.12` | Goal selection, execution, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.6` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
@@ -553,6 +588,7 @@ gaia:
     enabled: true
     prepare_on_idle: true
     understand_conversations: true
+    conversation_thinking: false
     pursue_goals: true
     ask_for_confirmation: true
     show_milestones: true
@@ -866,7 +902,7 @@ uses the original timestamps and the current timing policy, including the
 wait after a completed or deferred dream. The defaults are 1,800 seconds
 after completion (`extensions.tick.dream_backoff_interval`) and 300 seconds
 after a deferral (`extensions.tick.dream_retry_interval`). The scheduled heartbeat hands
-narration to a Language job. A slow reply cannot hold the heartbeat lock.
+narration to a Language job. The heartbeat can run while the narrator waits for its model.
 GAIA writes the completion clock, review fingerprints and any proposed local
 check together. Only then do Tick and the journal acknowledge completion.
 Before committing a proposed release check, GAIA verifies that the authorized

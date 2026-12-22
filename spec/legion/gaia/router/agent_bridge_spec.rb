@@ -24,6 +24,7 @@ RSpec.describe Legion::Gaia::Router::AgentBridge do
 
   it 'stores the worker ID and starts in stopped state' do
     expect(bridge.worker_id).to eq('worker-1')
+    expect(bridge.current_session?(session: nil)).to be(false)
     expect(bridge.started?).to be(false)
   end
 
@@ -37,6 +38,20 @@ RSpec.describe Legion::Gaia::Router::AgentBridge do
     expect(bridge.started?).to be(false)
     expect(first.active?).to be(false)
     expect(Legion::Extensions::Mesh::Helpers::GaiaRouter.session(role: :agent)).to be_nil
+  end
+
+  it 'closes an attachment cancelled during startup without reviving the bridge' do
+    mesh = Legion::Extensions::Mesh::Helpers::GaiaRouter
+    allow(mesh).to receive(:attach).and_wrap_original do |original, **arguments|
+      attached = original.call(**arguments)
+      bridge.stop
+      attached
+    end
+    expect(bridge.start).to be(false)
+    expect(bridge.started?).to be(false)
+    expect(mesh.session(role: :agent)).to be_nil
+    allow(mesh).to receive(:attach).and_call_original
+    expect(bridge.start).to be(true)
   end
 
   it 'does not publish from a stopped bridge' do
@@ -132,7 +147,6 @@ RSpec.describe Legion::Gaia::Router::AgentBridge do
         expect(bridge.publish_output(output_frame: early)).to include(published: false, reason: :unmatched_reply)
         result = original.call(**arguments)
         expect(Legion::Gaia.sensory_buffer.size).to eq(1)
-        expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
         expect(Legion::Gaia.respond(content: 'reply', channel_id: :teams, in_reply_to: 'frame-1'))
           .to include(published: true)
         result
@@ -140,6 +154,24 @@ RSpec.describe Legion::Gaia::Router::AgentBridge do
       expect(bridge.ingest_from_payload(payload: payload, session: session)).to include(ingested: true)
       expect(Legion::Gaia.respond(content: 'duplicate', channel_id: :teams, in_reply_to: 'frame-1'))
         .to include(published: false, reason: :unmatched_reply)
+    end
+
+    it 'admits a staged frame once, accepting only its exact object for the active session' do
+      expect(Legion::Gaia).to receive(:ingest).once.and_wrap_original do |original, **arguments|
+        frame = arguments.fetch(:input_frame)
+        copy = frame.with(content: frame.content.dup)
+        expect(copy).to eq(frame)
+        expect(bridge.staged_input?(input_frame: copy, session: session)).to be(false)
+        expect(bridge.commit_reply!(input_frame: copy, session: session, accepted: true)).to eq(:stale_session)
+        expect(bridge.commit_reply!(input_frame: frame, session: session, accepted: false)).to eq(:not_committed)
+        expect(bridge.ingest_from_payload(payload: payload, session: session)).to include(reason: :duplicate)
+        expect(bridge.staged_input?(input_frame: frame, session: session)).to be(true)
+        result = original.call(**arguments)
+        expect(bridge.commit_reply!(input_frame: frame, session: session, accepted: true)).to eq(:stale_session)
+        result
+      end
+      expect(bridge.ingest_from_payload(payload: payload, session: session)).to include(ingested: true)
+      expect(Legion::Gaia.sensory_buffer.size).to eq(1)
     end
 
     it 'preserves the original error if a route cannot be prepared' do
@@ -203,7 +235,6 @@ RSpec.describe Legion::Gaia::Router::AgentBridge do
     it 'reserves a reply once and cannot restore a failed attempt across a session change' do
       expect(bridge.ingest_from_payload(payload: payload, session: session)).to include(ingested: true)
       expect(session).to receive(:publish_output).once do
-        expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
         expect(Legion::Gaia.respond(content: 'second', channel_id: :teams, in_reply_to: 'frame-1'))
           .to include(published: false, reason: :unmatched_reply)
         bridge.stop

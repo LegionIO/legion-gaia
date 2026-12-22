@@ -35,7 +35,15 @@ module Legion
             @context[:agenda] = result[:snapshot]
             invalidate_preparations(result[:goals])
           end
-          current_plan(result, task)
+          plan = current_plan(result, task)
+          if result[:changed] || signals.any?
+            log.debug do
+              "[gaia] action=stage_agenda scope=#{@context[:key]} changed=#{result[:changed]} " \
+                "signals=#{signals.size} goals=#{plan[:goals].size} selected=#{plan.dig(:selected, :id)} " \
+                "kind=#{plan.dig(:selected, :kind)} pending=#{@context[:pending]}"
+            end
+          end
+          plan
         end
 
         def observe(signal:, **)
@@ -89,6 +97,10 @@ module Legion
             item[:task] == event[:task] && item[:focus] == event[:focus]
           end
           @context[:pending] = true if result.dig(:selected, :focus) == event[:focus]
+          log.debug do
+            "[gaia] action=stage_outcome scope=#{@context[:key]} success=#{event[:success]} " \
+              "practice=#{!candidate.nil?} selected=#{result.dig(:selected, :id)}"
+          end
           { recorded: true, selected_goal: result[:selected], practice: candidate }
         end
 
@@ -204,6 +216,10 @@ module Legion
           end
           best = candidates.values.map { |score| score[:competence] }.max
           leaders = candidates.select { |_, score| score[:competence] == best }
+          log.debug do
+            "[gaia] action=select_method scope=#{@context[:key]} outcomes=#{events.size} " \
+              "eligible=#{candidates.size} leaders=#{leaders.size} selected=#{leaders.one?}"
+          end
           [leaders.one? ? leaders.keys.first : nil, scores, evidence]
         end
 

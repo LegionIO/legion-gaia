@@ -22,25 +22,57 @@ module Legion
         raise ArgumentError, 'confirm: must be true to terminate' unless confirm == true
         raise ArgumentError, 'identity is required' if identity.to_s.strip.empty?
 
+        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
+        identity = identity.to_s.dup.freeze
         store ||= Legion::Apollo::Local if Legion::Apollo::Local.started?
-        Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-          unless Legion::Gaia::BondRegistry.persist_lifecycle(identity: identity, state: :terminating, store: store)
-            return { terminated: false, durable: false, identity: identity.to_s, reason: :barrier_not_persisted,
-                     receipt: {} }
+        log.debug('[gaia] action=terminate_bond status=requested')
+        # Startup resumes durable attempts before GAIA admits live operations.
+        if Legion::Gaia.started? || Legion::Gaia.shutting_down?
+          unavailable = { terminated: false, durable: false, identity: identity, reason: :unavailable, receipt: {} }
+          result = Legion::Gaia.with_active_operation(fallback: unavailable) do
+            terminate_registered(identity: identity, store: store)
           end
-
-          receipt = build_erasure_receipt(identity: identity.to_s, store: store)
-          complete = receipt.values.all? { |value| value[:erased] == true || value[:not_applicable] == true }
-          complete &&= Legion::Gaia::BondRegistry.persist_lifecycle(
-            identity: identity, state: :terminated, store: store
-          )
-          # Standalone GAIA has no LegionIO host event bus.
-          if complete && defined?(Legion::Events)
-            Legion::Events.emit('gaia.bond.terminated', identity: identity.to_s, receipt: receipt)
-          end
-          { terminated: complete, durable: complete, identity: identity.to_s, receipt: receipt }
+        else
+          result = terminate_registered(identity: identity, store: store)
         end
+
+        elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+        message = "[gaia] action=terminate_bond terminated=#{result[:terminated]} " \
+                  "durable=#{result[:durable]} duration_ms=#{elapsed}"
+        if result[:terminated]
+          log.info(message)
+        elsif result[:reason] == :in_progress
+          log.debug { "#{message} reason=in_progress" }
+        else
+          log.warn("#{message} reason=#{result[:reason] || :erasure_incomplete}")
+        end
+        result
       end
+
+      def terminate_registered(identity:, store:)
+        registry = Legion::Gaia::BondRegistry
+        operation = registry.claim_lifecycle!(identity: identity, state: :terminating)
+        failed = { terminated: false, durable: false, identity: identity, receipt: {} }
+        return failed.merge(reason: :in_progress) unless operation
+
+        unless registry.persist_lifecycle(identity: identity, state: :terminating, store: store, operation: operation)
+          return failed.merge(reason: :barrier_not_persisted)
+        end
+
+        receipt = build_erasure_receipt(identity: identity, store: store)
+        complete = receipt.values.all? { |value| value[:erased] == true || value[:not_applicable] == true }
+        complete &&= registry.persist_lifecycle(
+          identity: identity, state: :terminated, store: store, operation: operation
+        )
+        # Standalone GAIA has no LegionIO host event bus.
+        if complete && defined?(Legion::Events)
+          Legion::Events.emit('gaia.bond.terminated', identity: identity, receipt: receipt)
+        end
+        { terminated: complete, durable: complete, identity: identity, receipt: receipt }
+      ensure
+        registry.release_lifecycle!(identity: identity, operation: operation) if operation
+      end
+      private_class_method :terminate_registered
 
       # Retain the previously published entry point for existing hosts.
       class << self
@@ -51,6 +83,7 @@ module Legion
         pending = Legion::Gaia::BondRegistry.lifecycle_identities.reject do |identity|
           Legion::Gaia::BondRegistry.bond_state(identity: identity) == :revoked
         end
+        log.debug { "[gaia] action=resume_pending terminations=#{pending.size}" }
         pending.to_h do |identity|
           # Retry even completed barriers: legacy snapshots or interrupted external
           # erasure must not be mistaken for authorization to restore a relationship.
@@ -86,6 +119,12 @@ module Legion
         receipt[:local_snapshots] = Legion::Gaia::TrackerPersistence.erase_identity_entries(
           identity: identity, store: store
         )
+        receipt.each do |name, result|
+          next if result[:erased] == true || result[:not_applicable] == true
+
+          log.warn("[gaia] action=erase_store store=#{name} " \
+                   "reason=#{result[:reason] || :erasure_not_acknowledged}")
+        end
         receipt
       end
       private_class_method :build_erasure_receipt

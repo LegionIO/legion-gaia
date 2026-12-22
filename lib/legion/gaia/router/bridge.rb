@@ -1,11 +1,12 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
+require 'concurrent/map'
 require 'time'
 require 'legion/extensions/mesh/helpers/gaia_router'
 require 'legion/gaia/bond_registry'
 require 'legion/gaia/mind/store'
 require 'legion/gaia/sensory_buffer'
-require 'legion/gaia/tracker_persistence'
 require 'legion/logging/helper'
 
 module Legion
@@ -16,47 +17,82 @@ module Legion
       class Bridge
         include Legion::Logging::Helper
 
+        Attachment = ::Data.define(:session, :started_at, :pending)
+
         def initialize(managed: false, **)
           @managed = managed
-          @pending = {}
+          @attachment = Concurrent::AtomicReference.new
         end
 
         def start(**)
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            return true if started?
+          current = @attachment.get
+          return true if current&.session&.active?
+          return false if current && !current.session
 
-            @pending.clear
-            @started_at = Time.now.utc
-            @session = attach
-            started?
+          starting = Legion::Gaia::Router::Bridge::Attachment.new(nil, Time.now.utc, Concurrent::Map.new)
+          return false unless @attachment.compare_and_set(current, starting)
+
+          begin
+            log.debug("Mesh bridge attaching managed=#{@managed}")
+            session = attach
+            if @attachment.compare_and_set(starting, starting.with(session: session))
+              active = started?
+              log.info("Mesh bridge attached active=#{active}")
+              return active
+            end
+
+            # A stop during attachment cancels this particular Mesh session.
+            session.close!
+            log.debug('Mesh attachment cancelled reason=stopped')
+            false
+          ensure
+            @attachment.compare_and_set(starting, nil)
           end
         end
 
         def stop(**)
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            session = @session
-            @session = nil
-            @pending.clear
-            session&.close!
-            true
-          end
+          previous = @attachment.get_and_set(nil)
+          previous&.pending&.clear
+          yield if block_given?
+          true
+        ensure
+          previous&.session&.close!
+          log.info('Mesh bridge detached') if previous&.session
         end
 
         def started?(**)
-          @session&.active? == true
+          @attachment.get&.session&.active? == true
         end
         alias started started?
 
         def current_session?(session:, **)
-          !session.nil? && session.equal?(@session) && session.active? && (!@managed || Legion::Gaia.started?)
+          !active_attachment(session).nil?
         end
 
         private
 
-        def remember(key:, route:)
+        def active_attachment(session = @attachment.get&.session)
+          attachment = @attachment.get
+          return unless session.equal?(attachment&.session) && session&.active?
+          return if @managed && !Legion::Gaia.started?
+
+          attachment if attachment.equal?(@attachment.get)
+        end
+
+        def remember(pending:, key:, route:)
           limit = Legion::Settings[:gaia][:tick][:signal_capacity]
-          @pending[key] = route
-          (@pending.size - limit).times { @pending.shift }
+          return false if pending.put_if_absent(key, route.freeze)
+
+          if pending.size > limit
+            removed = 0
+            pending.each_pair do |id, value|
+              break if pending.size <= limit
+
+              removed += 1 if pending.delete_pair(id, value)
+            end
+            log.warn("Mesh routes evicted count=#{removed} capacity=#{limit}") if removed.positive?
+          end
+          route
         end
 
         def authorized_identity(frame:)

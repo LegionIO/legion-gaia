@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
+require 'concurrent/map'
 require 'legion/extensions/mesh/helpers/gaia_router'
 require 'legion/gaia/mind/store'
 require 'legion/logging/helper'
@@ -16,9 +18,8 @@ module Legion
         def initialize(allowed_worker_ids: [], **)
           raise ArgumentError, 'invalid worker allowlist' unless valid_allowlist?(allowed_worker_ids)
 
-          @routes = {}
+          @routes = Concurrent::AtomicReference.new(Concurrent::Map.new)
           @allowed_worker_ids = allowed_worker_ids.map { |id| id.dup.freeze }.freeze
-          @mutex = Mutex.new
         end
 
         def register(identity:, worker_id:, **)
@@ -27,30 +28,41 @@ module Legion
           end
           return { registered: false, reason: :not_allowed } unless worker_allowed?(worker_id: worker_id)
 
-          @mutex.synchronize { @routes[identity] = binding_for(worker_id: worker_id) }
+          @routes.get[identity] = binding_for(worker_id: worker_id)
           { registered: true, identity: identity, worker_id: worker_id }
         end
 
         def resolve(identity:, tenant_id: nil, discover: false, **)
           return unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
 
-          route = @mutex.synchronize { @routes[identity] }
+          routes = @routes.get
+          route = routes[identity]
           return route if route && !route[:database]
           return unless discover || route
 
           worker = database_worker(identity, tenant_id)
-          @mutex.synchronize do
-            # A concurrent unregister or replacement invalidates this lookup.
-            return unless @routes[identity].equal?(route)
-
-            unless worker
-              @routes.delete(identity) if route && route[:tenant_id] == tenant_id
-              return
-            end
-            return route if same_worker?(route, worker, tenant_id)
-
-            @routes[identity] = binding_for(worker_id: worker.worker_id, record_id: worker.id, tenant_id: tenant_id)
+          unless worker
+            routes.delete_pair(identity, route) if route && route[:tenant_id] == tenant_id
+            return
           end
+
+          # A lookup may only update the exact binding it originally observed.
+          unless same_worker?(route, worker, tenant_id)
+            replacement = binding_for(worker_id: worker.worker_id, record_id: worker.id, tenant_id: tenant_id)
+            changed = if route
+                        routes.replace_pair(identity, route, replacement)
+                      else
+                        routes.put_if_absent(identity, replacement).nil?
+                      end
+            return unless changed
+
+            route = replacement
+          end
+          route if current?(identity: identity, binding: route)
+        end
+
+        def current?(identity:, binding:, **)
+          !binding.nil? && @routes.get[identity].equal?(binding)
         end
 
         def resolve_worker_id(identity:, tenant_id: nil, **)
@@ -58,19 +70,21 @@ module Legion
         end
 
         def unregister(identity:, **)
-          @mutex.synchronize { @routes.delete(identity) }
+          @routes.get.delete(identity)
         end
 
         def registered_identities(**)
-          @mutex.synchronize { @routes.keys }
+          @routes.get.keys
         end
 
         def size(**)
-          @mutex.synchronize { @routes.size }
+          @routes.get.size
         end
 
         def clear!(**)
-          @mutex.synchronize { @routes.clear }
+          # In-flight lookups must not repopulate a new attachment, even when
+          # they started before this identity had a route.
+          @routes.set(Concurrent::Map.new)
         end
         alias clear clear!
 

@@ -77,7 +77,7 @@ module Legion
 
       def default_learning(**)
         {
-          enabled: true, prepare_on_idle: true, understand_conversations: true,
+          enabled: true, prepare_on_idle: true, understand_conversations: true, conversation_thinking: false,
           pursue_goals: true, ask_for_confirmation: true, show_milestones: true,
           turn_salience: 0.9, route_salience: 0.8,
           follow_up: { max_threads: 32, max_episodes: 96 },

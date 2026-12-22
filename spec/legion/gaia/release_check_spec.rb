@@ -71,7 +71,8 @@ RSpec.describe Legion::Gaia, 'verified private release checks' do
       expect(release_context).to have_key(:pending_release_check)
       expect(verifier).to receive(:measure).once.and_wrap_original do |perform, **inputs|
         expect(db.in_transaction?).to be(false)
-        expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
+        reader = Thread.new { report(project: project) }
+        expect(reader.join(4)&.value).to include(observations: 1)
         perform.call(**inputs)
       end
       receipt = runner.advance(**job, task_id: 347, success: false, method: 'contract_diff', owner: 'other')

@@ -3,7 +3,6 @@
 require 'timeout'
 require 'legion/extensions/agentic/language/partner_insights'
 require 'legion/extensions/extinction/containment'
-require 'legion/gaia/tracker_persistence'
 require 'legion/gaia/version'
 require 'legion/json'
 require 'legion/llm'
@@ -22,24 +21,43 @@ module Legion
             Legion::LLM.started? && Legion::Settings[:llm][:enabled] == true
           end
 
-          def ask(request:, **)
+          def ask(request:, stage: nil, conversation_id: nil, exchange_id: nil, **)
             return { success: false, reason: :unavailable } unless request && enabled?
-            return { success: false, reason: :busy } if Legion::Gaia::TrackerPersistence.write_lock.mon_owned?
+
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
+            input = request.fetch(:input)
+            operation = stage || input[:stage] || :goal
+            context = "stage=#{operation} conversation_id=#{conversation_id} exchange_id=#{exchange_id}"
+            options = { conversation_id: conversation_id }.compact
+            options[:thinking] = { enabled: Legion::Settings[:gaia][:learning][:conversation_thinking] } if stage
+            message = Legion::JSON.dump(input)
+            log.debug(conv_id: conversation_id, exchange_id: exchange_id) do
+              "action=structured_request #{context} input_bytes=#{message.bytesize} " \
+                "system_bytes=#{request.fetch(:system).bytesize} " \
+                "schema_bytes=#{Legion::JSON.dump(request.fetch(:schema)).bytesize} " \
+                "thinking=#{options.dig(:thinking, :enabled)} input=#{message}"
+            end
 
             # A service request uses normal routing and audit without starting
             # another human conversation or asking GAIA to advise itself.
             client = "legion-gaia/#{Legion::Gaia::VERSION}"
             result = Legion::LLM.structured(
-              messages: [{ role: :user, content: Legion::JSON.dump(request.fetch(:input)) }],
+              messages: [{ role: :user, content: message }],
               system: request.fetch(:system), schema: request.fetch(:schema),
-              tools: [], tool_choice: { mode: :none }, debate: false,
+              tools: [], tool_choice: { mode: :none }, debate: false, **options,
               caller: { class: name, client: client, user_agent: client,
                         requested_by: { identity: 'gaia:mind', type: :service, credential: :internal } }
             )
-            unless result.is_a?(Hash) && result[:valid] == true && result[:data].is_a?(Hash)
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+            unless valid_output?(result)
+              log.warn("action=structured_response #{context} status=invalid_output duration_ms=#{elapsed}",
+                       conv_id: conversation_id, exchange_id: exchange_id, duration_ms: elapsed)
               return { success: false, reason: :invalid_output }
             end
 
+            log.info("action=structured_response #{context} status=ok duration_ms=#{elapsed} " \
+                     "model=#{result[:model]} output_bytes=#{result[:raw]&.bytesize}",
+                     conv_id: conversation_id, exchange_id: exchange_id, duration_ms: elapsed)
             { success: true, data: result[:data] }
           rescue Legion::LLM::Errors::InvalidRequest, Legion::LLM::Errors::InvalidRoutingContext,
                  Legion::LLM::Errors::CapabilityUnsupported
@@ -49,6 +67,11 @@ module Legion
             { success: false, reason: e.is_a?(Timeout::Error) ? :timeout : :provider_error }
           end
 
+          def valid_output?(result)
+            result.is_a?(Hash) && result[:valid] == true && result[:data].is_a?(Hash)
+          end
+          private :valid_output?
+
           def interpret(view:, **)
             return unless view
 
@@ -56,7 +79,8 @@ module Legion
             request = reader.request
             return { status: :ineligible } unless request
 
-            result = ask(request: request)
+            correlation = view.slice(:conversation_id, :exchange_id)
+            result = ask(request: request, stage: :interpretation, **correlation)
             return { status: :offline, reason: result[:reason] } unless result[:success]
 
             reader.interpret(result: result)
@@ -64,7 +88,7 @@ module Legion
             return { status: :stale } if review && block_given? && !yield
 
             # A reviewer can reject a proposed action but cannot add a new one.
-            proof = ask(request: review) if review
+            proof = ask(request: review, stage: :review, **correlation) if review
             turn = reader.reviewed(result: proof)
             status = proof && !proof[:success] ? :partial : :interpreted
             view.slice(:policy, :revision, :conversation).merge(status: status, reason: proof&.dig(:reason), turn: turn)

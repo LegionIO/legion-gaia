@@ -71,8 +71,8 @@ module Legion
 
         # Human edits invalidate an extraction in flight. A tick updating
         # unrelated personality statistics does not invalidate the utterance.
-        def revision(**)
-          @store.digest(parts: [@scope, @context[:knowledge], @context[:preferences], @context[:pending_removals],
+        def revision(knowledge: @context[:knowledge], **)
+          @store.digest(parts: [@scope, knowledge, @context[:preferences], @context[:pending_removals],
                                 @context[:question], @context[:reference_choice], @context[:clarifications],
                                 @context[:reference_epoch], @context[:suspended_removals],
                                 @context[:clarification_interest]])
@@ -114,6 +114,10 @@ module Legion
           @context[:knowledge] = Legion::Extensions::Agentic::Memory::PartnerKnowledge.observe(
             state: @context[:knowledge], scope: @scope, conversation: conversation, turn: turn, evidence_id: token
           )
+          log.debug do
+            "[gaia] action=stage_knowledge scope=#{@context[:key]} event_id=#{token} claims=#{claims.size} " \
+              "goals=#{goals.size} references=#{references.size} revised=#{changed}"
+          end
           connect_preferences!(token)
           initiative.reconcile!
           apply_feedback(goals, delivered, minimum, token)
@@ -161,6 +165,10 @@ module Legion
             limit: Legion::Settings[:gaia][:learning][:context][:max_recalled]
           )
           eligible = recall.select { |row| relevant?(row, query) && !held?(row[:id]) }
+          log.debug do
+            "[gaia] action=recall scope=#{@context[:key]} candidates=#{recall.size} relevant=#{eligible.size} " \
+              "goals=#{artifacts.size} references=#{ids.size}"
+          end
           { recall: eligible, artifacts: artifacts }
         end
 

@@ -1,12 +1,12 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
 require 'securerandom'
 require 'time'
 require 'legion/extensions/tick/helpers/heartbeat'
 require 'legion/extensions/tick/helpers/timing'
 require 'legion/extensions/agentic/language/dream_review'
 require 'legion/extensions/agentic/homeostasis/settings'
-require 'legion/gaia/tracker_persistence'
 require 'legion/logging/helper'
 
 module Legion
@@ -20,29 +20,27 @@ module Legion
         # A request may select its own due project. It cannot advance a mode,
         # drain a queue, substitute a principal or choose the job destination.
         def request_dream_review(identity:, project: nil, **)
-          return dream_request_result(reason: :not_started) unless begin_heartbeat
-
-          begin
-            return dream_request_result(reason: :router_only) if router_mode?
+          result = with_active_operation(fallback: dream_request_result(reason: :not_started)) do
+            next dream_request_result(reason: :router_only) if router_mode?
 
             Legion::Gaia::Settings.validate!(values: Legion::Settings[:gaia])
-            operation = @scheduled_heartbeat
-            attempt = tick_execution_mutex.synchronize do
-              request_idle_tick(identity: identity, project: project, operation: operation)
-            end
+            source = @scheduled_heartbeat
+            attempt = with_tick_admission { request_idle_tick(identity: identity, project: project, operation: source) }
+            next dream_request_result(reason: :in_flight) unless attempt
+
             job = attempt[:job]
-            return dream_request_result(**attempt) unless job
+            next dream_request_result(**attempt) unless job
 
             release = -> { discard_job(job) }
             submission = Legion::Extensions::Tick::Helpers::Heartbeat.submit_work(
-              operation: operation, release: release, principal: attempt[:principal], **job
+              operation: source, release: release, principal: attempt[:principal], **job
             )
             queued = submission[:success] == true && submission[:status] == :queued
             reason = queued ? :queued : :rejected
             dream_request_result(reason: reason, requested: queued, next_due_at: attempt[:next_due_at])
-          ensure
-            finish_heartbeat
           end
+          log.debug { "[gaia] action=request_dream_review status=#{result[:status]} reason=#{result[:reason]}" }
+          result
         end
 
         private
@@ -84,9 +82,9 @@ module Legion
           return { reason: :contained } unless understand?
 
           return { reason: :disabled } unless dream_review_enabled?
-          unless Legion::Extensions::Tick::Helpers::Heartbeat.ready_for_dream?(operation: operation)
-            return { reason: :scheduler_unavailable }
-          end
+
+          scheduler = Legion::Extensions::Tick::Helpers::Heartbeat
+          return { reason: :scheduler_unavailable } unless scheduler.ready_for_dream?(operation: operation)
 
           scope = { identity: identity, context_key: context_key }
           @registry.restore_idle_context!(clock: clock, **scope)
@@ -94,11 +92,9 @@ module Legion
           return { reason: :stale_dream } unless host && host.idle_clock == clock
 
           target = host.idle_transition
-          unless target[:due] && target[:mode] == :dormant_active
-            return { reason: :transition_pending, next_due_at: next_due_at }
-          end
+          return requested_tick(scope: scope, target: target) if target[:due] && target[:mode] == :dormant_active
 
-          requested_tick(scope: scope, target: target)
+          { reason: :transition_pending, next_due_at: next_due_at }
         end
 
         def requested_tick(scope:, target:)
@@ -115,12 +111,14 @@ module Legion
         end
 
         def bind_dream_operations
-          @dream_operations = {}
-          Legion::Extensions::Agentic::Language.bind_dream_review!(handler: method(:review_dream))
+          @dream_operations = Concurrent::AtomicReference.new({}.freeze)
+          @dream_handler = method(:with_dream_context)
+          Legion::Extensions::Agentic::Language.bind_dream_review!(handler: @dream_handler)
         end
 
         def unbind_dream_operations
-          Legion::Extensions::Agentic::Language.bind_dream_review!(handler: nil)
+          Legion::Extensions::Agentic::Language.unbind_dream_review!(handler: @dream_handler)
+          @dream_handler = nil
           @dream_operations = nil
         end
 
@@ -136,14 +134,15 @@ module Legion
         end
 
         def activity_runtime(identity:, context_key:, **)
-          task = @dream_operations&.values&.find do |item|
+          tasks = @dream_operations&.get || {}
+          task = tasks.each_value.find do |item|
             item[:identity] == identity && item[:context_key] == context_key &&
               item[:deadline] > ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
           end
           options = Legion::Settings[:gaia][:learning]
           dream = task[:running] ? :running : :queued if task
           reasoning = dream_review_enabled? && options[:understand_conversations]
-          { dream: dream, operation: @goal_wake&.dig(:id), offline: !Legion::Gaia::Mind::Reasoning.enabled?,
+          { dream: dream, operation: goal_wake&.dig(:id), offline: !Legion::Gaia::Mind::Reasoning.enabled?,
             disabled: !options[:prepare_on_idle] || !private_capability?(capability: :learn),
             reason: reasoning && private_capability?(capability: :reason),
             pursue: options[:pursue_goals] && private_capability?(capability: :pursue) }
@@ -151,74 +150,90 @@ module Legion
 
         def dream_in_flight?(identity:, context_key:, **)
           now = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-          @dream_operations.delete_if { |_, task| !task[:running] && task[:deadline] <= now }
-          @dream_operations.any? do |_, task|
-            task[:identity] == identity && task[:context_key] == context_key
+          @dream_operations.get.any? do |_, task|
+            task[:identity] == identity && task[:context_key] == context_key &&
+              (task[:running] || task[:deadline] > now)
           end
         end
 
         def reserve_dream(host:, context:, result:, **)
           dream = context.fetch(:dream)
           return unless dream[:selection] && host.awaiting_dream?(tick_number: result[:tick_number])
-          return if dream_in_flight?(identity: context[:identity], context_key: context[:context_key])
-          return if @dream_operations.size >= Legion::Settings[:gaia][:tick][:signal_capacity]
 
           lease = Legion::Settings[:extensions][:agentic][:homeostasis][:idle_budget][:lease_seconds]
           return unless lease.is_a?(Integer) && lease.positive?
 
-          deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) + lease
+          now = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
           revision = @mind_store.digest(parts: dream.except(:defer, :selection))
-          id = SecureRandom.hex(32).freeze
-          @dream_operations[id] = context.slice(:identity, :context_key).merge(
-            boot: @started_at, host: host, tick: result[:tick_number], deadline: deadline,
+          reservation = context.slice(:identity, :context_key).merge(
+            boot: @started_at, host: host, tick: result[:tick_number], deadline: now + lease,
             revision: revision, selection: dream[:selection]
-          )
-          id
+          ).freeze
+          publish_dream(reservation: reservation, now: now)
+        end
+
+        # Publication may retry. Keep all host calls and side effects outside it.
+        def publish_dream(reservation:, now:)
+          capacity = Legion::Settings[:gaia][:tick][:signal_capacity]
+          id = SecureRandom.hex(32).freeze
+          scope = reservation.slice(:identity, :context_key)
+          published = @dream_operations.update do |tasks|
+            live = tasks.reject { |_, task| !task[:running] && task[:deadline] <= now }
+            occupied = live.any? { |_, task| task.slice(:identity, :context_key) == scope }
+            next live.freeze if live.size >= capacity || occupied
+
+            live.merge(id => reservation).freeze
+          end
+          return id if published[id].equal?(reservation)
+
+          reason = published.size >= capacity ? :capacity : :in_flight
+          log.debug { "[gaia] action=reserve_dream status=deferred tick=#{reservation[:tick]} reason=#{reason}" }
+          nil
         end
 
         def dream_job(result:, **)
           id = result[:dream_operation_id]
-          { kind: :dream, operation_id: id } if id && @dream_operations.key?(id)
+          { kind: :dream, operation_id: id } if id && @dream_operations.get.key?(id)
         end
 
-        def discard_dream(operation_id:, **)
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            task = @dream_operations&.fetch(operation_id, nil)
-            @dream_operations.delete(operation_id) if task && !task[:running]
+        def discard_dream(operation_id:, claim: nil, **)
+          @dream_operations&.update do |tasks|
+            task = tasks[operation_id]
+            next tasks unless task && (claim ? task.equal?(claim) : !task[:running])
+
+            tasks.except(operation_id).freeze
           end
           nil
         end
 
-        def review_dream(operation_id:, **)
-          return { success: false, status: :inactive } unless begin_heartbeat
-
-          lock = Legion::Gaia::TrackerPersistence.write_lock
-          begin
-            task = lock.synchronize { claim_dream(operation_id: operation_id) }
+        def with_dream_context(operation_id:, **)
+          with_active_operation(fallback: { success: false, status: :inactive }) do
+            task = claim_dream(operation_id: operation_id)
             return { success: false, status: :stale } unless task
 
-            context = lock.synchronize { current_dream_context(task: task) }
+            context = current_dream_context(task: task)
             return unavailable_dream(task: task) unless context
 
-            # Neither the heartbeat mutex nor the tracker monitor spans
-            # the ordinary narrator's model request.
-            handler = @registry.phase_handlers_for(identity: task[:identity])[:dream_narration]
-            return { success: false, status: :deferred } unless handler
+            narrator = @registry.phase_handlers_for(identity: task[:identity])[:dream_narration]
+            return { success: false, status: :deferred } unless narrator
 
-            narration = handler.call(state: nil, signals: [], prior_results: task[:selection], **context)
-            lock.synchronize { finish_dream(task: task, context: context, narration: narration) }
+            commit = ->(narration:) { finish_dream(task: task, context: context, narration: narration) }
+            yield narrator: narrator, context: context, selection: task[:selection], commit: commit
           ensure
-            lock.synchronize { @dream_operations.delete(operation_id) } if task
-            finish_heartbeat
+            discard_dream(operation_id: operation_id, claim: task) if task
           end
         end
 
         def claim_dream(operation_id:)
-          task = @dream_operations&.fetch(operation_id, nil)
+          operations = @dream_operations
+          task = operations&.get&.fetch(operation_id, nil)
           return unless task && !task[:running]
 
-          task[:running] = true
-          task
+          claim = task.merge(running: true).freeze
+          published = operations.update do |tasks|
+            tasks[operation_id].equal?(task) ? tasks.merge(operation_id => claim).freeze : tasks
+          end
+          claim if published[operation_id].equal?(claim)
         end
 
         def unavailable_dream(task:)

@@ -30,6 +30,57 @@ RSpec.describe Legion::Gaia::BehavioralSynapse do
     expect(described_class.for(identity: 'alice', domain: 'tone')[:confidence]).to eq(0.7)
   end
 
+  it 'grades independent directives during a confidence callback and acknowledges a replay exactly once' do
+    tone = described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'warm', origin: 'explicit')
+    format = described_class.crystallize(identity: 'alice', domain: 'format', directive: 'plain', origin: 'explicit')
+    revision = described_class.dirty_revision
+    evidence = { identity: 'alice', id: tone[:id], receipt_id: 'a' * 64, sequence: 1, outcome: :success }
+    other = evidence.merge(id: format[:id], receipt_id: 'b' * 64, outcome: :failure)
+    confidence = Legion::Extensions::Synapse::Helpers::Confidence
+    allow(confidence).to receive(:adjust).and_wrap_original do |method, **args|
+      if args[:event] == :success
+        expect(described_class.record_outcome(**evidence)).to eq(found: false, reason: :in_progress)
+        expect(described_class.record_outcome(**other)).to include(consecutive_failures: 1, replayed: false)
+        expect(described_class.for(identity: 'alice', domain: 'tone')).to include(consecutive_successes: 0)
+      end
+      method.call(**args)
+    end
+
+    expect(described_class.record_outcome(**evidence)).to include(consecutive_successes: 1, replayed: false)
+    expect(described_class.record_outcome(**evidence)).to include(consecutive_successes: 1, replayed: true)
+    expect(confidence).to have_received(:adjust).twice
+    expect(described_class.dirty_revision).to eq(revision + 2)
+    described_class.mark_clean!(revision: revision)
+    expect(described_class.dirty?).to be(true)
+  end
+
+  it 'discards an interrupted grade after erasure instead of recreating the directive' do
+    entry = described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'warm', origin: 'explicit')
+    confidence = Legion::Extensions::Synapse::Helpers::Confidence
+    allow(confidence).to receive(:adjust).and_wrap_original do |method, **args|
+      Legion::Gaia::BondRegistry.record_bond_state!(identity: 'alice', state: :terminating)
+      expect(described_class.erase_partner!(identity: 'alice')).to eq(1)
+      method.call(**args)
+    end
+    result = described_class.record_outcome(id: entry[:id], identity: 'alice', outcome: :failure)
+    expect(result).to eq(found: false)
+    expect(described_class.erase_partner!(identity: 'alice')).to eq(0)
+    expect(described_class.to_apollo_entries).to be_empty
+  end
+
+  it 'keeps a new instruction when an older hydration finishes late' do
+    scope = { identity: 'alice', domain: 'tone', origin: 'explicit' }
+    described_class.crystallize(**scope, directive: 'warm')
+    rows = described_class.to_apollo_entries
+    store = double('local store')
+    allow(store).to receive(:gaia_entries) do
+      described_class.crystallize(**scope, directive: 'formal')
+      { success: true, results: rows }
+    end
+    expect(described_class.from_apollo(store: store)).to be(true)
+    expect(described_class.for(identity: 'alice', domain: 'tone')).to include(directive: 'formal')
+  end
+
   it 'dampens repeatedly rejected behavior instead of strengthening the rejected directive' do
     entry = described_class.crystallize(identity: 'alice', domain: 'tone', directive: 'warm', origin: 'explicit')
     3.times { described_class.record_outcome(id: entry[:id], identity: 'alice', outcome: :failure) }

@@ -20,31 +20,38 @@ module Legion
         end
 
         def refresh_bootstrap(**)
-          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
-            return { success: false, reason: :unavailable } unless started? && !router_mode?
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
+          unavailable = { success: false, reason: :unavailable }
+          result = with_active_operation(fallback: unavailable) do
+            next unavailable if router_mode?
 
             store = @mind_store
-            unless @persistence_ready && current_mind_store?(store: store)
-              Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { nil }
-              return { success: false, reason: :storage_unavailable }
-            end
+            failure = { success: false, reason: :storage_unavailable }
+            next failure unless bootstrap_ready?(store: store)
 
-            Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { installation_checks(store: store) }
             # Store binding survives a temporary learning pause. Reading any
             # contact still requires the current private read grant.
-            Legion::Gaia::BondRegistry.restore_familiarity!(store: store)
+            next failure unless Legion::Gaia::BondRegistry.restore_familiarity!(store: store)
+            next failure unless bootstrap_ready?(store: store)
+
             if mind && private_capability?(capability: :read)
               Legion::Gaia::BondRegistry.all_bonds.each { |entry| calibration_runner_for(identity: entry[:identity]) }
             end
             progress = Legion::Extensions::Coldstart::Runners::Coldstart.begin_imprint
-            if progress[:success] && mind && private_capability?(capability: :read)
+            if progress[:success] && bootstrap_ready?(store: store) && mind && private_capability?(capability: :read)
               progress = progress.merge(restored: restore_owners)
               restore_idle_clocks if @registry.tick_host
               @mind.recover_exposures
               recover_feedback
             end
-            progress
+            bootstrap_ready?(store: store) ? progress : failure
           end
+          elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+          log.info do
+            "[gaia] action=refresh_bootstrap success=#{result[:success]} firmware_loaded=#{result[:firmware_loaded]} " \
+              "reason=#{result[:reason]} duration_ms=#{elapsed}"
+          end
+          result
         rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
           handle_exception(e, level: :warn, operation: :refresh_bootstrap)
           { success: false, reason: :storage_unavailable }
@@ -83,6 +90,7 @@ module Legion
           erased = Legion::Extensions::Knowledge::Helpers::ApprovalFile.new.erase_owner!(
             agent_id: store.agent_id, owner: key
           )
+          log.debug { "[gaia] action=erase_source_approvals erased=#{erased == true}" }
           { erased: erased == true, durable: erased == true }
         end
 
@@ -100,7 +108,15 @@ module Legion
             agent_id: agent, scope: scope, path: path, approved: true, purpose: purpose, sha256: sha256,
             expires_at: expires_at
           )
-          row if agent == @agent_id && scope == bootstrap_scope(identity: identity, project: project)
+          candidate = row if agent == @agent_id && scope == bootstrap_scope(identity: identity, project: project)
+          if candidate
+            log.info do
+              "[gaia] action=source_approval status=prepared purpose=#{purpose} document_id=#{row[:document_id]}"
+            end
+          else
+            log.warn("[gaia] action=source_approval status=unavailable purpose=#{purpose}")
+          end
+          candidate
         end
 
         private
@@ -122,11 +138,23 @@ module Legion
             started? && @persistence_ready && current_mind_store?(store: store) &&
               private_capability?(capability: capability) && !identity_lifecycle_blocked?(identity: identity)
           end
-          return unless @mind_store
+          # Bind once per boot. Concurrent refreshes must not replace the proof
+          # of an in-flight imprint or reinstall a verifier during shutdown.
+          installation_store = @mind_store
+          Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with do
+            installation_checks(store: installation_store)
+          end
+          unless @mind_store
+            log.warn('[gaia] action=initialize_mind status=unavailable reason=no_store')
+            return
+          end
 
           @agent_id = @mind_store.agent_id
           @containment_ready = Legion::Extensions::Extinction::Containment.prepare!
-          return unless @containment_ready
+          unless @containment_ready
+            log.warn('[gaia] action=initialize_mind status=unavailable reason=containment_not_ready')
+            return
+          end
 
           # A live pause hides the working mind without losing its grants,
           # owner or history. Erasure must still be able to reach the store.
@@ -151,9 +179,13 @@ module Legion
           { scope: :installation, firmware_loaded: false, reason: :storage_unavailable }
         end
 
+        def bootstrap_ready?(store:)
+          started? && !router_mode? && @persistence_ready && current_mind_store?(store: store) &&
+            Legion::Gaia::BondRegistry.lifecycle_ready?
+        end
+
         def installation_checks(store:)
-          return unless started? && !router_mode? && current_mind_store?(store: store) && @persistence_ready
-          return unless mind && Legion::Gaia::BondRegistry.lifecycle_ready?
+          return unless bootstrap_ready?(store: store) && mind
 
           containment = Legion::Extensions::Extinction::Containment.status(agent_id: @agent_id)
           safe = containment[:available] && containment[:level].zero? && private_capability?(capability: :learn)
@@ -187,6 +219,10 @@ module Legion
             totals.merge!(summary) { |_key, previous, count| previous + count } if summary
           rescue Legion::Gaia::Mind::Store::InvalidSnapshot => e
             handle_exception(e, level: :warn, operation: :restore_owner)
+          end
+          log.debug do
+            "[gaia] action=restore_owners candidates=#{bonds.size} profiles=#{totals[:profiles]} " \
+              "preferences=#{totals[:preferences]} references=#{totals[:references]}"
           end
           totals
         end

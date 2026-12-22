@@ -105,6 +105,44 @@ RSpec.describe Legion::Gaia::BondRegistry do
     end
   end
 
+  it 'discards a delayed snapshot if the owner is erased during deserialization' do
+    allow(Legion::Gaia).to receive(:agent_id).and_return('primary')
+    described_class.register(identity: 'reader', bond: :partner, strength: 0.8)
+    rows = described_class.to_apollo_entries
+    store = double('private store', gaia_entries: { success: true, results: rows })
+    allow(described_class).to receive(:deserialize_bond).and_wrap_original do |method, **args|
+      value = method.call(**args)
+      described_class.record_bond_state!(identity: 'reader', state: :terminating)
+      described_class.erase_partner!(identity: 'reader')
+      value
+    end
+    expect(described_class.from_apollo(store: store)).to be(true)
+    expect(described_class.terminating?(identity: 'reader')).to be(true)
+    expect(described_class.entry(identity: 'reader')).to be_nil
+    expect(described_class.to_apollo_entries).to be_empty
+  end
+
+  it 'does not let a delayed lifecycle read reopen a newer failed hydration' do
+    store = double('private store')
+    allow(store).to receive(:gaia_entries) do
+      expect(described_class.hydrate_lifecycle(store: nil)).to be(false)
+      { success: true, results: [] }
+    end
+    expect(described_class.hydrate_lifecycle(store: store)).to be(false)
+    expect(described_class.lifecycle_ready?).to be(false)
+    expect(described_class.register(identity: 'reader', bond: :partner)).to be_nil
+  end
+
+  it 'rechecks the barrier when an owner is revoked during a private owner lookup' do
+    described_class.record_bond_state!(identity: 'other', state: :revoked)
+    allowed = described_class.authorized_owner? do |identity|
+      described_class.record_bond_state!(identity: 'reader', state: :revoked)
+      identity == 'reader'
+    end
+    expect(allowed).to be(false)
+    expect(described_class.blocked?(identity: 'reader')).to be(true)
+  end
+
   it 'propagates programmer errors without reopening the relationship when hydration is interrupted' do
     store = double('private store')
     allow(store).to receive(:gaia_entries).and_raise(ArgumentError, 'unknown keyword')
