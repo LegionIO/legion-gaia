@@ -4,6 +4,7 @@ require 'time'
 require 'legion/json'
 require 'legion/logging/helper'
 require 'legion/gaia/tracker_persistence'
+require 'legion/gaia/mind/bond_evidence'
 
 module Legion
   module Gaia
@@ -12,9 +13,11 @@ module Legion
       include Legion::Logging::Helper
 
       def to_apollo_entries(**)
+        readable = familiarity_readable?
         @mutex.synchronize do
           @bonds.values.filter_map do |value|
-            next if blocked?(identity: value[:identity])
+            next if value[:awaiting_evidence] || blocked?(identity: value[:identity])
+            next if value[:automatic] && !readable
 
             Legion::Gaia::TrackerPersistence.snapshot_entry(
               identity: value[:identity], payload: value, tags: Legion::Gaia::BondRegistry::TO_APOLLO_TAGS,
@@ -37,6 +40,28 @@ module Legion
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.bond_registry.from_apollo')
         false
+      end
+
+      # A privacy barrier must be checked before reading any owner snapshot.
+      # Unknown owner digests stay opaque until that person next appears.
+      def restore_familiarity!(store:, **)
+        return unless Legion::Gaia.current_mind_store?(store: store)
+
+        readable = familiarity_readable?(store: store)
+        identities = @mutex.synchronize do
+          @familiarity_store = store
+          @bonds.each_value { |value| value[:awaiting_evidence] = true if value[:automatic] }
+          readable ? @bonds.keys : []
+        end
+        identities.each { |identity| recover_familiarity(identity: identity, store: store) }
+      end
+
+      def observe_committed!(identity:, event_id:, generation:, channel_id:, channel_identity:, **)
+        store = @mutex.synchronize { @familiarity_store }
+        return unless store && event_id && generation
+
+        recover_familiarity(identity: identity, store: store, event_id: event_id, generation: generation,
+                            channel_id: channel_id, channel_identity: channel_identity)
       end
 
       def hydrate_lifecycle(store:, **)
@@ -77,6 +102,82 @@ module Legion
 
       private
 
+      # Containment reads its own store. Never perform that read under the
+      # registry mutex, even when a previously earned score is cached.
+      def familiarity_readable?(store: @familiarity_store)
+        store && Legion::Gaia.current_mind_store?(store: store) &&
+          Legion::Gaia.mind && Legion::Gaia.private_capability?(capability: :read)
+      end
+
+      def snapshot(value:, **)
+        return if !value || value[:awaiting_evidence]
+
+        result = value.transform_values { |item| item.is_a?(String) || item.is_a?(Time) ? item.dup : item }
+        if result[:automatic]
+          result[:strength] = Legion::Gaia::Mind::BondEvidence.projected_strength(
+            strength: result[:strength], last_reinforced: result[:last_reinforced]
+          )
+          Legion::Gaia::Mind::BondEvidence.project!(value: result)
+        end
+        result
+      end
+
+      def recover_familiarity(identity:, store:, event_id: nil, generation: nil, channel_id: nil, channel_identity: nil)
+        return unless Legion::Gaia::Mind::Store.valid_id?(value: identity) && !blocked?(identity: identity)
+        return unless familiarity_readable?(store: store)
+
+        state = store.read(identity: identity)
+        evidence = state&.dig(:bond_evidence)
+        return unless evidence
+        return if event_id && (event_id != evidence[:last_event] || generation != state[:generation])
+
+        project_evidence!(identity: identity, evidence: evidence, generation: state.fetch(:generation), store: store,
+                          channel_id: channel_id, channel_identity: channel_identity)
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :warn, operation: :restore_familiarity)
+        nil
+      end
+
+      def project_evidence!(identity:, evidence:, generation:, store:, channel_id:, channel_identity:)
+        identity = identity.to_s.dup.freeze
+        @mutex.synchronize do
+          return nil if blocked?(identity: identity) || !store.equal?(@familiarity_store)
+
+          value = @bonds[identity]
+          value = nil if value && value[:automatic] && value[:observation_generation] != generation
+          return snapshot(value: value) if projected?(value: value, revision: evidence.fetch(:revision))
+
+          value ||= registration_attributes.merge(identity: identity, bond: :unknown,
+                                                  role: :unknown, since: Time.at(evidence.fetch(:last_reinforced)).utc)
+          value.delete(:awaiting_evidence)
+          prior = value.dup
+          apply_evidence!(value: value, evidence: evidence, generation: generation)
+          value[:last_channel] = channel_id.to_sym if channel_id
+          value[:preferred_channel] ||= channel_id&.to_sym
+          value[:channel_identity] ||= channel_identity&.to_s&.dup
+          @bonds[identity] = value
+          @revision += 1 unless value == prior
+          snapshot(value: value)
+        end
+      end
+
+      def projected?(value:, revision:)
+        value && !value[:awaiting_evidence] && value[:observation_revision].to_i >= revision
+      end
+
+      def apply_evidence!(value:, evidence:, generation:)
+        revision = evidence.fetch(:revision)
+        value[:automatic] = true if value[:bond] == :unknown
+        value[:observation_revision] = revision
+        value[:observation_generation] = generation
+        value[:last_reinforced] = Time.at(evidence.fetch(:last_reinforced)).utc
+        value[:reinforcement_count] = value[:automatic] ? revision : [revision, value[:reinforcement_count]].max
+        return unless value[:automatic]
+
+        value[:strength] = evidence.fetch(:strength)
+        Legion::Gaia::Mind::BondEvidence.project!(value: value)
+      end
+
       def lifecycle_states(records:)
         ordered = records.sort_by { |row| Legion::Gaia::TrackerPersistence.record_order(entry: row) }
         ordered.each_with_object({}) do |row, result|
@@ -96,6 +197,9 @@ module Legion
         return if blocked?(identity: value[:identity])
 
         value = deserialize_bond(value: value, created_at: row[:created_at])
+        # Automatic scores are never credentials. A snapshot only supplies the
+        # lookup identity until the current private generation corroborates it.
+        value[:awaiting_evidence] = true if value[:automatic]
         @mutex.synchronize { @bonds[value[:identity]] = value }
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.bond_registry.restore_entry')
@@ -126,11 +230,22 @@ module Legion
         value[:last_reinforced] = bond_time(value: value[:last_reinforced]) if value[:last_reinforced]
         value[:strength] = Float(value[:strength] || 0, exception: false)
         value[:reinforcement_count] = Integer(value[:reinforcement_count] || 0, exception: false)
+        validate_evidence!(value: value)
+        value
+      end
+
+      def validate_evidence!(value:)
+        if value.key?(:observation_revision)
+          revision = value[:observation_revision]
+          valid = revision.is_a?(Integer) && revision.positive? && value[:last_reinforced]
+          raise IOError, 'invalid bond revision' unless valid
+        end
+        if value.key?(:automatic) && (value[:automatic] != true || !value[:observation_revision])
+          raise IOError, 'invalid learned bond'
+        end
         unless value[:strength]&.between?(0.0, 1.0) && value[:reinforcement_count] && value[:reinforcement_count] >= 0
           raise IOError, 'invalid bond evidence'
         end
-
-        value
       end
     end
   end

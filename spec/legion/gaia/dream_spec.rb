@@ -21,7 +21,7 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
       expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
       prompts << Legion::JSON.load(message)
       pending.shift&.call
-      double(message: { content: replies.shift })
+      narration(text: replies.shift)
     end
   end
 
@@ -37,7 +37,10 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     now = Time.now.utc
     allow(Time).to receive(:now) { now }
     turn = 'For releases, always check rollback first.'
-    expect(submit(text: turn)).to include(identity: person, mode: :full_active)
+    active = submit(text: turn)
+    expect(active).to include(identity: person, mode: :full_active)
+    expect(active.dig(:results, :procedural_check)).to include(scope: :installation, status: :completed)
+    expect(active.dig(:results, :procedural_check).keys & %i[identity context_key principal_id]).to be_empty
     expect(described_class.heartbeat).to include(identity: nil)
     now += Legion::Settings[:extensions][:tick][:active_timeout]
     expect(described_class.heartbeat).to include(identity: person, mode: :sentinel)
@@ -45,8 +48,12 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     now += Legion::Settings[:extensions][:tick][:sentinel_to_dream_threshold]
     replies << 'I want to see what the old reader makes of a new record.'
     result = dream(force: false)
-    expect(result).to include(identity: person, conversation_id: nil)
+    expect(result).to include(identity: person, conversation_id: nil, scheduled_mode: :dormant_active, mode: :dormant)
     expect(result[:phases_scheduled]).to include(:dream_narration)
+    expect(result[:phases_scheduled]).not_to include(:procedural_check)
+    host = described_class.registry.tick_host_for(identity: person)
+    expect(host.tick_status).to include(last_dream_completed_at: now, last_dream_deferred_at: nil)
+    expect(host.acknowledge_dream(tick_number: result.fetch(:tick_number))).to eq(success: false, reason: :stale_dream)
     expect(result.dig(:results, :knowledge_promotion, :reason)).to eq(:private_promotion_unsupported)
     expect(result.dig(:results, :dream_reflection)).to include(source: :mechanical)
     expect(result.dig(:results, :dream_narration)).to include(source: :llm)
@@ -65,7 +72,12 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     replies.push('An old reader might reject the new format.', 'The upgrade needs an old record.',
                  'Try a mixed release.')
     expect(dream[:identity]).to eq(person)
+    first_host = described_class.registry.tick_host_for(identity: person)
+    other_host = described_class.registry.tick_host_for(identity: other)
+    expect(first_host.idle_clock[:last_dream_completed_at]).to be_an(Integer)
+    expect(other_host.idle_clock[:last_dream_completed_at]).to be_nil
     expect(dream(user: other)[:identity]).to eq(other)
+    expect(other_host.idle_clock[:last_dream_completed_at]).to be_an(Integer)
     expect(dream[:identity]).to eq(person)
     expect(prompts.map do |data|
       data[:previous_narrations]
@@ -79,7 +91,8 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
   it 'checks the last relevant verified outcome without treating proposed work as completed' do
     submit(text: 'For releases, always check rollback first.')
     described_class.record_method_outcome(identity: person, task: task, focus: 'rollback',
-                                          method: 'fixture_replay', success: false, evidence_id: 'example-1')
+                                          method: 'fixture_replay', success: false, evidence_id: 'example-1',
+                                          source: 'verified', verified: true)
     dream
     expect(prompts.first.dig(:current,
                              :outcomes)).to contain_exactly(a_string_including('fixture', 'missed', 'rollback'))
@@ -118,7 +131,7 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     expect(prompts.first.dig(:current, :next_checks)).not_to eq(prompts.last.dig(:current, :next_checks))
   end
 
-  it 'resumes the last learned project for each person without replaying a signal or sharing clocks' do
+  it 'resumes each learned project for two people without replaying a signal or sharing clocks' do
     now = Time.now.utc
     allow(Time).to receive(:now) { now }
     submit(text: 'For releases, always check rollback first.', project: 'blue')
@@ -131,24 +144,38 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     expect(described_class.heartbeat[:identity]).to be_nil
     restart
     expect(described_class.sensory_buffer).to be_empty
-    2.times { described_class.heartbeat }
+    4.times { described_class.heartbeat }
     expect(described_class.registry.tick_host_for(identity: person).tick_status[:mode]).to eq(:sentinel)
     expect(described_class.registry.tick_host_for(identity: other).tick_status[:mode]).to eq(:full_active)
     now += 10
     2.times { described_class.heartbeat }
     now += timing[:sentinel_to_dream_threshold]
-    owners = 2.times.map do
+    replies.push('Check the previous reader against a current record.',
+                 'Compare both readers on the same fixture.',
+                 'Test the new reader against an older record.')
+    reviewed = 4.times.filter_map do
       result = dream(force: false)
-      expected, excluded = result[:identity] == person ? %w[upgrade rollback] : %w[rollback upgrade]
+      next unless result[:identity]
+
+      expect(result.dig(:results, :dream_narration, :success)).to be(true)
+      expect(result.dig(:results, :dream_narration, :source)).to eq(:llm)
       expect(prompts.last[:previous_narrations]).to be_empty
-      expect(Legion::JSON.dump(prompts.last)).to include(expected)
-      expect(Legion::JSON.dump(prompts.last)).not_to include(excluded)
-      result[:identity]
+      checks = %w[upgrade rollback].select { |focus| Legion::JSON.dump(prompts.last).include?(focus) }
+      expect(checks.size).to eq(1)
+      [result[:identity], checks.first]
     end
-    expect(owners).to contain_exactly(person, other)
-    expect(prompts.size).to eq(2)
+    expect(reviewed).to contain_exactly([person, 'rollback'], [person, 'upgrade'], [other, 'rollback'])
+    expect(prompts.size).to eq(3)
     restart
-    2.times { expect(described_class.heartbeat[:identity]).to be_nil }
+    4.times { expect(described_class.heartbeat[:identity]).to be_nil }
+    store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+    [[person, 'blue'], [person, 'green'], [other, 'green']].each do |id, project|
+      key = store.digest(parts: ['project', project])
+      clock = described_class.registry.tick_host_for(identity: id, context_key: key).idle_clock
+      expect(clock).to include(last_dream_completed_at: an_instance_of(Integer), last_dream_deferred_at: nil)
+    end
+    expect(report(user: person)[:observations]).to eq(2)
+    expect(report(user: other)[:observations]).to eq(1)
   end
 
   it 'abandons an in-flight narration when input arrives and leaves no stale journal entry' do
@@ -158,9 +185,22 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     end
     replies << 'This answer became stale.'
     expect(dream).to eq(status: :skipped, reason: :stale_dream)
+    expect(described_class.registry.tick_host_for(identity: person).idle_clock)
+      .to include(last_dream_completed_at: nil, last_dream_deferred_at: an_instance_of(Integer))
     expect(described_class.heartbeat[:identity]).to be_nil
     dream
     expect(prompts.last[:previous_narrations]).to be_empty
+  end
+
+  it 'keeps a narration deferred when the scoped journal is disabled before the append' do
+    submit(text: 'For releases, always check rollback first.')
+    replies << 'Try reading an old record.'
+    Legion::Settings.with_overlay(extensions: { agentic: { language: { narrator: { max_journal_size: 0 } } } }) do
+      expect(dream.dig(:results, :dream_narration)).to include(success: false, status: :deferred,
+                                                               reason: :uncommitted_journal)
+    end
+    expect(described_class.registry.tick_host_for(identity: person).idle_clock)
+      .to include(last_dream_completed_at: nil, last_dream_deferred_at: an_instance_of(Integer))
   end
 
   it 'retains Tick’s backoff after an interrupted dream and propagates the original error' do

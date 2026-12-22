@@ -28,14 +28,11 @@ module Legion
           return { preferences: [], directives: [] } unless state
 
           turn = @turns[turn_key(identity, conversation_id, exchange_id)]
-          # A verified retry may outlive the in-memory turn. Read only the
-          # original project's current preferences, without replaying input.
-          if context_key
-            return unless state[:contexts].any? { |context| context[:key] == context_key }
-            return if turn && turn[:key] != context_key
-          end
-          key = turn&.dig(:key) || context_key || Legion::Gaia::Mind::Experience::GLOBAL
-          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: key)
+          key = projection_key(state: state, turn: turn, context_key: context_key)
+          return unless key
+
+          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: key,
+                                                       references: method(:references_for))
           seeds = mesh_preferences(identity)
           partner = profile.partnership
           evidence = partner.recalled(turn: turn, conversation: turn&.dig(:conversation))
@@ -43,9 +40,16 @@ module Legion
           preferences = resolved[:preferences]
           items = answer_context(turn, resolved[:recall], evidence[:artifacts])
           items = [] if turn&.dig(:withdrawal)
-          prompt = optional_question(partner, turn) if items.empty?
+          dialogue = state[:history_epoch] || state[:generation]
+          unless items.any? { |item| item[:kind] == 'artifact' }
+            if context_key && !turn
+              retry_turn = partner.retry_prompt_context(conversation_id: conversation_id, exchange_id: exchange_id)
+            end
+            prompt = optional_prompt(profile: profile, turn: turn || retry_turn, identity: identity,
+                                     conversation_id: conversation_id, dialogue: dialogue)
+          end
           items << prompt if prompt
-          { scope: profile.context[:key], dialogue_scope: state[:history_epoch] || state[:generation],
+          { scope: profile.context[:key], dialogue_scope: dialogue, revision: partner.revision,
             preferences: as_slots(preferences, identity), items: items,
             directives: directions_for(profile, turn, preferences) }
         end
@@ -80,6 +84,15 @@ module Legion
 
         private
 
+        # A scoped retry can read only its original project's current evidence.
+        def projection_key(state:, turn:, context_key:)
+          if context_key
+            return unless state[:contexts].any? { |context| context[:key] == context_key }
+            return if turn && turn[:key] != context_key
+          end
+          turn&.dig(:key) || context_key || Legion::Gaia::Mind::Experience::GLOBAL
+        end
+
         def directions_for(profile, turn, preferences)
           directions = preferences.filter_map { |domain, preference| preference_direction(domain, preference) }
           if turn
@@ -90,15 +103,28 @@ module Legion
           directions.compact.first(limit).map { |direction| direction.merge(scope: profile.context[:key]) }
         end
 
-        def optional_question(partner, turn)
+        def optional_prompt(profile:, turn:, identity:, conversation_id:, dialogue:)
           return unless turn
+          if turn[:hold_capacity]
+            return { kind: 'withdrawal',
+                     text: 'The review queue is full. Use is suspended. Review this in owner controls.' }
+          end
           if turn[:withdrawal]
             return { kind: 'withdrawal',
                      text: 'Paused. Confirm deletion in owner controls. A chat reply cannot erase this record.' }
           end
 
-          partner.clarification(turn: turn, conversation: turn[:conversation],
-                                enabled: Legion::Settings[:gaia][:learning][:ask_for_confirmation])
+          partner = profile.partnership
+          transition = partner.milestone(input_id: turn[:input_id])
+          return transition if transition&.dig(:kind) == 'graduation'
+
+          question = partner.clarification(turn: turn, conversation: turn[:conversation], imprint: profile.imprint)
+          return question if question
+          return transition if transition
+          return if turn[:clarification]
+
+          Legion::Gaia::ResponseAttribution.growth_prompt(identity: identity, conversation_id: conversation_id,
+                                                          context_key: profile.context[:key], dialogue_scope: dialogue)
         end
 
         def answer_context(turn, recall, artifacts)
@@ -113,6 +139,8 @@ module Legion
         end
 
         def mesh_preferences(identity)
+          return [] if @installation && !Legion::Gaia.private_capability?(capability: :mesh)
+
           runner = @registry&.runner_instances_for(identity: identity)&.dig(:Memory_Traces)
           return [] unless runner
 

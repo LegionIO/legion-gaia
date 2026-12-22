@@ -1,37 +1,82 @@
 # frozen_string_literal: true
 
 require 'legion/apollo/local/reference'
+require 'legion/extensions/coldstart/helpers/reference'
+require 'legion/extensions/knowledge/helpers/approved_sources'
 require 'legion/extensions/knowledge/helpers/local_reference'
 require 'legion/extensions/apollo/helpers/reference_evidence'
 require 'legion/logging/helper'
 require 'legion/gaia/settings'
+require 'legion/gaia/mind/reconsideration'
 
 module Legion
   module Gaia
     class Mind
-      # Volatile, explicit grants from a trusted local caller. Neither language
-      # interpretation nor a model tool can approve access to a file or a corpus.
+      # Only trusted in-process approvals and exact, current operator bindings
+      # authorize a lookup. Neither a turn nor a tool can designate a file.
       module References
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::Reconsideration
+
+        def bootstrap_scope(identity:, project: nil, **)
+          reference_partner(identity, project, empty: true)&.reference_scope
+        end
+
+        def bootstrap_owner(identity:, project: nil, **)
+          return { success: false, reason: :invalid_scope } unless valid_project?(project)
+
+          # A trusted personal boot may initialize the private context. It
+          # contributes neither a human event nor evidence for a preference.
+          result = @store.update(identity: identity) do |state|
+            size = state[:contexts].size
+            profile = experience(state, project)
+            next { recorded: false, reason: :project_capacity } unless profile
+
+            { recorded: state[:contexts].size > size, success: true, scope: profile.partnership.reference_scope,
+              imprint: profile.imprint, observations: state[:observations], context_key: profile.context[:key] }
+          end
+          return { success: false, reason: result[:reason] } unless result[:success]
+
+          grants = references_for(owner: @store.owner_key(identity: identity), scope: result[:scope])
+          key = result.delete(:context_key)
+          reconsider_owner(identity: identity, context_key: key) if result[:observations].positive?
+          result.except(:recorded).merge(preferences: mesh_preferences(identity).size, references: grants.size)
+        end
+
+        def restore_owner(identity:, **)
+          state = @store.read(identity: identity)
+          return unless state
+
+          references = state[:contexts].sum do |context|
+            reconsider_context(identity, state, context)
+            partner = Legion::Gaia::Mind::Partnership.new(store: @store, state: state, context: context)
+            reference_count(owner: state[:owner], scope: partner.reference_scope)
+          end
+          { profiles: 1, preferences: mesh_preferences(identity).size, references: references }
+        end
 
         def approve_reference(identity:, content:, sha256:, project: nil, approved: false, **)
-          partner = reference_partner(identity, project)
+          return { approved: false, reason: :contained } unless @store.authorized?(identity: identity,
+                                                                                   capability: :learn)
+
+          partner = reference_partner(identity, project, empty: true)
           return { approved: false, reason: :unfamiliar } unless partner
 
-          grant = Legion::Apollo::Local.approve_reference(scope: partner.scope, approved: approved,
+          grant = Legion::Apollo::Local.approve_reference(scope: partner.reference_scope, approved: approved,
                                                           content: content, sha256: sha256)
           return { approved: false, reason: :invalid_grant } unless grant
 
           limit = Legion::Settings[:gaia][:learning][:context][:max_grants]
           return { approved: false, reason: :capacity } if !@references.key?(grant.id) && @references.size >= limit
 
-          @references[grant.id] = { owner: @store.owner_key(identity: identity), scope: partner.scope, grant: grant }
+          @references[grant.id] ||= { owner: @store.owner_key(identity: identity), scope: partner.reference_scope,
+                                      grant: grant, revision: SecureRandom.hex(32) }
           { approved: true, document_id: grant.id }
         end
 
         def revoke_reference!(identity:, document_id:, project: nil, **)
-          partner = reference_partner(identity, project)
-          return { revoked: false } unless partner && @references.dig(document_id, :scope) == partner.scope
+          partner = reference_partner(identity, project, empty: true)
+          return { revoked: false } unless partner && @references.dig(document_id, :scope) == partner.reference_scope
 
           @references.delete(document_id)
           { revoked: true }
@@ -48,9 +93,12 @@ module Legion
           fact = records[:concepts].find { |row| row[:id] == goal[:need_id] } if goal && !goal[:paused]
           return { available: false, matches: [] } unless fact
 
-          grants = references_for(owner: @store.owner_key(identity: identity), scope: partner.scope)
+          # Operator file bindings permit matching only. Only an explicitly
+          # supplied in-process grant can return a paragraph to this caller.
+          grants = references_for(owner: @store.owner_key(identity: identity), scope: partner.reference_scope,
+                                  grants: [])
           matches = Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence(
-            scope: partner.scope, references: grants, cues: [fact[:topic], *fact[:cues]].uniq,
+            scope: partner.reference_scope, references: grants, cues: [fact[:topic], *fact[:cues]].uniq,
             &Legion::Extensions::Knowledge::Helpers::LocalReference.method(:matches)
           )
           { available: true, gaia_private: true, matches: matches }
@@ -58,14 +106,68 @@ module Legion
 
         private
 
-        def references_for(owner:, scope:)
-          @references.values.filter_map { |row| row[:grant] if row[:owner] == owner && row[:scope] == scope }
+        def turn_references(identity:, project: nil, key: nil)
+          return unless Legion::Settings[:extensions][:coldstart][:enabled] == true
+
+          state = @store.read(identity: identity, empty: true)
+          return unless state
+
+          key ||= project.nil? ? Legion::Gaia::Mind::Experience::GLOBAL : @store.digest(parts: ['project', project])
+          context = state[:contexts].find { |row| row[:key] == key }
+          partner = Legion::Gaia::Mind::Partnership.new(store: @store, state: state, context: context || { key: key })
+          selected = partner.reference_scope
+          grants = Legion::Extensions::Knowledge::Helpers::ApprovedSources.current(agent_id: @agent_id, scope: selected)
+          lambda do |owner:, scope:, cues: nil|
+            next [] unless owner == state[:owner] && scope == selected
+
+            references_for(owner: owner, scope: scope, cues: cues, grants: grants)
+          end
         end
 
-        def reference_partner(identity, project)
+        def references_for(owner:, scope:, cues: nil, grants: nil)
+          return [] unless Legion::Settings[:extensions][:knowledge][:enabled] == true
+
+          grants ||= Legion::Extensions::Knowledge::Helpers::ApprovedSources.current(agent_id: @agent_id, scope: scope)
+          revisions = Legion::Extensions::Knowledge::Helpers::ApprovedSources.current_revisions(
+            agent_id: @agent_id, scope: scope
+          ).dup
+          active = grants.select { |grant| revisions.key?(grant.id) }
+          @references.each_value do |row|
+            next unless row[:owner] == owner && row[:scope] == scope
+
+            grant = row[:grant]
+            active << grant
+            revisions[grant.id] = row[:revision]
+          end
+          active = active.uniq(&:id)
+          return active unless cues
+
+          candidates = Legion::Extensions::Coldstart::Helpers::Reference.candidates(
+            scope: scope, references: active, cues: cues,
+            matcher: Legion::Extensions::Knowledge::Helpers::LocalReference.method(:matches)
+          )
+          candidates.map do |row|
+            revision = revisions.fetch(row[:document_id])
+            row.merge(id: @store.digest(parts: [row[:id], revision]))
+          end
+        end
+
+        def reference_count(owner:, scope:)
+          return 0 unless Legion::Settings[:extensions][:coldstart][:enabled] == true
+          return 0 unless Legion::Settings[:extensions][:knowledge][:enabled] == true
+
+          operator = Legion::Extensions::Knowledge::Helpers::ApprovedSources.current_ids(agent_id: @agent_id,
+                                                                                         scope: scope)
+          local = @references.filter_map do |id, item|
+            id if item.values_at(:owner, :scope) == [owner, scope]
+          end
+          (operator | local).size
+        end
+
+        def reference_partner(identity, project, empty: false)
           return unless valid_project?(project)
 
-          state = @store.read(identity: identity)
+          state = @store.read(identity: identity, empty: empty)
           return unless state
 
           experience(state, project)&.partnership

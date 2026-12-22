@@ -3,6 +3,9 @@
 require 'singleton'
 require 'legion/logging/helper'
 require 'legion/gaia/phase_wiring'
+require 'legion/gaia/registry_idle'
+require 'legion/gaia/registry_actions'
+require 'legion/gaia/registry_tick_results'
 require 'legion/gaia/runner_host'
 require 'legion/gaia/tracker_persistence'
 
@@ -11,11 +14,14 @@ module Legion
     # Outcome behavior shares Registry's scoped state and mutex; it owns no state.
     module RegistryOutcomes
       include Legion::Logging::Helper
+      include Legion::Gaia::RegistryActions
+
+      GRADES = { 'correct' => :correct, 'incorrect' => :incorrect, 'completed' => :completed }.freeze
 
       # Only a producer with a verified outcome and the original exchange/ID can
       # close a prediction or intention. Forming an intention never calls this.
       def record_outcome(identity:, exchange_id:, outcome:, prediction_id: nil, intention_id: nil, actual: nil,
-                         conversation_id: nil, context_key: nil, verified: false, **)
+                         conversation_id: nil, context_key: nil, verified: false, **scope)
         return { status: :unavailable, reason: :unverified_outcome } unless verified == true && identity && exchange_id
         return { status: :skipped, reason: :missing_outcome_id } unless prediction_id || intention_id
         return { status: :unavailable, reason: :ambiguous_outcome_id } if prediction_id && intention_id
@@ -24,8 +30,10 @@ module Legion
           return { status: :unavailable, reason: :outcome_evidence_required }
         end
 
+        outcome = GRADES[outcome.to_s]
         correlation = { agent_id: Legion::Gaia.agent_id, exchange_id: exchange_id,
-                        conversation_id: conversation_id, context_key: context_key || 'global' }
+                        conversation_id: conversation_id, context_key: context_key || 'global',
+                        generation: scope[:generation] }
         runners = runner_instances_for(identity: identity)
         @mutex.synchronize do
           results = {}
@@ -72,12 +80,13 @@ module Legion
         capabilities[phase][:last_meaningful_at] = now
       end
 
-      def remember_outcomes(results:, identity:, conversation_id:, exchange_id:, **)
+      def remember_outcomes(results:, identity:, conversation_id:, exchange_id:, generation: nil, **)
         return unless identity && exchange_id
 
         limit = Legion::Settings[:gaia][:tick][:pending_outcome_limit]
         pending = (@pending_outcomes[identity] ||= {})
-        correlation = { agent_id: Legion::Gaia.agent_id, exchange_id: exchange_id, conversation_id: conversation_id }
+        correlation = { agent_id: Legion::Gaia.agent_id, exchange_id: exchange_id, conversation_id: conversation_id,
+                        generation: generation }
         remember_prediction(pending: pending, prediction: results[:prediction_engine], correlation: correlation)
         remember_intentions(pending: pending, actions: results[:action_selection], correlation: correlation)
         (pending.size - limit).times { pending.shift }
@@ -120,6 +129,9 @@ module Legion
         end
         return { status: :unavailable, reason: :not_completed } unless outcome == :completed
         return { status: :unavailable, reason: :missing_handler } unless runner
+        if record[:generation] && !pending_intention(live_intentions(runner)[id])
+          return { status: :unavailable, reason: :expired }
+        end
 
         result = runner.complete_intention(intention_id: id)
         record[:resolved] = result[:status] == :completed
@@ -132,8 +144,7 @@ module Legion
 
       def resolve_prediction_outcome(runner:, record:, id:, identity:, outcome:, value:, **)
         return { status: :unavailable, reason: :unverifiable_prediction } unless record[:claim]
-        return { status: :unavailable, reason: :unsupported_outcome } unless %i[correct incorrect
-                                                                                partial].include?(outcome)
+        return { status: :unavailable, reason: :unsupported_outcome } unless %i[correct incorrect].include?(outcome)
 
         scope = Legion::Gaia::PhaseWiring.private_runner_scope(identity: identity)
         unless scope && Legion::Gaia::PhaseWiring.scoped_runner_api?(runner: runner, methods: [:resolve_prediction])
@@ -170,6 +181,8 @@ module Legion
       include Singleton
       include Legion::Logging::Helper
       include Legion::Gaia::RegistryOutcomes
+      include Legion::Gaia::RegistryIdle
+      include Legion::Gaia::RegistryTickResults
 
       attr_reader :runner_instances, :phase_handlers, :discovery
 
@@ -178,8 +191,8 @@ module Legion
       end
 
       def reset!(**)
-        @scopes&.each_key { |identity| Legion::Gaia::PhaseWiring.forget_identity!(identity: identity) }
-        Legion::Gaia::PhaseWiring.forget_identity!(identity: nil)
+        @scopes&.each_value { |scope| scope.dig(:phase_state, :reflections)&.clear }
+        @phase_state&.dig(:reflections)&.clear
         @runner_instances = {}
         @phase_handlers = {}
         @phase_state = { signals: {} }
@@ -226,15 +239,23 @@ module Legion
         scope_for(identity: identity)[:runners]
       end
 
+      # The scoped host may survive rediscovery. Its attachment methods always
+      # receive the current durable subject from Mind.
+      def attachment_for(identity:, **)
+        runner = runner_instances_for(identity: identity)[:Social_Attachment]
+        unless runner.is_a?(Legion::Gaia::RunnerHost) && runner.identity == identity &&
+               runner.runner_module == Legion::Extensions::Agentic::Social::Attachment::Runners::Attachment
+          raise Legion::Gaia::Mind::Store::InvalidUpdate, 'scoped attachment runner unavailable'
+        end
+
+        runner
+      end
+
       def phase_handlers_for(identity:, **)
         return @phase_handlers if identity.nil?
 
         scope_for(identity: identity)[:handlers]
       end
-
-      def tick_host_for(identity:, **) = runner_instances_for(identity: identity)[:Tick_Orchestrator]
-
-      def tick_host = tick_host_for(identity: nil)
 
       def supported_optional_phases(identity:, requested:, **)
         requested = Array(requested).map(&:to_sym)
@@ -270,38 +291,22 @@ module Legion
         capabilities
       end
 
-      # Probe one learned scope per empty heartbeat. Tick owns all timing and
-      # backoff decisions. No signal, transcript or previous result is replayed.
-      def next_idle_context(**)
-        identity, key = @mutex.synchronize do
-          return if @idle_contexts.empty?
-
-          @idle_contexts.shift.tap { |owner, context| @idle_contexts[owner] = context }
-        end
-        transition = tick_host_for(identity: identity).idle_transition
-        return unless transition[:due]
-
-        { identity: identity, context_key: key, mode: transition[:mode] }
-      end
-
-      def restore_idle_context!(identity:, context_key:, clock:, **)
-        host = tick_host_for(identity: identity)
-        return unless host && host.restore_idle_clock(clock: clock)[:success]
-
-        @mutex.synchronize { remember_idle_context!(identity: identity, context_key: context_key) }
-      end
-
-      def record_tick_result(result:, identity:, conversation_id: nil, exchange_id: nil, context_key: nil, **)
+      def record_tick_result(result:, identity:, conversation_id: nil, exchange_id: nil, context_key: nil, host: nil,
+                             generation: nil, **)
         return unless result.is_a?(Hash) && result[:results].is_a?(Hash)
 
         results = Legion::Gaia::PhaseWiring.normalize_prior_results(results: result[:results])
-        Legion::Gaia::PhaseWiring.capture_tick_results(results: results, identity: identity,
-                                                       conversation_id: conversation_id)
         now = Time.now.utc
         snapshot = ::Marshal.load(::Marshal.dump(result))
         @mutex.synchronize do
-          @tick_results[[identity, conversation_id]] = snapshot
-          remember_idle_context!(identity: identity, context_key: context_key) if result.dig(:individuality, :recorded)
+          remember_snapshot!(snapshot: snapshot, identity: identity, conversation_id: conversation_id,
+                             context_key: context_key, generation: generation)
+          remember_reflection!(result: result, reflection: results[:post_tick_reflection], identity: identity,
+                               conversation_id: conversation_id, exchange_id: exchange_id, context_key: context_key,
+                               generation: generation)
+          if result.dig(:individuality, :recorded)
+            remember_idle_context!(identity: identity, context_key: context_key, host: host)
+          end
           capabilities = (@capabilities[identity] ||= {})
           results.each do |phase, data|
             record_phase_capability!(capabilities: capabilities, phase: phase, data: data, now: now)
@@ -318,14 +323,7 @@ module Legion
             end
           end
           remember_outcomes(results: results, identity: identity, conversation_id: conversation_id,
-                            exchange_id: exchange_id)
-        end
-      end
-
-      def tick_result_for(identity:, conversation_id:, **)
-        @mutex.synchronize do
-          result = @tick_results[[identity, conversation_id]]
-          result && ::Marshal.load(::Marshal.dump(result))
+                            exchange_id: exchange_id, generation: generation)
         end
       end
 
@@ -333,13 +331,12 @@ module Legion
         runner = @mutex.synchronize { @scopes.dig(identity, :runners, :Prediction_Prediction) }
         prediction = erase_predictions!(identity: identity, runner: runner)
         @mutex.synchronize do
-          @scopes.delete(identity)
+          @scopes.delete(identity)&.dig(:phase_state, :reflections)&.clear
           @idle_contexts.delete(identity)
           @capabilities.delete(identity)
           @pending_outcomes.delete(identity)
           @tick_results.delete_if { |(owner, _), _| owner == identity }
         end
-        Legion::Gaia::PhaseWiring.forget_identity!(identity: identity)
         { erased: prediction[:erased] == true || prediction[:not_applicable] == true, identity: identity,
           prediction: prediction }
       end
@@ -362,15 +359,6 @@ module Legion
 
       private
 
-      def remember_idle_context!(identity:, context_key:, **)
-        return unless identity
-
-        @idle_contexts.delete(identity)
-        @idle_contexts[identity] = context_key if context_key
-        excess = @idle_contexts.size - Legion::Settings[:gaia][:tick][:signal_capacity]
-        excess.times { @idle_contexts.shift }
-      end
-
       def capability_state(phase:, loaded:, observation:, enabled:, requested:, **)
         optional = Legion::Gaia::PhaseWiring::OPTIONAL_PHASES.include?(phase)
         active = !optional || enabled.include?(phase)
@@ -386,6 +374,13 @@ module Legion
         ready = loaded && active && observation[:status] == :completed && observation[:meaningful] == true
         observation.merge(loaded: loaded, ready: ready, reason: ready ? nil : reason,
                           owner: optional ? :optional_tick : :tick)
+      end
+
+      def remember_reflection!(identity:, result:, reflection:, **scope)
+        return unless reflection && (identity.nil? || result.dig(:individuality, :recorded) == true)
+
+        state = identity ? @scopes.dig(identity, :phase_state) : @phase_state
+        state&.dig(:reflections)&.remember(reflection: reflection, identity: identity, **scope)
       end
 
       def scope_for(identity:, **)
@@ -404,7 +399,7 @@ module Legion
       end
 
       def build_runner_instances(existing:, identity: nil, **)
-        mappings = [{ ext: :Tick, runner: :Orchestrator }]
+        mappings = [{ ext: :Tick, runner: :Orchestrator }, { ext: :Social, runner: :Calibration }]
         Legion::Gaia::PhaseWiring::PHASE_MAP.each_value do |value|
           mappings.concat(Legion::Gaia::PhaseWiring.mappings_for(value: value))
         end
@@ -425,6 +420,6 @@ module Legion
         end
       end
     end
-    private_constant :RegistryOutcomes
+    private_constant :RegistryOutcomes, :RegistryIdle
   end
 end

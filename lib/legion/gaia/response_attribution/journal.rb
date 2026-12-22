@@ -6,6 +6,7 @@ require 'legion/logging/helper'
 require 'legion/gaia/settings'
 require 'legion/gaia/bond_registry'
 require 'legion/gaia/tracker_persistence'
+require 'legion/gaia/correction'
 
 module Legion
   module Gaia
@@ -75,21 +76,24 @@ module Legion
             @clean_revision = 0
             @hydration_failed = false
             @correction_receipts = {}
+            @pending_exposures = {}
           end
         end
 
         private
 
-        def with_pending_delivery(identity:, response_id:, context_key:, dialogue_scope:, conversation_id: nil)
-          return unless identifier(value: response_id) && context_key && dialogue_scope
+        def with_pending_delivery(identity:, context_key:, dialogue_scope:, conversation_id: nil, **links)
+          references = links.slice(:response_id, :advisory_id, :in_reply_to, :exchange_id).compact
+          return unless context_key && dialogue_scope && references.any?
+          return unless references.values.all? { |id| id.is_a?(String) && !id.strip.empty? }
           return if Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
           @mutex.synchronize do
             state = @states[identity.to_s]
             next unless state && !state[:erased] && !@hydration_failed && @revision == @clean_revision
 
-            observation = { response_id: response_id, context_key: context_key, conversation_id: conversation_id,
-                            dialogue_scope: dialogue_scope }
+            observation = references.merge(context_key: context_key, conversation_id: conversation_id,
+                                           dialogue_scope: dialogue_scope)
             receipt = feedback_match(identity: identity, state: state, observation: observation)[:receipt]
             yield receipt if receipt
           end
@@ -168,6 +172,13 @@ module Legion
           snapshot = Legion::JSON.load(entry.fetch(:content))
           raise IOError, 'invalid attribution snapshot' unless valid_snapshot?(snapshot: snapshot)
 
+          snapshot[:receipts].each_value do |receipt|
+            raise IOError, 'invalid feedback progress' unless valid_effect_plan?(receipt: receipt)
+
+            evidence = receipt[:feedback_evidence]
+            receipt[:feedback_evidence] = Legion::Gaia::Correction.screened(payload: evidence) if evidence
+          end
+
           [snapshot, entry[:updated_at].to_s, entry[:id].to_i]
         end
 
@@ -191,6 +202,7 @@ module Legion
             receipts: snapshot[:receipts].to_h { |key, value| [key.to_s, value] }
           }
           compact_receipts(identity: identity, state: @states[identity], policy: policy)
+          index_exposures(identity: identity, state: @states[identity])
           corrections = @states[identity][:receipts].values.select do |receipt|
             receipt[:feedback_evidence]&.dig(:source).to_s == 'explicit'
           end

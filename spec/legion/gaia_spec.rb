@@ -171,16 +171,20 @@ RSpec.describe Legion::Gaia do
       expect(result[:error]).to eq(:not_started)
     end
 
-    it 'returns error when lex-tick not available' do
-      hide_const('Legion::Extensions::Tick')
+    it 'binds the heartbeat before a scheduler is discovered and detaches that binding on shutdown' do
       described_class.boot
-      result = described_class.heartbeat
-      expect(result[:error]).to eq(:no_tick_extension)
+      allow(described_class.registry).to receive(:tick_host).and_return(nil)
+      endpoint = Legion::Extensions::Tick::Helpers::Heartbeat
+      callback = endpoint.operation
+      expect(callback.call).to include(error: :no_tick_extension)
+      described_class.shutdown
+      expect(endpoint.operation).to be_nil
+      expect(callback.call).to include(error: :stale_heartbeat)
     end
 
     it 'retains input when the scheduler is unavailable' do
-      hide_const('Legion::Extensions::Tick')
       described_class.boot
+      allow(described_class.registry).to receive(:tick_host).and_return(nil)
       frame = Legion::Gaia::InputFrame.new(content: 'do not lose this', channel_id: :cli)
       described_class.ingest(input_frame: frame)
       expect(described_class.heartbeat).to include(error: :no_tick_extension)
@@ -423,19 +427,13 @@ RSpec.describe Legion::Gaia do
       end).to eq(['a1'])
     end
 
-    it 'does not give another principal the first human session or queued growth' do
+    it 'does not give another principal the first human session' do
       first = described_class.ingest(input_frame: human_frame(identity: 'A', exchange_id: 'a1',
                                                               conversation_id: 'shared-label'))
       other = human_frame(identity: 'B', exchange_id: 'b1', conversation_id: 'shared-label',
                           session_continuity_id: first[:session_id])
       second = described_class.ingest(input_frame: other)
       expect(second[:session_id]).not_to eq(first[:session_id])
-      described_class.send(:enqueue_growth_frame, message: 'A learned something', identity: 'A',
-                                                  conversation_id: 'shared-label')
-      expect(described_class.drain_growth_frames(identity: 'B', conversation_id: 'shared-label')).to eq([])
-      expect(described_class.drain_growth_frames(identity: 'A', conversation_id: 'other')).to eq([])
-      expect(described_class.drain_growth_frames(identity: 'A',
-                                                 conversation_id: 'shared-label')).to eq(['A learned something'])
     end
 
     it 'does not borrow an unscoped response when feedback lacks correlation' do

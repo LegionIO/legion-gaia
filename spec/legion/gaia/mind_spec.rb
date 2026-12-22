@@ -7,7 +7,8 @@ RSpec.describe Legion::Gaia::Mind do
 
   def method_event(id:, method: 'contract_diff', success: true, focus: 'rollback', **)
     Legion::Gaia.record_method_outcome(
-      identity: person, task: task, focus: focus, method: method, success: success, evidence_id: id
+      identity: person, task: task, focus: focus, method: method, success: success, evidence_id: id,
+      source: 'verified', verified: true
     )
   end
 
@@ -400,6 +401,20 @@ RSpec.describe Legion::Gaia::Mind do
     restart
     expect(Legion::Gaia.partner_scope(identity: person)).to eq(original)
     expect(Legion::Gaia.decide(identity: person, task: task)).to eq(first)
+  end
+
+  it 'requires explicit technical provenance and rejects replayed, quoted and generated grades' do
+    submit(text: 'For releases, always check rollback first.')
+    trial = { identity: person, task: task, focus: 'rollback', method: 'contract_diff',
+              success: true, evidence_id: 'trial' }
+    proof = { source: 'verified', verified: true }
+    incomplete = [{}, { source: 'verified' }, { verified: true }, proof.merge(source: 'assistant')]
+    excluded = %i[replayed generated quoted forwarded internal].map { |key| proof.merge(key => true) }
+    (incomplete + excluded).each do |metadata|
+      expect(Legion::Gaia.record_method_outcome(**trial, **metadata)).to include(recorded: false, reason: :unverified)
+    end
+    expect(Legion::Gaia.decide(identity: person, task: task)[:scores]).to eq({})
+    expect(Legion::Gaia.record_method_outcome(**trial, **proof)).to include(recorded: true)
   end
 
   it 'forms a practice goal from repeated real failures and retracts it when the exact check recovers' do

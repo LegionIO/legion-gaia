@@ -60,6 +60,9 @@ module Legion
 
       def build_erasure_receipt(identity:, store:, **)
         receipt = {
+          source_approvals: erase_store(name: :source_approvals, durable: true) do
+            Legion::Gaia.erase_source_approvals!(identity: identity)
+          end,
           mind: erase_store(name: :mind) { Legion::Gaia.erase_private_mind!(identity: identity) },
           bond: erase_store(name: :bond) { Legion::Gaia::BondRegistry.erase_partner!(identity: identity) },
           behavioral_synapses: erase_store(name: :behavioral_synapses) do
@@ -76,13 +79,9 @@ module Legion
             { erased: remaining[:routing_preference].nil? && Array(remaining[:tool_predictions]).empty?,
               durable: false }
           end,
-          attribution: erase_store(name: :attribution) { Legion::Gaia.erase_attribution!(identity: identity) },
-          preferences: erase_store(name: :preferences) do
-            Legion::Extensions::Mesh::Helpers::PreferenceProfile.erase_partner!(
-              identity: identity, agent_id: Legion::Gaia.agent_id
-            )
-          end
+          attribution: erase_store(name: :attribution) { Legion::Gaia.erase_attribution!(identity: identity) }
         }
+        erase_scoped_traces(identity: identity, receipt: receipt)
         erase_runners(identity: identity, receipt: receipt)
         receipt[:local_snapshots] = Legion::Gaia::TrackerPersistence.erase_identity_entries(
           identity: identity, store: store
@@ -91,20 +90,39 @@ module Legion
       end
       private_class_method :build_erasure_receipt
 
+      # Both clients can default to a configured agent. A missing runtime
+      # identity must never redirect an erasure to that partition.
+      def erase_scoped_traces(identity:, receipt:, **)
+        agent_id = Legion::Gaia.agent_id
+        unless Legion::Gaia::Mind::Store.valid_id?(value: agent_id)
+          receipt[:preferences] = { erased: false, durable: false, reason: :identity_scope_unsupported }
+          receipt[:Memory_Traces] = { erased: false, durable: false, reason: :identity_scope_unsupported }
+          return
+        end
+
+        receipt[:preferences] = erase_store(name: :preferences) do
+          Legion::Extensions::Mesh::Helpers::PreferenceProfile.erase_partner!(identity: identity, agent_id: agent_id)
+        end
+        # A durable store can outlive the runner that wrote it.
+        receipt[:Memory_Traces] = erase_store(name: :Memory_Traces, durable: true) do
+          client = Legion::Extensions::Agentic::Memory::Trace::Client.new
+          result = client.erase_partner!(identity: identity, agent_id: agent_id)
+          next result if result.is_a?(Hash) && result[:erased] == false
+
+          result if result.is_a?(Hash) && result[:success] == true && result[:identity] == identity
+        end
+      end
+      private_class_method :erase_scoped_traces
+
       def erase_runners(identity:, receipt:, **)
         runners = Legion::Gaia.registry&.runner_instances_for(identity: identity) || {}
         runners.each do |name, runner|
-          next if name == :Prediction_Prediction # Registry erases the provider and its pending index together.
+          # Memory is mandatory above. Registry owns predictions and their pending index.
+          next if %i[Memory_Traces Prediction_Prediction].include?(name)
           # Erasure is an optional hook for dynamically discovered phase runners.
           next unless runner.respond_to?(:erase_partner!)
 
-          receipt[name] = erase_store(name: name) do
-            if name == :Memory_Traces
-              runner.erase_partner!(identity: identity, agent_id: Legion::Gaia.agent_id)
-            else
-              runner.erase_partner!(identity: identity)
-            end
-          end
+          receipt[name] = erase_store(name: name) { runner.erase_partner!(identity: identity) }
         end
         receipt[:runners] = erase_store(name: :runners) do
           registry = Legion::Gaia.registry
@@ -114,8 +132,13 @@ module Legion
       end
       private_class_method :erase_runners
 
-      def erase_store(name:, **)
+      def erase_store(name:, durable: false, **)
         result = yield
+        if durable && result.is_a?(Hash)
+          return result if result[:erased] == true && result[:durable] == true
+
+          return { erased: false, durable: false, reason: result[:reason] || :erasure_not_acknowledged }
+        end
         return result if result.is_a?(Hash) && (result.key?(:erased) || result[:not_applicable] == true)
 
         { erased: false, durable: false, reason: :erasure_not_acknowledged }

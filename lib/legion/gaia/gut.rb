@@ -2,6 +2,7 @@
 
 require 'legion/logging/helper'
 require 'legion/gaia/behavioral_synapse'
+require 'legion/gaia/correction'
 require 'legion/gaia/partner_model'
 require 'legion/gaia/phase_wiring'
 require 'legion/gaia/tracker_persistence'
@@ -284,9 +285,14 @@ module Legion
 
       def correction_payload(trace:, **)
         payload = trace[:content_payload]
-        return payload unless payload.is_a?(Hash) && payload[:corrected_constraint].is_a?(Hash)
+        return unless payload.is_a?(Hash)
 
-        payload.merge(payload[:corrected_constraint])
+        fields = payload.slice(:applied_synapse_ids, :applied_trace_ids)
+        if %w[explicit_negative_feedback explicit_correction].include?(payload[:correction_type].to_s)
+          fields[:correction_type] = payload[:correction_type]
+        end
+        limits = Legion::Gaia::Correction.constraint(value: payload.fetch(:corrected_constraint, payload))
+        limits.is_a?(Hash) ? fields.merge(limits) : fields
       end
     end
   end

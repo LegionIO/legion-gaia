@@ -38,7 +38,8 @@ module Legion
           behavior: default_behavior,
           offline_threshold: 60,
           persistence: { flush_interval: 300, follow_up_threads: 32, follow_up_episodes: 96 },
-          absence: { missed_checks: 5, cooldown: 1800, salience: 0.75, pattern_cache_ttl: 60 },
+          absence: { enabled: false, min_intervals: 3, missed_checks: nil,
+                     cooldown: 1800, salience: 0.75, pattern_cache_ttl: 60 },
           proactive: { max_per_day: 3, min_interval: 7200, ignore_cooldown: 86_400, max_pending: 5 },
           pipeline_observation: { max_tracked: 10_000 },
           identity: { high_entropy_threshold: 0.7 },
@@ -75,13 +76,15 @@ module Legion
       def default_learning(**)
         {
           enabled: true, prepare_on_idle: true, understand_conversations: true,
-          pursue_goals: true, ask_for_confirmation: false, turn_salience: 0.9, route_salience: 0.8,
+          pursue_goals: true, ask_for_confirmation: true, show_milestones: true,
+          turn_salience: 0.9, route_salience: 0.8,
           follow_up: { max_threads: 32, max_episodes: 96 },
           attribution: { max_proposals: 128, max_recent_receipts: 128, max_corrections: 128 },
           evidence: { max_choices: 128, max_outcomes: 128, min_attempts: 2, min_competence: 0.5 },
           context: {
             max_projects: MIND_PROJECT_LIMIT, max_grants: 16, max_prior_goals: 4, max_recalled: 6,
-            max_directives: 7, observation_characters: 2048
+            max_directives: 7, observation_characters: 2048, pending_measurements: MIND_RECORD_LIMIT,
+            pending_removals: 64
           }
         }
       end
@@ -100,6 +103,8 @@ module Legion
           direct_address_weight: 1.5,
           corroboration_weight: 1.3,
           partner_threshold: 0.6,
+          min_observations: 2,
+          identity_decay_interval_seconds: nil,
           identity_decay_rate: 0.002
         }
       end

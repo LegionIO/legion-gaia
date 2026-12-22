@@ -40,7 +40,12 @@ module Legion
                                       follow_up_episodes: 0..MIND_RECORD_LIMIT)
         validate_teams!(policy: values[:channels][:teams])
         limits!(values[:gut], correction_trace_limit: 0..100, synapse_limit: 0..128)
-        limits!(values[:absence], missed_checks: 1.., cooldown: 0.., pattern_cache_ttl: 0..)
+        validate_partner!(policy: values[:partner])
+        limits!(values[:absence], min_intervals: 2.., cooldown: 0.., pattern_cache_ttl: 0..)
+        limits!(values[:absence], missed_checks: 1..) unless values[:absence][:missed_checks].nil?
+        raise ArgumentError, 'gaia.absence.enabled must be boolean' unless [true,
+                                                                            false].include?(values[:absence][:enabled])
+
         fraction!(values[:absence], :salience)
         limits!(values[:proactive], max_per_day: 0.., min_interval: 0.., ignore_cooldown: 0.., max_pending: 0..)
         nil
@@ -74,7 +79,8 @@ module Legion
           raise ArgumentError, 'invalid gaia.learning settings'
         end
 
-        %i[enabled prepare_on_idle understand_conversations pursue_goals ask_for_confirmation].each do |key|
+        %i[enabled prepare_on_idle understand_conversations pursue_goals ask_for_confirmation
+           show_milestones].each do |key|
           raise ArgumentError, "gaia.learning.#{key} must be boolean" unless [true, false].include?(policy[key])
         end
         fraction!(policy, :turn_salience)
@@ -82,13 +88,27 @@ module Legion
         limits!(policy[:follow_up], max_threads: 1..MIND_RECORD_LIMIT, max_episodes: 1..MIND_RECORD_LIMIT)
         validate_attribution!(policy: policy[:attribution])
         limits!(policy[:context], max_projects: 1..MIND_PROJECT_LIMIT, max_grants: 1..16, max_prior_goals: 0..4,
-                                  max_recalled: 1..6, max_directives: 1..7, observation_characters: 1..2048)
+                                  max_recalled: 1..6, max_directives: 1..7, observation_characters: 1..2048,
+                                  pending_measurements: 1..MIND_RECORD_LIMIT,
+                                  pending_removals: 1..MIND_RECORD_LIMIT)
         evidence = policy[:evidence]
         limits!(evidence, max_choices: 1..MIND_RECORD_LIMIT, max_outcomes: 1..MIND_RECORD_LIMIT,
                           min_attempts: 1..MIND_RECORD_LIMIT)
         fraction!(evidence, :min_competence)
       end
       private_class_method :validate_learning!
+
+      def validate_partner!(policy:, **)
+        limits!(policy, min_observations: 1..)
+        limits!(policy, identity_decay_interval_seconds: 1..) unless policy[:identity_decay_interval_seconds].nil?
+        %i[prior_strength r_amount partner_threshold identity_decay_rate].each { |field| fraction!(policy, field) }
+        %i[direct_address_weight corroboration_weight].each do |field|
+          value = policy[field]
+          next if value.is_a?(Numeric) && value.real? && value.finite? && !value.negative?
+
+          raise ArgumentError, "invalid gaia.partner.#{field}"
+        end
+      end
 
       def validate_attribution!(policy:, **)
         limits!(policy, max_proposals: 1.., max_recent_receipts: 1.., max_corrections: 1..)

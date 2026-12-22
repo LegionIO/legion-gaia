@@ -4,6 +4,7 @@ require 'legion/logging/helper'
 require 'legion/extensions/agentic/social/calibration/helpers/constants'
 require 'legion/extensions/mesh/helpers/preference_profile'
 require 'legion/gaia/behavioral_synapse'
+require 'legion/gaia/correction'
 require 'legion/gaia/response_attribution'
 require 'legion/gaia/tracker_persistence'
 
@@ -100,13 +101,13 @@ module Legion
           trace = entry[:trace] || entry
           next unless trace.is_a?(Hash) && Array(trace[:domain_tags]).include?("partner:#{identity}")
 
-          payload = trace[:content_payload]
+          payload = Legion::Gaia::Correction.screened(payload: trace[:content_payload])
           next if payload.is_a?(Hash) && payload.fetch(:context_key, 'global') != (context_key || 'global')
 
           scope = payload[:conversation_id] if payload.is_a?(Hash)
           next if scope && scope.to_s != conversation_id.to_s
 
-          trace
+          trace.merge(content_payload: payload)
         end
         scoped.uniq do |trace|
           payload = trace[:content_payload]
@@ -222,12 +223,13 @@ module Legion
       def trace_candidate(trace:, **)
         tags = Array(trace[:domain_tags])
         payload = trace[:content_payload]
-        correction = tags.include?('correction') && payload.is_a?(Hash)
-        content = correction ? payload[:corrected_constraint] : payload
-        return if content.nil? || content == '' || content == {} || content == []
+        correction = tags.include?('correction') || trace[:trace_type].to_s == 'correction'
+        content = Legion::Gaia::Correction.trace_content(payload: payload, correction: correction)
+        return if [nil, '', {}, []].include?(content)
 
         domain = payload[:domain] if payload.is_a?(Hash)
         domain ||= tags.find { |tag| tag != 'correction' && !tag.start_with?('partner:') }
+        domain = Legion::Gaia::Correction.label(value: domain) if correction
         { type: :trace, domain: domain.to_s, content: content,
           strength: (trace[:strength] || trace[:confidence]).to_f,
           emotional_intensity: (trace[:emotional_intensity] || 0.5).to_f,

@@ -24,7 +24,8 @@ module Legion
           @references = references
           scope = key || (project.nil? ? GLOBAL : store.digest(parts: ['project', project]))
           @context = find_context(scope) || new_context(scope)
-          @agenda = Legion::Gaia::Mind::Agenda.new(agent_id: store.agent_id, state: state, context: @context)
+          @agenda = Legion::Gaia::Mind::Agenda.new(agent_id: store.agent_id, state: state, context: @context,
+                                                   store: store)
         end
 
         def agenda(**)
@@ -62,16 +63,14 @@ module Legion
         def resolve_preferences(turn: nil, seeds: [], recall: [], **)
           defaults = find_context(GLOBAL)
           entries = [defaults, @context].compact.uniq.flat_map do |scope|
-            base = scope[:preferences].reject { |item| item[:task] }
-            task = scope[:preferences].select { |item| item[:task] && item[:task] == turn&.dig(:domain) }
+            source = Legion::Gaia::Mind::Partnership.new(store: @store, state: @state, context: scope)
+            active = source.visible_preferences
+            base = active.reject { |item| item[:task] }
+            task = active.select { |item| item[:task] && item[:task] == turn&.dig(:domain) }
             base + task
           end
           Array(turn&.dig(:preferences)).each do |item|
             entries << item if item[:scope] == 'turn' && (!item[:task] || item[:task] == turn[:domain])
-          end
-          if @context[:pending_removals]&.any?
-            paused = partnership.pending_preferences
-            entries.reject! { |item| paused.include?(item[:id]) }
           end
           Legion::Extensions::Mesh::Helpers::PreferenceProfile.for_turn(seeds: seeds, entries: entries, recall: recall)
         end
@@ -112,7 +111,7 @@ module Legion
           decision = @agenda.decide(task: plan[:selected][:domain]) if plan[:selected]
           { available: true, storage: 'local_sqlite', observations: @state[:observations],
             preferences: preferences(seeds: seeds).transform_values { |v| v[:value] },
-            task_preferences: @context[:preferences].select { |item| item[:task] }.map do |item|
+            task_preferences: partnership.visible_preferences.select { |item| item[:task] }.map do |item|
               item.slice(:domain, :task, :value)
             end,
             goals: plan[:goals], selected_goal: plan[:selected],
@@ -131,15 +130,12 @@ module Legion
           include Legion::Logging::Helper
 
           def imprint_for(state:, **)
-            started_at = Time.at(state[:created_at]).utc
-            count = state[:observations]
-            active = Legion::Extensions::Coldstart::Helpers::Imprint.imprint_active?(
-              started_at: started_at, observation_count: count
+            imprint = Legion::Extensions::Coldstart::Helpers::Imprint.relationship(
+              started_at: Time.at(state[:created_at]).utc, observations_count: state[:observations]
             )
-            multiplier = Legion::Extensions::Coldstart::Helpers::Imprint.current_multiplier(
-              started_at: started_at, observation_count: count
-            )
-            { observations_count: count, active: active, multiplier: multiplier }
+            return imprint if Legion::Settings[:extensions][:coldstart][:enabled] == true
+
+            imprint.merge(active: false, multiplier: 1.0, calibration_state: :disabled)
           end
         end
 
@@ -148,7 +144,11 @@ module Legion
         def active_preparations(plan)
           active = plan[:goals].select { |goal| goal[:status] == 'active' }
           @context[:prepared].select do |item|
-            active.any? { |goal| goal[:id] == item[:goal_id] && goal[:revision] == item[:revision] }
+            next false unless active.any? { |goal| goal[:id] == item[:goal_id] && goal[:revision] == item[:revision] }
+            next true unless @context[:release_measurements] && item[:task] == 'release_review'
+
+            decision = @agenda.decide(task: item[:task])
+            Legion::Gaia::Mind::Preparation.verified_item(context: @context, decision: decision) == item
           end
         end
 

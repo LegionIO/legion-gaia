@@ -533,10 +533,15 @@ RSpec.describe Legion::Gaia::PhaseWiring do
       def other.sync_partner_knowledge(identity:, **)
         raise "background work must not execute for #{identity}"
       end
-      handlers = described_class.build_phase_handlers(
+      # Exercise composite failure handling without scheduling a second
+      # private knowledge extraction as part of partner reflection.
+      handler = described_class.build_phase_handler(
+        phase: :composite,
+        value: [{ ext: :Social, runner: :Attachment, fn: :reflect_on_bonds },
+                { ext: :Social, runner: :Calibration, fn: :sync_partner_knowledge }],
         runner_instances: { Social_Attachment: failed, Social_Calibration: other }, identity: 'alice'
       )
-      result = phase_call(handlers: handlers, phase: :partner_reflection, identity: 'alice')
+      result = handler.call(state: {}, signals: [], prior_results: {}, identity: 'alice')
       expect(result).to include(status: :failed)
       expect(result[:handlers].map { |item| item[:status] }).to eq(%i[failed deferred])
       expect(result.to_s).not_to include('alice', 'storage unavailable')
@@ -575,9 +580,13 @@ RSpec.describe Legion::Gaia::PhaseWiring do
                   partner_observations: [current, current.merge(observed_exchange_id: 'previous'),
                                          current.merge(conversation_id: 'other'), current.merge(identity: 'bob')] }
 
-      %i[social_cognition theory_of_mind emotional_evaluation].each do |phase|
+      %i[social_cognition theory_of_mind].each do |phase|
         expect(Legion::Gaia::PhaseWiring::PHASE_ARGS[phase].call(**context)[:human_observations]).to eq([current])
       end
+      emotion = Legion::Gaia::PhaseWiring::PHASE_ARGS[:emotional_evaluation]
+      expect(emotion.call(**context)).to eq(skip: true, reason: :no_attended_signal)
+      signal = { source_type: :human_direct, domain: 'release_review', value: 'Can we ship?' }
+      expect(emotion.call(**context, signals: [signal])).to eq(signal: signal, source_type: :human_direct)
     end
 
     it 'uses attended public input instead of the last raw signal for knowledge and prediction' do
@@ -790,16 +799,18 @@ RSpec.describe Legion::Gaia::PhaseWiring do
         .to include(status: :skipped, reason: :no_candidates)
     end
 
-    it 'keeps reflection influence scoped to its human and conversation' do
-      described_class.capture_tick_results(
-        results: { post_tick_reflection: { cognitive_health: 0.2, reflections_generated: 3 } },
-        identity: 'alice', conversation_id: 'c1'
-      )
-      expect(described_class.extract_reflection_state(identity: 'alice', conversation_id: 'c1')).to include(health: 0.2)
-      expect(described_class.extract_reflection_state(identity: 'bob', conversation_id: 'c1')).to eq({})
-      expect(described_class.extract_reflection_state(identity: 'alice', conversation_id: 'c2')).to eq({})
-    ensure
-      described_class.forget_identity!(identity: 'alice')
+    it 'retains only measured reflection fields and recognized severity' do
+      reflection = { cognitive_health: 0.2, reflections_generated: 1,
+                     new_reflections: [{ severity: :critical, observation: 'private text' }] }
+      expect(described_class.extract_reflection_state(reflection: reflection))
+        .to eq(health: 0.2, pending_adaptations: 1, recent_severity: :critical)
+      reflection[:new_reflections].first[:severity] = 'private text'
+      expect(described_class.extract_reflection_state(reflection: reflection))
+        .to eq(health: 0.2, pending_adaptations: 1)
+      expect(described_class.extract_reflection_state(reflection: reflection.merge(cognitive_health: Float::NAN)))
+        .to be_empty
+      expect(described_class.extract_reflection_state(reflection: reflection.merge(reflections_generated: -1)))
+        .to be_empty
     end
 
     it 'refuses a human scope on the anonymous shared handler set' do

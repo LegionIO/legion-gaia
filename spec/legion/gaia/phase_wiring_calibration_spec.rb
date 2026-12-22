@@ -16,9 +16,9 @@ RSpec.describe Legion::Gaia::PhaseWiring do
     result = handlers[:partner_reflection].call(state: {}, signals: [], prior_results: {}, identity: 'alice')
 
     expect(result).to include(status: :unavailable, meaningful: false)
-    expect(result[:handlers].map do |member|
-      member[:reason]
-    end).to eq(%i[identity_scope_unsupported identity_scope_unsupported])
+    expect(result[:reason]).to eq(:identity_scope_unsupported)
+    expect(result).not_to have_key(:handlers)
+    expect(described_class::PHASE_MAP[:partner_reflection]).to include(runner: :Attachment)
   end
 
   it 'does not borrow another human observation when preparing social inputs' do

@@ -8,13 +8,30 @@ module Legion
   module Gaia
     class TickHistory
       include Legion::Logging::Helper
+      extend Legion::Logging::Helper
 
       def initialize
-        @entries = []
+        @entries = {}
+        @sequence = 0
         @mutex = Mutex.new
       end
 
-      def record(tick_result:, identity: nil, conversation_id: nil, exchange_id: nil, **)
+      # Both diagnostic events and latest phase snapshots use insertion
+      # order. Evict from the busiest owner first. Within that owner's share
+      # retain the last interactive explanation ahead of idle maintenance.
+      def self.trim!(entries:, capacity: Legion::Settings[:gaia][:tick][:history_capacity], **)
+        overflow = entries.size - capacity
+        return unless overflow.positive?
+
+        owners = entries.keys.group_by(&:first)
+        overflow.times do
+          _, keys = owners.max_by { |owner, group| [group.size, owner.nil? ? 1 : 0] }
+          preserve = keys.first[1] && keys.one? { |key| key[1] }
+          entries.delete(keys.delete_at(preserve && keys.size > 1 ? 1 : 0))
+        end
+      end
+
+      def record(tick_result:, identity: nil, conversation_id: nil, exchange_id: nil, context_key: nil, **)
         return unless tick_result.is_a?(Hash) && tick_result[:results].is_a?(Hash)
 
         capacity = Legion::Settings[:gaia][:tick][:history_capacity]
@@ -25,31 +42,61 @@ module Legion
           phase_event(phase: phase, data: data, scope: scope)
         end
         @mutex.synchronize do
-          @entries.concat(new_events)
-          @entries.shift(@entries.size - capacity) if @entries.size > capacity
+          project = (context_key || 'global').to_s.dup.freeze
+          new_events.each do |event|
+            @sequence += 1
+            @entries[[scope[:identity], scope[:conversation_id], project, @sequence]] = event
+          end
+          self.class.trim!(entries: @entries, capacity: capacity)
         end
       end
 
-      def recent(limit: nil, identity: nil, conversation_id: nil, **)
+      def recent(limit: nil, identity: nil, conversation_id: nil, context_key: nil, **)
+        page(limit: limit, identity: identity, conversation_id: conversation_id, context_key: context_key)[:events]
+      end
+
+      # Counters describe the retained scope, independent of the page size.
+      # The events and their summary are captured under one lock.
+      def page(limit: nil, identity: nil, conversation_id: nil, context_key: nil, **)
         policy = Legion::Settings[:gaia][:tick]
         count = (limit.nil? ? policy[:history_limit] : limit.to_i).clamp(0, policy[:history_capacity])
         @mutex.synchronize do
-          entries = @entries.last([@entries.size, policy[:history_capacity]].min)
-          entries = entries.select { |entry| entry[:identity] == identity.to_s } unless identity.nil?
-          unless conversation_id.nil?
-            entries = entries.select do |entry|
-              entry[:conversation_id] == conversation_id.to_s
-            end
+          rows = selected(identity: identity, conversation_id: conversation_id, context_key: context_key)
+          last = rows.reverse_each.find { |event| event[:status] == :completed && event[:meaningful] }
+          summary = { counts: rows.map { |event| event[:status] }.tally, last_successful_at: last&.dig(:timestamp) }
+          { events: rows.last([count, rows.size].min).map(&:dup), summary: summary }
+        end
+      end
+
+      def erase_identity!(identity:, context_key: nil, **)
+        return if identity.to_s.empty?
+
+        @mutex.synchronize do
+          @entries.delete_if do |(owner, _, project, _), _|
+            owner == identity.to_s && (!context_key || context_key == project)
           end
-          entries.last([entries.size, count].min).map(&:dup)
         end
       end
 
       def size
-        @mutex.synchronize { @entries.size }
+        @mutex.synchronize do
+          self.class.trim!(entries: @entries)
+          @entries.size
+        end
       end
 
       private
+
+      def selected(identity:, conversation_id:, context_key:)
+        self.class.trim!(entries: @entries)
+        @entries.filter_map do |(owner, thread, project, _), entry|
+          next if identity && owner != identity.to_s
+          next if conversation_id && thread != conversation_id.to_s
+          next if context_key && project != context_key
+
+          entry
+        end
+      end
 
       def complete_phase_results(tick_result:)
         results = tick_result[:results].dup

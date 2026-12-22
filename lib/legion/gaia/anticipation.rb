@@ -83,7 +83,7 @@ module Legion
         scope = Legion::Gaia::PhaseWiring.private_runner_scope(identity: identity)
         return unless scope
 
-        if high_entropy?(identity: identity, conversation_id: conversation_id)
+        if high_entropy?(identity: identity, conversation_id: conversation_id, context_key: context_key)
           return { resolved: false, reason: :high_entropy, prediction_id: prediction_id }
         end
 
@@ -194,8 +194,9 @@ module Legion
         end
       end
 
-      def high_entropy?(identity:, conversation_id: nil, **)
-        tick = Legion::Gaia.tick_result_for(identity: identity, conversation_id: conversation_id)
+      def high_entropy?(identity:, conversation_id: nil, context_key: nil, **)
+        tick = Legion::Gaia.tick_result_for(identity: identity, conversation_id: conversation_id,
+                                            context_key: context_key)
         result = tick&.dig(:results, :identity_entropy_check)
         return false unless result.is_a?(Hash)
         return true if result[:status] == :failed

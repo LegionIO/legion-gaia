@@ -8,6 +8,7 @@ RSpec.describe Legion::Gaia::VisibleGrowth do
     Legion::Gaia::BondRegistry.reset!
     Legion::Gaia::BehavioralSynapse.reset!
     allow(Legion::Gaia).to receive(:registry).and_return(nil)
+    allow(Legion::Gaia).to receive(:private_capability?).with(capability: :read).and_return(true)
   end
 
   after do
@@ -36,13 +37,15 @@ RSpec.describe Legion::Gaia::VisibleGrowth do
                                                     new_mode: :filter)).to be_a(String)
   end
 
-  it 'does not consume another humans onboarding or graduation acknowledgment' do
-    expect(described_class.onboarding_frame(identity: 'alice')).to be_a(String)
-    expect(described_class.onboarding_frame(identity: 'alice')).to be_nil
-    expect(described_class.onboarding_frame(identity: 'bob')).to be_a(String)
-    expect(described_class.graduation_acknowledgment(identity: 'alice')).to be_a(String)
-    expect(described_class.graduation_acknowledgment(identity: 'alice')).to be_nil
-    expect(described_class.graduation_acknowledgment(identity: 'bob')).to be_a(String)
+  it 'renders a fixed line without assigning a role or treating preparation as delivery' do
+    Legion::Gaia::BondRegistry.register(identity: 'alice', bond: :partner, strength: 0.9)
+    %w[alice alice bob].each do |person|
+      welcome = described_class.onboarding_frame(identity: person)
+      expect(welcome).to eq(described_class::PROMPTS.fetch('onboarding').first)
+      expect(welcome).not_to match(/partner|node|alice|bob/)
+      expect(described_class.graduation_acknowledgment(identity: person))
+        .to eq(described_class::PROMPTS.fetch('graduation').first)
+    end
   end
 
   it 'returns uncertainty only for the human whose behavior is still an observed inference' do

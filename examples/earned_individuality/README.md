@@ -239,7 +239,7 @@ choice = Legion::Gaia.decide(
 Legion::Gaia.record_method_outcome(
   identity: person, task: 'release_review', focus: 'rollback',
   method: 'fixture_replay', success: prediction_matched_actual,
-  evidence_id: verified_trial_id
+  evidence_id: verified_trial_id, source: 'verified', verified: true
 )
 
 report = Legion::Gaia.mind_report(identity: person)

@@ -8,6 +8,7 @@ RSpec.describe Legion::Gaia::Disclosure do
     Legion::Gaia::BehavioralSynapse.reset!
     Legion::Gaia::ResponseAttribution.reset!
     allow(Legion::Gaia).to receive(:registry).and_return(nil)
+    allow(Legion::Gaia).to receive(:private_capability?).with(capability: :read).and_return(true)
     allow(Legion::Gaia).to receive(:calibration_runner_for).and_return(nil)
     allow(Legion::Gaia).to receive(:mind_report).and_return({ available: false, reason: :not_started })
   end

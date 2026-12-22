@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/gaia/mind/attention'
+require 'legion/gaia/mind/dream_review'
+require 'legion/gaia/mind/idle_schedule'
 require 'legion/gaia/settings'
 
 module Legion
@@ -8,89 +11,79 @@ module Legion
     class Mind
       module Observations
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::Attention
+        include Legion::Gaia::Mind::DreamReview
+        include Legion::Gaia::Mind::IdleSchedule
 
         # Read the accepted model of this partnership again at dream time.
         # Corrections, holds and erasure supersede the original human turn.
-        def dream_context(identity:, context_key:, **)
+        def dream_context(identity:, context_key:, pursue: false, **)
           state = @store.read(identity: identity)
-          return unless state && state[:contexts].any? { |row| row[:key] == context_key }
+          profile = dream_profile(state: state, context_key: context_key)
+          return unless profile
 
-          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: context_key)
           partner = profile.partnership
           report = partner.report
-          facts = report[:concepts].reject { |row| row[:forget_pending] }
+          facts = report[:concepts].reject { |row| row[:forget_pending] || row[:paused] }
           plan = profile.agenda.review
           evidence = dream_agenda(profile: profile, goal: plan[:selected])
+          review, = dream_review(profile: profile, goal: plan[:selected], owner: state[:owner], evidence: evidence,
+                                 pursue: pursue)
           add_dream_observations!(facts: facts, report: report, evidence: evidence)
           preferences = profile.preferences.map { |domain, row| "#{domain} preference is #{row[:value]}" }
           evidence[:preferences] = preferences unless preferences.empty?
           return if evidence.empty?
 
-          scope = @store.digest(parts: [partner.scope, state[:history_epoch], plan[:vetoes], preferences])
-          { identity: identity, scope: scope, evidence: evidence }
+          scope = @store.digest(parts: [partner.scope, state[:history_epoch], plan[:vetoes], preferences, review])
+          revision = review_input(profile: profile, scope: scope, goal: plan[:selected], evidence: evidence)
+          prior = scheduled_projects(state: state).find { |row| row[:context_key] == context_key }
+          preview = { identity: identity, scope: scope, evidence: evidence, review: review, revision: revision }.compact
+          dream_preview(profile: profile, plan: plan, report: report, prior: prior, preview: preview,
+                        generation: state[:generation])
         end
 
         # The phase is a preview. A failed or interrupted tick must not leave
         # an entropy sample behind without its corresponding baseline update.
         def identity_check(identity:, signals:, prior_results:, **)
-          human, = observed_turn(identity, signals, prior_results)
+          human, turn, phases = observed_turn(identity, signals, prior_results)
           return { status: :skipped, meaningful: false, reason: :no_observations } unless human
 
           state = @store.read(identity: identity)
           return { status: :skipped, reason: :unfamiliar } unless state
 
-          measurements = features(human, prior_results)
+          measurements = live_measurements(state: state, turn: turn, human: human, results: phases)
+          return { status: :skipped, reason: :no_observations } unless measurements&.any?
+
           experience(state, nil).session.check_entropy(observations: measurements)
         end
 
         def complete_tick(identity:, signals:, results:, conversation_id:, exchange_id:, idle_clock: nil, **)
-          human, turn = observed_turn(identity, signals, results)
+          human, turn, phases = observed_turn(identity, signals, results)
           return unless human && human.values_at(:conversation_id, :exchange_id) == [conversation_id, exchange_id]
-
-          measurements = features(human, results)
-          return if measurements.empty?
 
           event = ['tick', conversation_id, exchange_id]
           @store.update(identity: identity, event: event) do |state, _token|
+            measurements = live_measurements(state: state, turn: turn, human: human, results: phases, consume: true)
+            next { recorded: false, reason: :stale_turn } unless measurements
+
             profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: turn[:key])
             # Recompute against the transaction's current baseline. Only a completed
             # phase contributes drift history, and the event key commits it once.
-            if measurement(results[:identity_entropy_check], :entropy)
+            if measurement(phases[:identity_entropy_check], :entropy)
               profile.session.check_entropy(observations: measurements)
             end
-            observed = profile.learn_tick(results: results, measurements: measurements)
+            observed = profile.learn_tick(results: phases, measurements: measurements)
             decision = profile.decide(task: turn[:domain], turn: turn)
             # Only an accepted, completed human turn can select a project. The
             # clock commits in the same transaction as its replay marker.
-            state.delete(:idle_schedule)
             if idle_clock && !human[:private] && human[:context_key] == turn[:key]
-              state[:idle_schedule] = { context_key: turn[:key], clock: idle_clock }
+              remember_idle_clock!(state: state, context_key: turn[:key], clock: idle_clock,
+                                   conversation: turn[:conversation])
+            else
+              state.delete(:idle_schedule)
             end
             { recorded: true, observation_count: observed.dig(:identity, :observation_count),
               decision: decision.slice(:focus, :method, :reason, :status, :task) }
-          end
-        end
-
-        def idle_schedule(identity:, **)
-          state = @store.read(identity: identity)
-          schedule = state&.dig(:idle_schedule)
-          return unless schedule.is_a?(Hash) && state[:contexts].any? { |row| row[:key] == schedule[:context_key] }
-
-          schedule.slice(:context_key, :clock)
-        end
-
-        def advance_idle_clock(identity:, context_key:, clock:, **)
-          return unless clock
-
-          @store.update(identity: identity) do |state, _|
-            schedule = state[:idle_schedule]
-            next { recorded: false } unless schedule.is_a?(Hash) && schedule[:context_key] == context_key
-
-            prior = schedule[:clock]
-            next { recorded: false } unless prior.is_a?(Hash) && prior[:last_signal_at] == clock[:last_signal_at]
-
-            schedule[:clock] = clock
-            { recorded: true }
           end
         end
 
@@ -135,7 +128,11 @@ module Legion
           focus = goal[:focus].tr('_', ' ')
           evidence = { open_goals: ["#{focus} during #{task} (#{goal[:kind].tr('_', ' ')})"],
                        questions: [preparation[:question]], next_checks: [preparation[:first_check]] }
-          recent = profile.context[:outcomes].last(Legion::Settings[:gaia][:learning][:evidence][:max_outcomes])
+          if decision[:method] && decision[:method_evidence_ids].any?
+            approach = Legion::Gaia::Mind::Preparation::METHODS.fetch(decision[:method])
+            evidence[:next_checks] = ["For #{focus}, #{approach}. #{preparation[:first_check]}"]
+          end
+          recent = profile.agenda.method_outcomes
           last = recent.reverse.find { |item| item[:task] == goal[:domain] && item[:focus] == goal[:focus] }
           if last
             method = Legion::Gaia::Mind::Preparation::METHODS.fetch(last[:method])
@@ -146,16 +143,29 @@ module Legion
         end
 
         def observed_turn(identity, signals, results)
-          return unless results.is_a?(Hash) && signals.is_a?(Array) && signals.size == 1
+          return unless results.is_a?(Hash) && signals.is_a?(Array) && signals.all?(Hash)
           return unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
           return if results.values.any? { |phase| phase.is_a?(Hash) && phase[:reason] == :gaia_shutting_down }
 
-          human = signals.first
-          return unless human.is_a?(Hash) && human[:source_type] == :human_direct && !human[:signal_only]
-          return unless human.values_at(:identity, :principal_id).compact.uniq == [identity]
+          candidates = signals.select { |signal| signal[:source_type] == :human_direct && !signal[:signal_only] }
+          return unless candidates.one?
 
+          human = candidates.first
           turn = @turns[turn_key(identity, human[:conversation_id], human[:exchange_id])]
-          [human, turn] if turn
+          return unless turn && same_exchange?(signals: signals, human: human, turn: turn, identity: identity)
+
+          # A uniquely identified accepted message can share an exchange with
+          # a tool or ambient signal. Group arousal is not personal evidence.
+          [human, turn, signals.one? ? results : {}]
+        end
+
+        def same_exchange?(signals:, human:, turn:, identity:)
+          scope = human.values_at(:conversation_id, :exchange_id)
+          signals.all? do |signal|
+            signal.values_at(:identity, :principal_id).compact.uniq == [identity] &&
+              signal.values_at(:conversation_id, :exchange_id) == scope &&
+              (!signal[:context_key] || signal[:context_key] == turn[:key])
+          end
         end
 
         def measurement(phase, field)

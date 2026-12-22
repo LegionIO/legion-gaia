@@ -53,12 +53,15 @@ module Legion
         end
       end
 
-      def erase_identity!(identity:, **)
+      def erase_identity!(identity:, context_key: nil, **)
         return 0 if identity.to_s.empty?
 
         @mutex.synchronize do
           previous_size = @buffer.size
-          @buffer.reject! { |signal| (signal[:identity] || signal[:principal_id]).to_s == identity.to_s }
+          @buffer.reject! do |signal|
+            (signal[:identity] || signal[:principal_id]).to_s == identity.to_s &&
+              (!context_key || signal[:context_key] == context_key)
+          end
           previous_size - @buffer.size
         end
       end
@@ -69,6 +72,10 @@ module Legion
 
       def empty?
         @mutex.synchronize { @buffer.empty? }
+      end
+
+      def pending_identities(**)
+        @mutex.synchronize { @buffer.filter_map { |signal| signal[:identity] || signal[:principal_id] }.uniq }
       end
 
       private

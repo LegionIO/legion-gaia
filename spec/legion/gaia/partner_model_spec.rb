@@ -65,6 +65,17 @@ RSpec.describe Legion::Gaia::PartnerModel do
     expect(other.map { |slot| slot[:source_id] }).to eq(['old'])
   end
 
+  it 'screens old corrections before ranking and retains only verified presentation fields' do
+    blocked = 'C' * 64
+    rows = [trace(id: 'raw', domain_tags: %w[partner:alice correction],
+                  content: { domain: 'tone', corrected_constraint: blocked }),
+            trace(id: 'mixed', domain_tags: %w[partner:alice correction],
+                  content: { domain: 'length', corrected_constraint: { max_tokens: 140, tone: { nested: blocked } } })]
+    result = described_class.build(identity: identity, traces: rows, preferences: [], synapses: [])
+    expect(result).to contain_exactly(hash_including(domain: 'length', content: { max_tokens: 140 }))
+    expect(Legion::JSON.dump(result)).not_to include(blocked)
+  end
+
   it 'does not turn generic negative feedback into an invented replacement preference' do
     correction = trace(id: 'negative', domain_tags: ['partner:alice', 'correction'],
                        content: { correction_type: 'explicit_negative_feedback', domain: 'tone' })

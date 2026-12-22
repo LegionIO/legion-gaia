@@ -8,6 +8,12 @@ require 'legion/data/local'
 require 'legion/logging/helper'
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/agentic/memory/work_repository'
+require 'legion/gaia/mind/attachment'
+require 'legion/gaia/mind/attention'
+require 'legion/gaia/mind/bond_evidence'
+require 'legion/gaia/mind/pending_tick'
+require 'legion/gaia/mind/dream_review'
+require 'legion/gaia/mind/release_check'
 require 'legion/gaia/mind/preparation'
 require 'legion/gaia/mind/partnership'
 require 'legion/gaia/settings'
@@ -33,9 +39,21 @@ module Legion
           return false if state.key?(:self) && !state[:self].is_a?(Hash)
           return false if state.key?(:history_epoch) && !digest_key?(state[:history_epoch])
 
-          valid_contexts?(state[:contexts]) && state[:contexts].all? do |context|
+          return false unless valid_contexts?(state[:contexts])
+          return false unless valid_contact_state?(state: state)
+
+          state[:contexts].all? do |context|
             Legion::Gaia::Mind::Partnership.new(store: self, state: state, context: context).valid?
           end
+        end
+
+        def valid_contact_state?(state:)
+          exposure = state[:contexts].sum { |context| context.fetch(:domain_counts, {}).values.sum }
+          return false if exposure > state[:observations]
+
+          Legion::Gaia::Mind::BondEvidence.valid?(state: state) &&
+            Legion::Gaia::Mind::Attachment.valid?(state: state) &&
+            Legion::Gaia::Mind::PendingTick.valid?(state: state)
         end
 
         def valid_contexts?(contexts)
@@ -48,11 +66,25 @@ module Legion
 
         def valid_context?(context)
           return false unless context.is_a?(Hash) && FLAGS.include?(context[:pending])
+          return false unless Legion::Gaia::Mind::Attention.valid_counts?(context: context)
           return false unless context[:key] == 'global' || digest_key?(context[:key])
           return false if context.key?(:work_due) && !count?(context[:work_due])
           return false if context.key?(:agenda) && !context[:agenda].is_a?(Hash)
-          return false unless follow_up_data?(context)
+          return false if context.key?(:reference_epoch) && !digest_key?(context[:reference_epoch])
+          return false unless valid_work_state?(context: context)
 
+          valid_records?(context: context)
+        end
+
+        def valid_work_state?(context:)
+          return false if context.key?(:eligibility_revision) && !digest_key?(context[:eligibility_revision])
+
+          Legion::Gaia::Mind::ReleaseCheck.valid?(context: context) &&
+            Legion::Extensions::Agentic::Executive::GoalManagement::WorkCycle.valid_operation?(context: context) &&
+            Legion::Gaia::Mind::DreamReview.valid_history?(context: context) && follow_up_data?(context)
+        end
+
+        def valid_records?(context:)
           records?(context[:preferences]) { |entry| valid_preference?(entry) } &&
             records?(context[:choices]) { |entry| valid_choice?(entry) } &&
             records?(context[:outcomes]) { |entry| valid_outcome?(entry) } &&
@@ -111,6 +143,7 @@ module Legion
 
         def valid_preference?(item)
           return false unless item.is_a?(Hash) && digest_key?(item[:id])
+          return false if item.key?(:fact_id) && !digest_key?(item[:fact_id])
 
           values = Legion::Extensions::Agentic::Language::PartnerSignals::STYLE[item[:domain]]
           return false unless values
@@ -172,12 +205,12 @@ module Legion
             File.expand_path('local_migrations', __dir__)
           end
 
-          def open(agent_id: nil, **)
+          def open(agent_id: nil, **, &)
             return unless Legion::Data::Local.connected?
 
             Legion::Data::Local.register_migrations(name: :gaia_mind, path: migrations_path)
             database = Legion::Data::Local.connection
-            new(database: database, agent_id: agent_id) if database
+            new(database: database, agent_id: agent_id, &) if database
           end
 
           def valid_id?(value:, **)
@@ -187,10 +220,11 @@ module Legion
           end
         end
 
-        def initialize(database:, agent_id: nil, **)
+        def initialize(database:, agent_id: nil, **, &authority)
           raise ArgumentError, 'invalid agent identity' unless agent_id.nil? || self.class.valid_id?(value: agent_id)
 
           require 'legion/gaia/mind/models'
+          @authority = authority
           @db = database
           @minds = Legion::Data::Model::Local::Gaia::Mind
           # An operator can disable automatic migrations. Verify this handle's
@@ -208,6 +242,21 @@ module Legion
           @agent_id
         end
 
+        def current?(**)
+          Legion::Data::Local.connected? && @db.equal?(Legion::Data::Local.connection)
+        end
+
+        def generation_for_erasure(identity:, **)
+          generation(owner_key(identity: identity))
+        end
+
+        def next_measurement_owner(after: nil, **)
+          eligible = work_rows
+          eligible = eligible.where(Sequel[:owner_key] > after) if after
+          key = eligible.order(:owner_key).get(:owner_key)
+          { owner: key, generation: generation(key) } if key
+        end
+
         def work_due?(prepare_only:, now: Time.now.to_i, **)
           !work_rows.where(pending: true).empty? || (!prepare_only && !work_rows.where(Sequel[:work_due] <= now).empty?)
         end
@@ -223,6 +272,8 @@ module Legion
         end
 
         def read(identity:, empty: false, **)
+          return unless authorized?(identity: identity, capability: :read)
+
           key = owner_key(identity: identity)
           row = rows(key).first
           return initial_state(key) if !row && empty == true
@@ -245,29 +296,39 @@ module Legion
         # Avoid even asking a provider about retried input. update performs
         # the definitive replay check again in its commit transaction.
         def observed?(identity:, event:, replay_key: nil, **)
+          return false unless authorized?(identity: identity, capability: :read)
+
           keys = [digest(parts: event), replay_key && digest(parts: ['replay', replay_key])].compact
           marks(owner_key(identity: identity)).where(event_key: keys).any?
         end
 
-        def update(identity:, event: nil, replay_key: nil, retry_digest: nil, **)
+        def update(identity:, event: nil, replay_key: nil, retry_digest: nil, **, &)
+          transact(identity: identity, event: event, replay_key: replay_key, retry_digest: retry_digest, &)
+        end
+
+        # Pausing collection leaves a narrow path for confirmed owner removals.
+        def feedback(identity:, kind:, evidence_id:, outcome:, confirm:, **, &)
+          raise ArgumentError, 'invalid feedback kind' unless %w[concept goal].include?(kind)
+
+          removal = outcome.to_s == 'forgotten' && confirm == true
+          transact(identity: identity, event: [kind, evidence_id], removal: removal, &)
+        end
+
+        def transact(identity:, event:, replay_key: nil, retry_digest: nil, removal: false, **)
+          return { recorded: false, reason: :contained } unless authorized?(identity: identity, capability: :learn)
+
           key = owner_key(identity: identity)
           write_transaction(savepoint: true) do
             config = Legion::Settings[:gaia]
-            unless config[:enabled] == true && config[:learning][:enabled] == true
+            unless config[:enabled] == true && (config[:learning][:enabled] == true || removal)
               next { recorded: false, reason: :learning_paused }
             end
 
             row = rows(key).first
+            next { recorded: false, reason: :unfamiliar } if removal && !row
             next { recorded: false, reason: :identity_blocked } if row && row[:blocked]
 
-            token = event && digest(parts: event)
-            keys = [token, replay_key && digest(parts: ['replay', replay_key])].compact
-            # Either original key still rejects a duplicate. Only the full
-            # owner, event, project and text binding can authorize re-advisory.
-            if token && replay_key && retry_digest
-              proof = digest(parts: ['same_turn', key, token, replay_key, retry_digest])
-              keys << proof
-            end
+            token, keys, proof = event_markers(owner: key, event: event, replay: replay_key, content: retry_digest)
             duplicate = duplicate_event(owner: key, keys: keys, proof: row && proof)
             next duplicate if duplicate
 
@@ -275,8 +336,35 @@ module Legion
             result = yield(state, token)
             next result unless result[:recorded] == true
 
+            raise InvalidUpdate, 'owner access changed' unless authorized?(identity: identity, capability: :learn)
+
             keys.each { |id| marks(key).insert(agent_key: @agent_key, owner_key: key, event_key: id) }
             persist_state!(state: state, row: row, owner: key)
+            result
+          end
+        end
+        private :transact
+
+        # A retained reference cannot revive the previous host binding
+        # when another agent opens the same local database.
+        def authorized?(identity:, capability:, **)
+          !@authority || @authority.call(store: self, identity: identity, capability: capability)
+        end
+
+        # A local verification receipt and its method grades share one owner
+        # transaction. An expired claim may clear pending work without grading.
+        def finish_checked_work(owner:, generation:, event_ids:, **)
+          return unless event_ids.is_a?(Array) && event_ids.size.between?(1, Legion::Gaia::Settings::MIND_RECORD_LIMIT)
+          return unless event_ids.all? { |id| digest_key?(id) }
+
+          finish_work(owner: owner, generation: generation) do |state|
+            entries = event_ids.uniq.to_h { |id| [id, digest(parts: ['release_check', id])] }
+            existing = marks(owner).where(event_key: entries.values).select_map(:event_key)
+            fresh = entries.reject { |_, key| existing.include?(key) }
+            result = yield(state, fresh.keys)
+            next unless result
+
+            fresh.each_value { |id| marks(owner).insert(agent_key: @agent_key, owner_key: owner, event_key: id) }
             result
           end
         end
@@ -330,6 +418,18 @@ module Legion
         def marks(key)
           Legion::Data::Model::Local::Gaia::Observation.on(database: @db)
                                                        .where(agent_key: @agent_key, owner_key: key)
+        end
+
+        # Either original key rejects a duplicate. Only the full owner,
+        # event, project and text binding can authorize re-advisory.
+        def event_markers(owner:, event:, replay:, content:)
+          token = event && digest(parts: event)
+          keys = [token, replay && digest(parts: ['replay', replay])].compact
+          if token && replay && content
+            proof = digest(parts: ['same_turn', owner, token, replay, content])
+            keys << proof
+          end
+          [token, keys, proof]
         end
 
         def duplicate_event(owner:, keys:, proof:)

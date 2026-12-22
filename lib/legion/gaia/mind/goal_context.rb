@@ -15,11 +15,11 @@ module Legion
       class GoalContext
         include Legion::Logging::Helper
 
-        def initialize(store:, owner:, scope:, references:, knowledge:, **)
+        def initialize(store:, owner:, scope:, support:, knowledge:, **)
           @store = store
           @owner = owner
           @scope = scope
-          @references = references
+          @support = support
           @knowledge = knowledge
         end
 
@@ -56,6 +56,31 @@ module Legion
           { next_action: action, revision: @store.digest(parts: [@scope, goal[:id], action, revisions]) }
         end
 
+        # Only the evidence, permissions and thresholds used in the current
+        # selection count. Unrelated files and a new clock are not evidence.
+        def eligibility_revision(goals:, reference_scope:, **)
+          return if goals.any? { |row| row[:status] == 'active' }
+
+          seen = goals.map { |goal| goal[:need_id] }
+          approaches = Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::Pursuit::APPROACHES
+          facts = @knowledge.call[:facts].select do |fact|
+            approaches.key?(fact[:kind]) && !seen.include?(fact[:id])
+          end
+          return if facts.empty?
+
+          agentic = Legion::Settings[:extensions][:agentic]
+          policy = agentic[:executive][:goal_management].slice(
+            :min_explicit_confidence, :min_inferred_confidence, :min_inferred_evidence, :candidate_limit, :max_waiting
+          )
+          options = facts.flat_map { |fact| approaches.fetch(fact[:kind]) }.uniq.sort
+          available = options.select { |method| available?(method: method) }
+          evidence = facts.map do |fact|
+            [fact[:id], fact[:confidence], fact[:evidence_ids].sort, matching_revisions(fact: fact)]
+          end
+          @store.digest(parts: [@scope, reference_scope, evidence.sort_by(&:first), available, policy,
+                                agentic[:self][:initiative], Legion::Settings[:gaia][:learning][:ask_for_confirmation]])
+        end
+
         private
 
         def rank_needs(needs:)
@@ -69,31 +94,28 @@ module Legion
         end
 
         def matching_revisions(fact:)
-          return [] unless @references
-
-          cues = [fact[:topic], *fact[:cues]].uniq
-          @references.call(owner: @owner, scope: @scope).filter_map do |reference|
-            support = Legion::Extensions::Knowledge::Helpers::LocalReference.goal_support(
-              scope: @scope, reference: reference, cues: cues
-            )
-            support&.fetch(:document_id)
-          end.uniq.sort
+          @support.call(fact: fact).map { |candidate| candidate.fetch(:id) }.uniq.sort
         end
 
         def order_methods(need:, stage:)
           return need if need[:preferred_approach]
 
           options = need.fetch(:options)
-          if stage == :imprinting && Legion::Settings[:gaia][:learning][:ask_for_confirmation] == true
+          available, other = options.partition { |method| available?(method: method) }
+          return need.merge(options: available + other) if available.any?
+
+          if stage == :imprinting && Legion::Settings[:extensions][:coldstart][:enabled] == true &&
+             Legion::Settings[:gaia][:learning][:ask_for_confirmation] == true
             questions = options & need.fetch(:clarifying_options, [])
             return need.merge(options: questions | options) if questions.any?
           end
 
-          available, other = options.partition { |method| available?(method: method) }
-          need.merge(options: available + other)
+          need
         end
 
         def available?(method:)
+          return false unless Legion::Gaia.private_capability?(capability: :mesh)
+
           Legion::Extensions::Mesh::Helpers::Registry.instance.goal_capability(
             requester: @store.agent_id, capability: method
           )[:available]

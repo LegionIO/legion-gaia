@@ -2,6 +2,7 @@
 
 require 'time'
 require 'legion/gaia/bond_registry'
+require 'legion/gaia/mind/goal_jobs'
 require 'legion/gaia/mind/reasoning'
 require 'legion/gaia/mind/store'
 require 'legion/gaia/tracker_persistence'
@@ -14,39 +15,74 @@ module Legion
       # transactions. A delayed reply cannot cross a reboot or an edit.
       module Runtime
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::GoalJobs
 
         def private_capability?(capability:, **)
-          return true unless @mind_store
+          return false unless @containment_ready && @mind_store&.current?
 
-          @containment_ready && Legion::Extensions::Extinction::Containment.allowed?(
-            agent_id: @agent_id, capability: capability
-          )
+          policy = Legion::Extensions::Extinction::Containment
+          return false unless policy.allowed?(agent_id: @agent_id, capability: :read)
+
+          capability == :read || policy.allowed?(agent_id: @agent_id, capability: capability)
         end
 
         # Resolve live state only after Runner admits the task. Count it with
         # active heartbeats so shutdown cannot close the store during inference.
-        def with_goal_context(tick:, started_at:, **)
+        def with_goal_context(tick:, started_at:, operation_id: nil, prepare_only: false, task_id: nil, **)
           return unless begin_heartbeat
 
           begin
+            job = { tick: tick, started_at: started_at, operation_id: operation_id, prepare_only: prepare_only }
             active = mind
-            return unless active && !router_mode? && @started_at.iso8601(9) == started_at
+            unless active && !router_mode? && @started_at.iso8601(9) == started_at
+              return release_goal_job(job, 'rejected')
+            end
 
-            yield mind: active, lock: Legion::Gaia::TrackerPersistence.write_lock,
-                  ready: -> { @tick_count == tick && idle_work_allowed? }, revision: method(:work_policy_revision),
-                  owner: method(:work_owner?), ask: Legion::Gaia::Mind::Reasoning.method(:ask)
+            lock = Legion::Gaia::TrackerPersistence.write_lock
+            wake = lock.synchronize { admit_goal_job(job, task_id) }
+            return unless wake
+
+            result = yield mind: active, lock: lock, operation: wake.slice(:owner, :generation, :id, :kind, :key),
+                           ready: -> { goal_ready?(wake) }, revision: method(:work_policy_revision),
+                           owner: method(:work_owner?), ask: Legion::Gaia::Mind::Reasoning.method(:ask),
+                           release_check: ->(claim:) { run_release_check(active: active, claim: claim, wake: wake) }
+            result
           ensure
-            finish_heartbeat
+            begin
+              release_goal_job(job, result ? 'stale' : 'failed') if wake
+            ensure
+              finish_heartbeat
+            end
           end
         end
 
         private
 
+        def run_release_check(active:, claim:, wake:)
+          lock = Legion::Gaia::TrackerPersistence.write_lock
+          policy = lock.synchronize { release_policy(active: active, wake: wake) }
+          return unless policy
+
+          active.advance_release_check(claim: claim, lock: lock) do
+            policy == release_policy(active: active, wake: wake)
+          end
+        end
+
+        # A local replay needs the private work grants even with inference
+        # disabled. A stale wake or a policy transition cannot authorize it.
+        def release_policy(active:, wake:)
+          return unless @goal_wake.equal?(wake) && active.equal?(mind) && goal_ready?(wake)
+          return unless Legion::Settings[:gaia][:learning][:pursue_goals] == true
+
+          policy = Legion::Extensions::Extinction::Containment.status(agent_id: @agent_id)
+          policy[:revision] if policy[:available] && policy[:level].zero?
+        end
+
         def understand?
           started? && !router_mode? && mind && @persistence_ready &&
             Legion::Settings[:gaia][:learning][:understand_conversations] == true &&
             Legion::Gaia::Mind::Reasoning.enabled? &&
-            private_capability?(capability: :reason)
+            private_capability?(capability: :learn) && private_capability?(capability: :reason)
         end
 
         def idle_dream(identity:, context_key:, **)
@@ -58,7 +94,9 @@ module Legion
           return unless policy[:available] && policy[:level].zero?
 
           view = with_mind(identity, {}) do |active|
-            active.dream_context(identity: identity, context_key: context_key)
+            pursue = Legion::Settings[:gaia][:learning][:pursue_goals] == true &&
+                     private_capability?(capability: :pursue)
+            active.dream_context(identity: identity, context_key: context_key, pursue: pursue)
           end
           view.merge(policy: policy[:revision]) if view && view[:evidence]
         end
@@ -67,7 +105,7 @@ module Legion
           return false if shutting_down? || !@sensory_buffer.empty?
 
           idle_dream(identity: context[:identity],
-                     context_key: context[:context_key]) == context[:dream].except(:record)
+                     context_key: context[:context_key]) == context[:dream].except(:record, :defer, :selection)
         end
 
         def understand_frame(frame, previous_response)
@@ -109,7 +147,7 @@ module Legion
 
         def reason_about?(frame, identity)
           frame.human_direct? && frame.text? && Legion::Gaia::Mind::Store.valid_id?(value: identity) &&
-            (frame.resolved_principal_id || %w[slack teams].include?(frame.channel_id.to_s)) &&
+            frame.bound_human?(identity: identity) &&
             !excluded_turn?(metadata: frame.metadata) && understand?
         end
 
@@ -133,25 +171,12 @@ module Legion
                                          session_continuity_id: frame.session_continuity_id)
         end
 
-        # Called under the existing heartbeat lock. The indexed lookup avoids
-        # generating an Executive task for every idle heartbeat.
-        def goal_job(result:)
-          return unless mind && idle_work_allowed?
-
-          prepare_only = Array(result[:phases_scheduled]).include?(:memory_audit) || work_policy_revision.nil?
-          return unless @mind_store.work_due?(prepare_only: prepare_only)
-
-          { tick: @tick_count, started_at: @started_at.iso8601(9), prepare_only: prepare_only }
-        end
-
         def idle_work_allowed?
-          started? && @persistence_ready && @sensory_buffer.empty? && mind &&
-            Legion::Settings[:gaia][:learning][:prepare_on_idle] == true && private_capability?(capability: :learn) &&
-            private_capability?(capability: :pursue) && Legion::Gaia::BondRegistry.lifecycle_ready?
+          goal_access? && @sensory_buffer.empty?
         end
 
         def work_policy_revision
-          return unless understand? && Legion::Settings[:gaia][:learning][:prepare_on_idle] == true &&
+          return unless goal_access? && understand? && Legion::Settings[:gaia][:learning][:prepare_on_idle] == true &&
                         Legion::Settings[:gaia][:learning][:pursue_goals] == true && Legion::Gaia::BondRegistry.lifecycle_ready?
 
           policy = Legion::Extensions::Extinction::Containment.status(agent_id: @agent_id)

@@ -139,7 +139,7 @@ RSpec.describe Legion::Gaia::Anticipation do
 
   it 'fails closed on a failed scoped entropy check without consulting a global fingerprint' do
     allow(Legion::Gaia).to receive(:tick_result_for)
-      .with(identity: 'alice', conversation_id: 'c1')
+      .with(identity: 'alice', conversation_id: 'c1', context_key: nil)
       .and_return(results: { identity_entropy_check: { status: :failed } })
     expect(alice_runner).not_to receive(:resolve_prediction)
     expect(described_class.resolve(identity: 'alice', prediction_id: 'p1', actual: 'deploy', conversation_id: 'c1'))

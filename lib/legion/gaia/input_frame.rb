@@ -2,6 +2,7 @@
 
 require 'securerandom'
 require 'legion/apollo/helpers/gaia_state'
+require 'legion/gaia/correction'
 require 'legion/logging/helper'
 
 module Legion
@@ -36,6 +37,7 @@ module Legion
         received_at: Time.now.utc,
         principal_id: nil
       )
+        metadata = Legion::Gaia::Correction.screened(payload: metadata)
         super
       end
 
@@ -53,6 +55,15 @@ module Legion
 
       def resolved_principal_id
         principal_id || auth_context&.dig(:principal_id)
+      end
+
+      # Native channel adapters bind their user to a tenant or workspace.
+      # Elsewhere a display identity alone cannot identify the speaker.
+      def bound_human?(identity:, **)
+        return false unless identity && (resolved_principal_id || %w[teams slack].include?(channel_id.to_s))
+
+        kind = auth_context&.dig(:type) || auth_context&.dig(:principal_type)
+        kind.nil? || kind.to_s == 'human'
       end
 
       def authenticated_identity(**)

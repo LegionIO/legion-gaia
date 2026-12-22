@@ -26,18 +26,26 @@ module Legion
           return if @store.observed?(identity: identity, event: ['input', conversation, exchange],
                                      replay_key: params[:event_key])
 
+          recover_exposures(identity: identity)
           state = @store.read(identity: identity, empty: true)
           return unless state
 
-          partner = experience(state, params[:project])&.partnership
+          profile = experience(state, params[:project])
+          partner = profile&.partnership
           return unless partner
 
           thread = partner.thread(conversation_id: conversation)
-          prior = partner.prior(conversation: thread, content: frame.content)
+          clarification = linked_question(identity: identity, profile: profile, thread: thread,
+                                          conversation: conversation, state: state, params: params)
+          prior = if clarification
+                    [clarification.delete(:prior)]
+                  else
+                    partner.prior(conversation: thread, content: frame.content)
+                  end
           reader = Legion::Extensions::Agentic::Language::PartnerInsights.new(
             content: frame.content, prior: prior, domain: params[:domain], content_type: frame.content_type,
             previous_response: params[:in_reply_to] && previous_response, source_type: :human_direct,
-            project_context: !params[:project].nil?
+            project_context: !params[:project].nil?, clarification: clarification
           )
           { reader: reader, revision: partner.revision, conversation: thread }
         end
@@ -51,35 +59,90 @@ module Legion
                   Legion::Gaia::Mind::Store.valid_id?(value: evidence_id)
           return { recorded: false, reason: :invalid_feedback } unless valid
 
-          result = @store.update(identity: identity, event: ['concept', evidence_id]) do |state, token|
+          changed = nil
+          result = @store.feedback(identity: identity, kind: 'concept', evidence_id: evidence_id,
+                                   outcome: outcome, confirm: confirm) do |state, token|
             profile = experience(state, project)
             next { recorded: false, reason: :project_capacity } unless profile
 
-            profile.partnership.revise(id: concept_id, outcome: outcome.to_s, token: token, replacement: replacement)
+            epoch = state[:history_epoch]
+            status = profile.partnership.revise(id: concept_id, outcome: outcome.to_s, token: token,
+                                                replacement: replacement)
+            if epoch != state[:history_epoch]
+              changed = profile.context.fetch(:key)
+              discard_measurements!(state: state, context_key: changed)
+            end
+            status
           end
-          discard_turns(identity) if result[:recorded]
+          if result[:recorded] && changed
+            discard_turns(identity, context_key: changed)
+            result = result.merge(history_changed: true, context_key: changed)
+          end
           result
         end
 
-        def reserve_work(now: Time.now.to_i, **, &)
-          initiative_claims.reserve_work(now: now, &)
+        def reserve_work(now: Time.now.to_i, operation: nil, **, &)
+          initiative_claims.reserve_work(now: now, operation: operation, &)
         end
 
         def current_work?(claim:, now: Time.now.to_i, **)
           initiative_claims.current_work?(claim: claim, now: now)
         end
 
+        def current_prompt?(identity:, item:, conversation_id:, exchange_id:, **)
+          state = @store.read(identity: identity)
+          return false unless state
+
+          context = state[:contexts].find { |row| row[:key] == item[:scope] }
+          return false unless context
+
+          partner = work_partnership(store: @store, state: state, context: context)
+          partner.current_prompt?(item: item, conversation: partner.thread(conversation_id: conversation_id),
+                                  input_id: @store.digest(parts: ['input', conversation_id, exchange_id]))
+        end
+
+        def recover_exposures(identity: nil, **)
+          ledger = Legion::Gaia::ResponseAttribution
+          return unless ledger.exposure_pending?(identity: identity)
+          return unless Legion::Gaia.private_capability?(capability: :read) &&
+                        Legion::Gaia.private_capability?(capability: :learn)
+
+          Legion::Gaia::TrackerPersistence.write_lock.synchronize do
+            if ledger.dirty? && !(Legion::Apollo::Local.started? &&
+                     Legion::Gaia::TrackerPersistence.flush_tracker(tracker: ledger, store: Legion::Apollo::Local))
+              raise IOError, 'GAIA delivery journal is still awaiting storage'
+            end
+
+            ledger.apply_exposures(identity: identity) do |owner, receipt|
+              next unless Legion::Gaia::Mind::Store.valid_id?(value: owner)
+              next if @store.observed?(identity: owner, event: ['exposure', receipt[:advisory_id]])
+
+              record_exposure(identity: owner, receipt: receipt)
+            end
+          end
+        end
+
         def record_exposure(identity:, receipt:, **)
-          adjustment = Array(receipt.dig(:selected, :adjustments)).find { |row| row[:kind] == 'clarification' }
+          visible = receipt[:visible_adjustment_ids]
+          return unless visible&.one? && Legion::Gaia::Mind::Store.valid_id?(value: receipt[:response_id])
+
+          adjustment = Array(receipt.dig(:selected, :adjustments)).find { |row| row[:adjustment_id] == visible.first }
           return unless adjustment && receipt[:identity] == identity && adjustment[:scope] == receipt[:context_key]
           return unless Array(receipt[:adjustment_ids]).include?(adjustment[:adjustment_id])
 
-          @store.update(identity: identity, event: ['clarification', receipt[:advisory_id]]) do |state, _token|
+          if adjustment[:decision] == 'reference'
+            references = turn_references(identity: identity, key: receipt[:context_key])
+          end
+          @store.update(identity: identity, event: ['exposure', receipt[:advisory_id]]) do |state, _token|
             context = state[:contexts].find { |row| row[:key] == receipt[:context_key] }
             next { recorded: false } unless context
+            next { recorded: false } unless receipt[:dialogue_scope] == (state[:history_epoch] || state[:generation])
 
-            partner = Legion::Gaia::Mind::Partnership.new(store: @store, state: state, context: context)
-            partner.record_exposure!(item: adjustment)
+            partner = work_partnership(store: @store, state: state, context: context, references: references)
+            thread = partner.thread(conversation_id: receipt[:conversation_id])
+            token = @store.digest(parts: ['input', receipt[:conversation_id], receipt[:exchange_id]])
+            partner.record_exposure!(item: adjustment, conversation: thread, input_id: token,
+                                     reply: receipt[:response_id])
           end
         end
 
@@ -89,20 +152,32 @@ module Legion
 
         private
 
+        def linked_question(identity:, profile:, thread:, conversation:, state:, params:)
+          question = profile.partnership.clarification_context(conversation: thread, reply: params[:in_reply_to])
+          return unless question
+
+          linked = Legion::Gaia::ResponseAttribution.question_delivered?(
+            identity: identity, response_id: params[:in_reply_to], context_key: profile.context[:key],
+            dialogue_scope: state[:history_epoch] || state[:generation], conversation_id: conversation,
+            advisory_id: params[:advisory_id], exchange_id: params[:response_exchange_id], fact_id: question[:fact_id]
+          )
+          question if linked
+        end
+
         def initiative_claims
           @initiative_claims ||= Legion::Extensions::Agentic::Executive::GoalManagement::InitiativeClaims.new(
             store: @store, partnership: method(:work_partnership)
           )
         end
 
-        def work_partnership(store:, state:, context:, **)
+        def work_partnership(store:, state:, context:, references: method(:references_for), **)
           Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context,
-                                              references: method(:references_for))
+                                              references: references)
         end
 
-        def discard_turns(identity)
+        def discard_turns(identity, context_key: nil)
           owner = @store.owner_key(identity: identity)
-          @turns.delete_if { |key, _| key.first == owner }
+          @turns.delete_if { |key, turn| key.first == owner && (!context_key || turn[:key] == context_key) }
         end
 
         def valid_event_key?(key)
@@ -133,7 +208,8 @@ module Legion
         def combine(typed, insights)
           return typed unless insights
 
-          parsed = typed.merge(insights.slice(:topic, :concepts, :cues, :relevant_ids))
+          parsed = typed.merge(insights.slice(:topic, :concepts, :cues, :relevant_ids, :clarification))
+          parsed[:relevant_ids] = [] if parsed[:clarification]
           parsed[:domain] = insights[:domain] if parsed[:domain] == 'general'
           observed = typed[:preferences].map { |item| item.values_at(:domain, :scope, :task) }
           parsed[:preferences] = typed[:preferences] + insights[:preferences].reject do |item|

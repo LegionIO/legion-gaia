@@ -4,9 +4,11 @@ require 'legion/extensions/agentic/executive/goal_management'
 require 'legion/extensions/agentic/learning/preference_learning/helpers/strategy_choice'
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/agentic/self/session'
+require 'legion/extensions/agentic/social/task_evidence'
 require 'legion/extensions/mind_growth/runners/analyzer'
 require 'legion/gaia/mind/follow_up'
 require 'legion/gaia/mind/reasons'
+require 'legion/gaia/mind/release_check'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
@@ -20,10 +22,11 @@ module Legion
 
         OPEN = %w[active proposed blocked].freeze
 
-        def initialize(agent_id:, state:, context:, **)
+        def initialize(agent_id:, state:, context:, store: nil, **)
           @agent = agent_id
           @state = state
           @context = context
+          @store = store
         end
 
         def review(signals: [], task: nil, **selection)
@@ -44,7 +47,7 @@ module Legion
             remember_choice(signal)
             ranked = Legion::Extensions::Agentic::Learning::PreferenceLearning::Helpers::StrategyChoice.choose(
               task: signal[:domain], options: Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.keys,
-              evidence: @context[:choices].last(Legion::Settings[:gaia][:learning][:evidence][:max_choices])
+              evidence: task_choices(task: signal[:domain])
             )
             return review(signals: [signal], preferred_focus: ranked[:choice])
           end
@@ -97,7 +100,7 @@ module Legion
           goal = agenda[:selected]
           policy = Legion::Settings[:gaia][:learning][:evidence]
           learned = Legion::Extensions::Agentic::Learning::PreferenceLearning::Helpers::StrategyChoice.choose(
-            task: task, options: choices, evidence: @context[:choices].last(policy[:max_choices])
+            task: task, options: choices, evidence: task_choices(task: task)
           )
           focus, reason, ids = priority(immediate, goal, learned, choices)
           method, scores, evidence_ids = method_choice(task, focus, methods, policy)
@@ -109,9 +112,22 @@ module Legion
           decision.merge(reasons: Legion::Gaia::Mind::Reasons.explain(decision: decision))
         end
 
+        # Revocable measurements inform only the current decision. A temporary
+        # grant may not create permanent practice goals or mark human benefit.
+        def method_outcomes(**)
+          recent = @context[:outcomes]
+          if @store && @context[:release_measurements]
+            partner = Legion::Gaia::Mind::Partnership.new(store: @store, state: @state, context: @context)
+            checked = Legion::Gaia::Mind::ReleaseCheck.eligible(
+              records: @context[:release_measurements], store: @store, scope: partner.reference_scope
+            )
+            recent = (recent + checked).sort_by { |event| event[:at] }
+          end
+          recent.last(Legion::Settings[:gaia][:learning][:evidence][:max_outcomes])
+        end
+
         def capabilities(**)
-          recent = @context[:outcomes].last(Legion::Settings[:gaia][:learning][:evidence][:max_outcomes])
-          recent.group_by { |event| event[:task] }.transform_values do |events|
+          method_outcomes.group_by { |event| event[:task] }.transform_values do |events|
             Legion::Extensions::Agentic::Self.method_competence(outcomes: events)
           end
         end
@@ -176,7 +192,7 @@ module Legion
         def method_choice(task, focus, methods, policy)
           return [nil, {}, []] unless focus
 
-          events = @context[:outcomes].last(policy[:max_outcomes]).select do |row|
+          events = method_outcomes.select do |row|
             row[:task] == task && row[:focus] == focus && (!methods || methods.include?(row[:method]))
           end
           evidence = []
@@ -189,6 +205,12 @@ module Legion
           best = candidates.values.map { |score| score[:competence] }.max
           leaders = candidates.select { |_, score| score[:competence] == best }
           [leaders.one? ? leaders.keys.first : nil, scores, evidence]
+        end
+
+        def task_choices(task:)
+          Legion::Extensions::Agentic::Social::TaskEvidence.choices(
+            task: task, records: @context[:choices]
+          ).last(Legion::Settings[:gaia][:learning][:evidence][:max_choices])
         end
 
         def remember_choice(signal)
@@ -213,10 +235,13 @@ module Legion
 
         def invalidate_preparations(goals)
           active = goals.select { |goal| goal[:status] == 'active' }
-          @context[:prepared].select! do |item|
+          supported = lambda do |item|
             active.any? { |goal| goal[:id] == item[:goal_id] && goal[:revision] == item[:revision] }
           end
-          @context[:pending] = active.any? do |goal|
+          @context[:prepared].select!(&supported)
+          check = @context[:pending_release_check]
+          @context.delete(:pending_release_check) if check && !supported.call(check)
+          @context[:pending] = @context.key?(:pending_release_check) || active.any? do |goal|
             @context[:prepared].none? { |item| item[:goal_id] == goal[:id] }
           end
         end

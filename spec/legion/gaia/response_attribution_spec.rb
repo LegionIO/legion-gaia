@@ -449,6 +449,36 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     expect(feedback(feedback_id: 'retry')).to include(claimed: false, reason: :uncertain)
   end
 
+  it 'retains an explicit rejection without storing a blocked constraint or caller-supplied source' do
+    marker = 'C' * 64
+    propose
+    deliver
+    result = feedback(corrected_constraint: marker, explicit_feedback: :negative)
+    expect(result).to include(claimed: true)
+    evidence = result.dig(:receipt, :feedback_evidence)
+    expect(evidence).to include(corrected_constraint: nil, source: 'explicit',
+                                correction_type: 'explicit_negative_feedback', applied_synapse_ids: ['alice-brief'])
+    expect(store.rows.values.first[:content]).not_to include(marker)
+  end
+
+  it 'screens legacy nested fields on hydration without losing a real token budget' do
+    marker = 'C' * 64
+    propose
+    deliver
+    supplied = { tone: { nested: marker }, budget_tokens: 90, grant: true, applied_synapse_ids: ['forged'] }
+    result = feedback(corrected_constraint: supplied)
+    expect(result.dig(:receipt, :feedback_evidence, :corrected_constraint)).to eq(budget_tokens: 90)
+    row = store.rows.values.first
+    snapshot = Legion::JSON.load(row[:content])
+    snapshot[:receipts].values.first[:feedback_evidence][:corrected_constraint] = supplied
+    row[:content] = Legion::JSON.dump(snapshot)
+    described_class.reset!
+    expect(described_class.from_apollo(store: store)).to be(true)
+    payload = described_class.corrections_for(identity: 'alice', conversation_id: 'c1').first[:content_payload]
+    expect(payload).to include(corrected_constraint: { budget_tokens: 90 }, applied_synapse_ids: ['alice-brief'])
+    expect(described_class.to_apollo_entries.first[:content]).not_to include(marker, 'forged')
+  end
+
   it 'reports persistence failure instead of a successful final receipt' do
     propose
     store.fail_writes = true

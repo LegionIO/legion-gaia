@@ -13,23 +13,31 @@ module Legion
       include Legion::Logging::Helper
 
       SUMMARY_FIELDS = %i[available storage observations preferences task_preferences capability imprint
-                          anticipations fingerprint personality].freeze
+                          anticipations fingerprint personality activity bootstrap].freeze
       DECISION_FIELDS = %i[task focus method reason status scores choice reasons].freeze
       PREPARATION_FIELDS = %i[goal_id revision task focus question first_check method evidence_count attempts
                               successes status].freeze
-      CONCEPT_FIELDS = %i[id kind scope topic value source confidence forget_pending].freeze
+      CONCEPT_FIELDS = %i[id kind scope topic value source confidence forget_pending hold_capacity paused].freeze
       GOAL_FIELDS = %i[id kind domain focus method content status revision explicit reason origin priority
                        next_action topic objective benefit stage approach attempts verified steps criteria replans
-                       outcome why constraint_count forget_pending paused review_basis].freeze
+                       outcome why constraint_count forget_pending hold_capacity paused review_basis].freeze
       UNDERSTANDING_FIELDS = %i[status reason interpreted fallback].freeze
 
-      def mind_summary(identity:, **)
+      def mind_summary(identity:, project: nil, conversation_id: nil, **)
         return { available: false, reason: :contained } unless Legion::Gaia.private_capability?(capability: :read)
 
-        report = Legion::Gaia.mind_report(identity: identity)
+        query = { conversation_id: conversation_id }.compact
+        report = Legion::Gaia.mind_report(identity: identity, **(project ? {} : query))
         return report.slice(:available, :reason) unless report[:available] == true
 
         view = report.slice(*SUMMARY_FIELDS)
+        unless project.nil?
+          current = Legion::Gaia.mind_report(identity: identity, project: project, **query)
+          return current.slice(:available, :reason) unless current[:available] == true
+
+          view = view.except(:activity, :bootstrap).merge(current.slice(:activity, :bootstrap))
+        end
+        view.merge!((current || report).slice(:pending_actions)) if conversation_id
         view[:understanding] = report[:understanding].slice(*UNDERSTANDING_FIELDS) if report[:understanding].is_a?(Hash)
         view[:decision] = report[:decision]&.slice(*DECISION_FIELDS) if report.key?(:decision)
         if report.key?(:preparations)

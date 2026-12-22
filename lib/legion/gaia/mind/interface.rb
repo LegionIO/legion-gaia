@@ -18,7 +18,8 @@ module Legion
         include Legion::Gaia::Mind::Runtime
 
         EXCLUDED = %i[incognito private gaia_private sensitive internal quoted forwarded document attachment
-                      attachments tool_call_id tool_result replay replayed generated system_generated].freeze
+                      attachments tool_call_id tool_result replay replayed generated system_generated
+                      regenerate regenerated regeneration].freeze
 
         # A veto only. The host still establishes the human principal and
         # reconciles action boundaries before submitting a turn.
@@ -33,7 +34,8 @@ module Legion
 
         def mind(**)
           config = Legion::Settings[:gaia]
-          @mind if config[:enabled] == true && config[:learning][:enabled] == true
+          @mind if config[:enabled] == true && config[:learning][:enabled] == true &&
+                   private_capability?(capability: :read)
         end
 
         def observe_turn(identity:, conversation_id:, exchange_id:, content:, channel_id: :api, project: nil,
@@ -42,11 +44,10 @@ module Legion
           return rejected.merge(reason: :unavailable) unless started? && !router_mode?
 
           store = @mind_store
-          return rejected.merge(reason: :storage_unavailable) unless store && @persistence_ready
+          return rejected.merge(reason: :storage_unavailable) unless store&.current? && @persistence_ready
+          return rejected.merge(reason: :contained) unless private_capability?(capability: :learn)
           return rejected.merge(reason: :learning_paused) unless mind
-          unless content.is_a?(String) && content.valid_encoding? && !content.strip.empty?
-            return rejected.merge(reason: :invalid_input)
-          end
+          return rejected.merge(reason: :invalid_input) unless valid_input?(content: content)
           return rejected.merge(reason: :not_human) if excluded_turn?(metadata: metadata)
 
           context = metadata.slice(:advisory_id, :response_exchange_id, :domain, :corrected_constraint, :event_key)
@@ -64,12 +65,17 @@ module Legion
           result.merge(observed: observed)
         end
 
-        def mind_report(identity:, project: nil, **)
-          with_mind(identity, { available: false }) { |active| active.report(identity: identity, project: project) }
+        def mind_report(identity:, project: nil, conversation_id: nil, **)
+          with_mind(identity, { available: false }) do |active|
+            active.report(identity: identity, project: project, conversation_id: conversation_id,
+                          runtime: method(:activity_runtime))
+          end
         end
 
-        def partner_scope(identity:, **)
-          with_mind(identity, {}) { |active| { token: active.partner_scope(identity: identity) } }[:token]
+        def partner_scope(identity:, allow_paused: false, **)
+          with_mind(identity, {}, allow_paused: allow_paused) do |active|
+            { token: active.partner_scope(identity: identity) }
+          end[:token]
         end
 
         def dialogue_scope(identity:, **)
@@ -89,7 +95,7 @@ module Legion
         end
 
         def record_goal_feedback(identity:, **evidence)
-          with_mind(identity, { recorded: false }, :learn) do |active|
+          with_mind(identity, { recorded: false }, :learn, allow_paused: confirmed_forget?(evidence)) do |active|
             active.record_goal_feedback(identity: identity, **evidence)
           end
         end
@@ -97,8 +103,12 @@ module Legion
         alias goal_feedback record_goal_feedback
 
         def record_concept_feedback(identity:, **evidence)
-          with_mind(identity, { recorded: false }, :learn) do |active|
-            active.record_concept_feedback(identity: identity, **evidence)
+          with_mind(identity, { recorded: false }, :learn, allow_paused: confirmed_forget?(evidence)) do |active|
+            result = active.record_concept_feedback(identity: identity, **evidence)
+            if result[:recorded] && result[:history_changed]
+              discard_project_inputs(identity: identity, context_key: result.fetch(:context_key))
+            end
+            result.except(:history_changed, :context_key)
           end
         end
 
@@ -136,12 +146,17 @@ module Legion
 
         private
 
+        def confirmed_forget?(evidence)
+          evidence[:outcome].to_s == 'forgotten' && evidence[:confirm] == true
+        end
+
         def with_mind(identity, fallback, capability = :read, allow_paused: false)
           Legion::Gaia::TrackerPersistence.write_lock.synchronize do
             return fallback.merge(reason: :unavailable) unless started? && @mind && @persistence_ready
-            return fallback.merge(reason: :learning_paused) unless allow_paused || mind
+            return fallback.merge(reason: :storage_unavailable) unless @mind_store.current?
             return fallback.merge(reason: :invalid_identity) unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
             return fallback.merge(reason: :contained) unless private_capability?(capability: capability)
+            return fallback.merge(reason: :learning_paused) unless allow_paused || mind
             return fallback.merge(reason: :identity_blocked) if identity_lifecycle_blocked?(identity: identity)
 
             yield @mind
@@ -165,44 +180,21 @@ module Legion
           end
         end
 
-        def configured_agent_id(explicit)
-          return explicit unless explicit.nil?
-
-          # The optional host agent ID has no GAIA default. With neither ID,
-          # the local store supplies its durable installation identity.
-          configured = Legion::Settings[:gaia][:agent_id] || Legion::Settings[:agent]&.[](:id)
-          configured&.to_s unless configured.to_s == 'default'
-        end
-
-        def initialize_mind(configured_id)
-          @idle_clocks_restored = false
-          @mind = nil
-          @agent_id = configured_id
-          @mind_store = Legion::Gaia::Mind::Store.open(agent_id: @agent_id)
-          return unless @mind_store
-
-          @agent_id = @mind_store.agent_id
-          @containment_ready = Legion::Extensions::Extinction::Containment.prepare!
-          return unless @containment_ready
-
-          # A live pause hides the working mind without losing its grants,
-          # owner or history. Erasure must still be able to reach the store.
-          @mind = Legion::Gaia::Mind.new(store: @mind_store, registry: Legion::Gaia::Registry.instance)
-        rescue Sequel::Error, IOError => e
-          handle_exception(e, level: :warn, operation: 'gaia.mind.start')
+        def valid_input?(content:)
+          content.is_a?(String) && content.valid_encoding? && !content.strip.empty?
         end
 
         def learn_input(frame, identity, conversation, exchange, interpretation)
           active = mind
           return { recorded: false, reason: :learning_paused } unless active
-          unless frame.content.is_a?(String) && frame.content.valid_encoding? && !frame.content.strip.empty?
-            return { recorded: false, reason: :invalid_input }
-          end
+          return { recorded: false, reason: :invalid_input } unless valid_input?(content: frame.content)
 
           options = frame.metadata.slice(:domain, :project, :event_key, :in_reply_to, :advisory_id,
                                          :response_exchange_id)
           result = active.observe(identity: identity, conversation_id: conversation, exchange_id: exchange,
                                   content_type: frame.content_type, content: frame.content,
+                                  received_at: frame.received_at,
+                                  channel_id: frame.channel_id, direct_address: frame.metadata[:direct_address] == true,
                                   interpretation: interpretation, **options)
           return result if result.is_a?(Hash) && (result[:recorded] == true || result[:reason])
 
@@ -210,6 +202,17 @@ module Legion
         rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
           handle_exception(e, level: :warn, operation: 'gaia.mind.observe')
           { recorded: false, reason: :storage_unavailable }
+        end
+
+        def recover_measurement
+          active = mind
+          unless active&.measurement_scan_due? && @persistence_ready && Legion::Gaia::BondRegistry.lifecycle_ready?
+            return
+          end
+
+          active.recover_measurement
+        rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
+          handle_exception(e, level: :warn, operation: :recover_measurement)
         end
 
         # Defer recovery until Tick is wired and the private lifecycle ledger
@@ -228,11 +231,10 @@ module Legion
             next unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
             next if identity_lifecycle_blocked?(identity: identity)
 
-            schedule = active.idle_schedule(identity: identity)
-            next unless schedule
-
-            @registry.restore_idle_context!(identity: identity, context_key: schedule[:context_key],
-                                            clock: schedule[:clock])
+            active.idle_schedules(identity: identity).each do |schedule|
+              @registry.restore_idle_context!(identity: identity, context_key: schedule[:context_key],
+                                              clock: schedule[:clock])
+            end
           rescue Legion::Gaia::Mind::Store::InvalidSnapshot => e
             handle_exception(e, level: :warn, operation: 'gaia.mind.restore_idle_clock')
           end

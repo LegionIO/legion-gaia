@@ -25,6 +25,44 @@ RSpec.describe Legion::Gaia, 'applied advice and delivered responses' do
                                             applied: applied.merge(overrides))
   end
 
+  it 'invalidates a delayed proposal only when the selected scoped guidance changes' do
+    Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
+    Legion::Settings.with_overlay(gaia: { learning: { show_milestones: false } }) do
+      scope = described_class.observe_turn(**turn, content: 'I prefer short answers.').fetch(:context_key)
+      proposal = offer(context_key: scope)
+      args = turn.slice(:identity, :conversation_id, :exchange_id)
+                 .merge(advisory_id: proposal[:advisory_id], context_key: scope)
+      expect(described_class.advisory_current?(**args)).to be(true)
+      submit(text: 'I prefer detailed answers.', user: 'other', thread: 'thread', project: 'blue')
+      expect(described_class.advisory_current?(**args)).to be(true)
+      submit(text: 'I prefer detailed answers.', thread: 'thread', project: 'blue')
+      expect(described_class.advisory_current?(**args)).to be(false)
+      expect(deliver(proposal)).to include(recorded: false, reason: :correlation_mismatch)
+      expect(ledger.status_for(identity: person)).to include(pending: 0)
+    end
+  end
+
+  it 'preserves actual negative feedback and drops unsafe metadata before observation, trace and replay' do
+    marker = 'C' * 64
+    Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
+    synapses.crystallize(identity: person, domain: 'format', directive: 'Use a table', origin: 'explicit')
+    scope = described_class.observe_turn(**turn).fetch(:context_key)
+    expect(deliver(offer(context_key: scope))).to include(durable: true)
+    result = described_class.observe_turn(identity: person, conversation_id: 'thread', exchange_id: 'reaction',
+                                          content: 'Wrong answer', in_reply_to: 'wire-reply', project: 'blue',
+                                          corrected_constraint: marker, domain: 'format')
+    expect(result).to include(observed: true)
+    expect(described_class.partner_observations.last[:corrected_constraint]).to be_nil
+    restart
+    rows = ledger.corrections_for(identity: person, context_key: scope, conversation_id: 'thread')
+    expect(rows.first[:content_payload]).to include(correction_type: 'explicit_negative_feedback',
+                                                    corrected_constraint: nil)
+    expect(Legion::JSON.dump(rows)).not_to include(marker)
+    prompt = offer(context_key: scope, exchange: 'following').fetch(:system_prompt)
+    expect(prompt).not_to include(marker)
+    expect(prompt).not_to include('Use a table')
+  end
+
   it 'checks the live proposal, exact turn and privacy state before sending or accepting a delivered receipt' do
     scope = described_class.observe_turn(**turn, content: 'I prefer short answers.').fetch(:context_key)
     proposal = offer(context_key: scope)

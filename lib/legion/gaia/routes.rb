@@ -8,6 +8,7 @@
 # its registration with defined?(Legion::Gaia::Routes) so double-registration is avoided.
 
 require 'legion/json'
+require 'legion/gaia/correction'
 require 'legion/logging/helper'
 require 'legion/extensions/agentic/memory/partner_knowledge'
 
@@ -22,7 +23,7 @@ module Legion
       REFERENCE = /\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z/
       CORRELATION_FIELDS = %i[conversation_id exchange_id advisory_id in_reply_to response_exchange_id].freeze
       LOCAL_RECEIPT_FIELDS = %i[ingested buffer_depth session_id exchange_id cognitive_outcome learned task
-                                interpreted history_changed].freeze
+                                interpreted history_changed withdrawal interaction_trace].freeze
       INGEST_FAILURE_CODES = {
         unauthorized: 403, unauthorized_identity: 403, unattributed_identity: 403,
         not_allowed: 403, worker_mismatch: 403,
@@ -45,13 +46,18 @@ module Legion
       # Identity middleware owns attribution. Read the same host-issued owner
       # as native inference, without inspecting credentials or request fields.
       def authenticated_identity(env:, **)
+        authenticated_owner(env: env)&.fetch(:identity)
+      end
+
+      def authenticated_owner(env:, **)
         principal = env['legion.principal']
         return unless principal.respond_to?(:to_caller_hash)
 
         caller = principal.to_caller_hash
         return unless caller.is_a?(Hash)
 
-        Legion::Gaia::Advisory.human_identity(caller: caller)
+        identity = Legion::Gaia::Advisory.human_identity(caller: caller)
+        { identity: identity, project: caller.dig(:requested_by, :project) } if identity
       end
 
       def json_object(request:, **)
@@ -86,6 +92,9 @@ module Legion
         case receipt[:status]
         when 200
           details = (local_result || receipt).slice(*LOCAL_RECEIPT_FIELDS)
+          if details[:cognitive_outcome].is_a?(Hash)
+            details[:cognitive_outcome] = outcome_receipt(details[:cognitive_outcome])
+          end
           details.merge(status: receipt[:type] == :signal_only ? 'signal_only' : 'accepted',
                         frame_id: receipt[:frame_id])
         when 202
@@ -151,7 +160,7 @@ module Legion
         identifiers = [report[:source_exchange_id], report[:prediction_id] || report[:intention_id]]
         return unless identifiers.all? { |id| valid_correlation?(value: id) }
 
-        supported = report[:prediction_id] ? %w[correct incorrect partial] : %w[completed]
+        supported = report[:prediction_id] ? %w[correct incorrect] : %w[completed]
         return unless supported.include?(report[:outcome])
 
         report.slice(:prediction_id, :intention_id, :source_exchange_id, :outcome, :actual, :confirmation)
@@ -160,19 +169,7 @@ module Legion
       # Gut may consume structured corrections. Never merge caller-supplied keys
       # into the trusted receipt, its owner, its source IDs, or its authority.
       def correction_constraint(value:, **)
-        return unless value.is_a?(String) || value.is_a?(Hash)
-        return if value.empty? || Legion::JSON.dump(value).bytesize > 2048
-        return value if value.is_a?(String)
-
-        limits = value.slice(:budget_tokens, :max_tokens).select { |_, n| n.is_a?(Integer) && n.positive? }
-        labels = value.slice(:format, :rejected_format, :tone, :verbosity, :technical_depth)
-                      .select { |_, label| valid_reference?(value: label) }
-        flags = value[:rejected_content_flags]
-        if flags.is_a?(Array) && flags.all? { |flag| valid_reference?(value: flag) }
-          labels[:rejected_content_flags] = flags
-        end
-        result = limits.merge(labels)
-        result unless result.empty?
+        Legion::Gaia::Correction.constraint(value: value)
       end
 
       def ingest_metadata(body:, **)
@@ -183,17 +180,32 @@ module Legion
         return unless metadata.values.all? { |id| valid_correlation?(value: id) }
 
         metadata.merge!(source_type: :human_direct, salience: Legion::Settings[:gaia][:learning][:route_salience])
-        metadata[:domain] = input[:domain] if valid_reference?(value: input[:domain])
+        domain = Legion::Gaia::Correction.label(value: input[:domain])
+        metadata[:domain] = domain if domain
         correction = correction_constraint(value: input[:corrected_constraint])
         metadata[:corrected_constraint] = correction if correction
         prediction = Legion::Gaia::PhaseWiring.prediction_claim(request: input[:prediction_request])
         metadata[:prediction_request] = prediction if prediction
         outcome = human_outcome(report: input[:cognitive_outcome])
+        report = input[:cognitive_outcome]
+        return if report.is_a?(Hash) && report[:confirmation] == 'human_observed' && !outcome
+
         metadata[:cognitive_outcome] = outcome if outcome
         metadata
       end
 
       private
+
+      def outcome_receipt(outcome)
+        receipt = outcome.slice(:recorded, :status, :reason)
+        %i[prediction intention].each do |kind|
+          row = outcome[kind]
+          next unless row.is_a?(Hash)
+
+          receipt[kind] = row.slice(:resolved, :status, :reason, :outcome, :prediction_id, :intention_id)
+        end
+        receipt
+      end
 
       def rejected_receipt(reason:)
         reason = :unavailable unless INGEST_FAILURE_CODES.key?(reason)
@@ -217,19 +229,21 @@ module Legion
         app.public_send(verb, path) do
           cache_control :private, :no_store
           halt 503, json_error('gaia_unavailable', 'gaia is not started') unless gaia_available?
-          identity = Legion::Gaia::Routes.authenticated_identity(env: request.env)
-          halt 401, json_error('authentication_required', 'a human principal is required') unless identity
+          owner = Legion::Gaia::Routes.authenticated_owner(env: request.env)
+          halt 401, json_error('authentication_required', 'a human principal is required') unless owner
           if verb == :get && !Legion::Gaia.private_capability?(capability: :read)
             halt 409, json_error('contained', 'private state is unavailable')
           end
 
-          instance_exec(identity, &handler)
+          instance_exec(owner[:identity], owner[:project], &handler)
         end
       end
 
       def register_mind_route(app:, **)
-        register_owner_route(app: app, verb: :get, path: '/api/gaia/mind') do |identity|
-          report = Legion::Gaia::Disclosure.mind_summary(identity: identity)
+        register_owner_route(app: app, verb: :get, path: '/api/gaia/mind') do |identity, project|
+          conversation = params[:conversation_id]
+          query = conversation ? { conversation_id: conversation } : {}
+          report = Legion::Gaia::Disclosure.mind_summary(identity: identity, project: project, **query)
           json_response(report, status_code: report[:available] ? 200 : 409)
         end
       end
@@ -384,16 +398,16 @@ module Legion
       end
 
       def self.register_ticks_route(app:, **)
-        register_owner_route(app: app, verb: :get, path: '/api/gaia/ticks') do |identity|
+        register_owner_route(app: app, verb: :get, path: '/api/gaia/ticks') do |identity, project|
           if Legion::Gaia::BondRegistry.blocked?(identity: identity)
             halt 409, json_error('identity_blocked', 'private history is unavailable')
           end
 
           tick = Legion::Settings[:gaia][:tick]
           limit = (params[:limit] || tick[:history_limit]).to_i.clamp(1, tick[:history_capacity])
-          events = Legion::Gaia.tick_history&.recent(limit: limit, identity: identity,
-                                                     conversation_id: params[:conversation_id]) || []
-          json_response({ events: events })
+          page = Legion::Gaia.tick_page(identity: identity, project: project, conversation_id: params[:conversation_id],
+                                        limit: limit)
+          json_response(page)
         end
       end
 
@@ -478,7 +492,7 @@ module Legion
       end
 
       def self.register_ingest_route(app:, **)
-        register_owner_route(app: app, verb: :post, path: '/api/gaia/ingest') do |identity|
+        register_owner_route(app: app, verb: :post, path: '/api/gaia/ingest') do |identity, project|
           body = Legion::Gaia::Routes.json_object(request: request)
           halt 400, json_error('invalid_input', 'expected a JSON object') unless body
           unless Legion::Gaia::Routes.direct_turn?(body: body)
@@ -490,11 +504,10 @@ module Legion
           end
           metadata = Legion::Gaia::Routes.ingest_metadata(body: body)
           halt 400, json_error('invalid_input', 'invalid turn identifiers') unless metadata
+          metadata[:project] = project if project
 
           frame = Legion::Gaia::InputFrame.new(
-            content: content,
-            channel_id: :api,
-            content_type: :text,
+            content: content, channel_id: :api, content_type: :text,
             auth_context: { principal_id: identity },
             principal_id: identity,
             session_continuity_id: body[:session_continuity_id],

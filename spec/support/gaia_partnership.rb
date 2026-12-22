@@ -9,6 +9,7 @@ require 'legion/extensions/tick'
 require 'legion/extensions/agentic/attention/focus'
 require 'legion/extensions/agentic/memory/trace'
 require 'legion/extensions/agentic/social/calibration'
+require 'legion/llm/inference/response'
 require File.join(Gem.loaded_specs.fetch('legion-gaia').full_gem_path, 'examples/earned_individuality/idle_tick')
 
 RSpec.shared_context 'a migrated GAIA database' do
@@ -33,6 +34,10 @@ RSpec.shared_context 'a local GAIA input store' do
     allow(Legion::Data::Local).to receive(:register_migrations) do |name:, path:, **|
       Sequel::TimestampMigrator.new(db, path, table: :"schema_migrations_#{name}").run
     end
+    coldstart = Gem.loaded_specs.fetch('lex-coldstart').gem_dir
+    Legion::Data::Local.register_migrations(
+      name: :coldstart, path: File.join(coldstart, 'lib/legion/extensions/coldstart/local_migrations')
+    )
     trace_root = Gem.loaded_specs.fetch('lex-agentic-memory').gem_dir
     Legion::Data::Local.register_migrations(
       name: :memory, path: File.join(trace_root, 'lib/legion/extensions/agentic/memory/trace/local_migrations')
@@ -72,6 +77,13 @@ RSpec.shared_context 'a verified GAIA partnership' do
   def restart(id: agent, **)
     Legion::Gaia.shutdown
     Legion::Gaia.boot(agent_id: id)
+  end
+
+  def narration(text:, stop: :end_turn, **)
+    Legion::LLM::Inference::Response.build(
+      request_id: 'request', conversation_id: 'dialogue', message: { role: :assistant, content: text },
+      stop: { reason: stop }
+    )
   end
 
   def submit(text:, user: person, id: SecureRandom.uuid, thread: 'c', **context)

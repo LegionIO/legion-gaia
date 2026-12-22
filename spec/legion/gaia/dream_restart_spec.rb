@@ -9,8 +9,8 @@ require 'tmpdir'
 RSpec.describe Legion::Gaia, 'idle dreams after restart' do
   # Reuse the example's offline worker and its isolated SQLite installation.
   # Each invocation starts with a fresh VM, including a fresh Tick registry.
-  def run_worker(directory:, step:)
-    worker = <<~RUBY
+  def clock_worker
+    <<~RUBY
       require File.join(Gem.loaded_specs.fetch('legion-gaia').gem_dir, 'examples/earned_individuality/worker')
       IndividualityDemo.isolate!
       IndividualityDemo.with_agent(agent: 'reader-agent') do
@@ -32,10 +32,79 @@ RSpec.describe Legion::Gaia, 'idle dreams after restart' do
           end
           2.times { raise 'duplicate dream' if Legion::Gaia.heartbeat[:identity] }
           clock = Legion::Gaia.registry.tick_host_for(identity: 'reader').idle_clock
-          raise 'missing backoff' unless clock && clock.values_at(:last_dream_completed_at, :last_dream_deferred_at).any?
+          marks = clock&.values_at(:last_dream_completed_at, :last_dream_deferred_at)
+          raise 'missing backoff' unless marks&.any?
         end
       end
     RUBY
+  end
+
+  def history_worker
+    <<~'RUBY'
+      require File.join(Gem.loaded_specs.fetch('legion-gaia').gem_dir, 'examples/earned_individuality/worker')
+      IndividualityDemo.isolate!
+      IndividualityDemo.with_agent(agent: 'reader-agent') do
+        require 'legion/extensions/agentic/language/narrator'
+        require 'legion/extensions/agentic/self/reflection'
+        Legion::Gaia.registry.rediscover
+        prompts = []
+        require 'legion/llm/inference/response'
+        Legion::LLM.define_singleton_method(:started?) { Legion::Settings[:llm][:enabled] == true }
+        Legion::LLM.define_singleton_method(:chat) do |message:, caller:, **|
+          raise 'unexpected inference' unless caller[:mode] == :narrator
+          prompts << Legion::JSON.load(message)
+          message = { role: :assistant, content: "A private journal thought number #{prompts.size}." }
+          Legion::LLM::Inference::Response.build(request_id: 'request', conversation_id: 'dialogue',
+                                                 message: message, stop: { reason: :end_turn })
+        end
+        store = Legion::Gaia::Mind::Store.new(database: Legion::Data::Local.connection, agent_id: 'reader-agent')
+        Legion::Gaia.heartbeat if ARGV.first == 'recover'
+        [0, 1, 3].each do |limit|
+          project = "project-#{limit}"
+          key = store.digest(parts: ['project', project])
+          scope = { identity: 'reader', project: project }
+          if ARGV.first == 'seed'
+            ['I prefer short answers.', 'For releases, always check rollback first.'].each_with_index do |text, index|
+              result = Legion::Gaia.observe_turn(**scope, content: text, conversation_id: 'c',
+                                                exchange_id: "#{project}-#{index}")
+              raise 'human input refused' unless result[:observed]
+              Legion::Gaia.heartbeat
+            end
+          else
+            state = store.read(identity: 'reader')
+            raise 'journal prose persisted' if Legion::JSON.dump(state).include?('private journal thought')
+            row = state.fetch(:contexts).find { |context| context[:key] == key }
+            history = row.fetch(:dream_reviews, [])
+            raise "bad history limit #{limit}" unless history.size == limit
+            raise 'invalid history' unless history.all? { |item| item[:fingerprints][:next_checks] }
+            goal = Legion::Gaia.mind_report(**scope).fetch(:selected_goal)
+            feedback = Legion::Gaia.goal_feedback(**scope, goal_id: goal[:id], outcome: 'resolved',
+                                                  evidence_id: "resolved-#{limit}")
+            raise 'goal resolution failed' unless feedback[:recorded]
+          end
+          narrator = { dream_history_limit: limit }
+          extensions = { agentic: { language: { narrator: narrator } } }
+          Legion::Settings.with_overlay(llm: { enabled: true }, extensions: extensions) do
+            host = Legion::Gaia.registry.tick_host_for(identity: 'reader', context_key: key)
+            (ARGV.first == 'seed' ? 4 : 1).times do
+              host.set_mode(mode: :dormant_active)
+              result = Legion::Gaia.heartbeat
+              raise 'missing offline dream' unless result.dig(:results, :dream_narration, :success)
+            end
+          end
+          next if ARGV.first == 'seed'
+
+          prompt = prompts.last
+          raise 'restored prose' unless prompt.fetch(:previous_narrations).empty?
+          raise 'wrong current review' unless prompt.fetch(:current).keys == [:preferences]
+          expected = limit.zero? ? [] : %w[next_checks open_goals questions]
+          raise 'wrong changed categories' unless prompt.fetch(:changed_since_last_dream, []).sort == expected
+        end
+      end
+    RUBY
+  end
+
+  def run_worker(directory:, step:, worker: clock_worker)
     env = { 'HOME' => directory, 'TMPDIR' => directory, 'LEGION_DNS_BOOTSTRAP' => 'false', 'LEGION_MODE' => 'lite',
             'BUNDLE_GEMFILE' => Bundler.default_gemfile.to_s,
             'BUNDLE_LOCKFILE' => Bundler.default_lockfile.expand_path.to_s,
@@ -53,6 +122,14 @@ RSpec.describe Legion::Gaia, 'idle dreams after restart' do
     FileUtils.mkdir_p(root)
     Dir.mktmpdir('dream-restart-', root) do |directory|
       %w[learn resume backoff].each { |step| run_worker(directory: directory, step: step) }
+    end
+  end
+
+  it 'restores 0, 1 and 3 scoped reviews in another process and notices removed categories without restoring prose' do
+    root = File.expand_path('../../../tmp', __dir__)
+    FileUtils.mkdir_p(root)
+    Dir.mktmpdir('dream-history-', root) do |directory|
+      %w[seed recover].each { |step| run_worker(directory: directory, step: step, worker: history_worker) }
     end
   end
 end

@@ -60,7 +60,8 @@ module ReleaseChecks
                               payload: inputs.fetch(:payload), fields: inputs.fetch(:fields))
           result = Legion::Gaia.record_method_outcome(
             identity: identity, task: 'release_review', focus: focus, method: method,
-            success: predicted == observed, evidence_id: "#{focus}-#{index}-#{method}"
+            success: predicted == observed, evidence_id: "#{focus}-#{index}-#{method}",
+            source: 'verified', verified: true
           )
           raise "Check outcome refused: #{result[:reason]}" unless result[:recorded]
         end
@@ -71,7 +72,7 @@ module ReleaseChecks
   def replay_receipt(identity:, **)
     result = Legion::Gaia.record_method_outcome(
       identity: identity, task: 'release_review', focus: 'upgrade', method: 'fixture_replay',
-      evidence_id: 'upgrade-0-fixture_replay', success: true
+      evidence_id: 'upgrade-0-fixture_replay', success: true, source: 'verified', verified: true
     )
     raise 'A method outcome was learned twice' unless !result[:recorded] && result[:reason] == :duplicate
   end

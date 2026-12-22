@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.13.4] - 2026-12-22
+
+### Added
+- Start Coldstart at boot and recheck the live installation controls after extension discovery. The host can open an empty relationship for a verified owner. Each person's imprint and familiarity start from their own accepted contacts, independent of the installation count.
+- Use current, expressly approved Knowledge references for the matching owner and project. Expose scoped readiness counts, dream timing, evidence counts and goal progress in the owner's Mind report.
+- Offer in-band clarification and progress notices by default. Respect explicit opt-outs and require visible delivery before recording a question or notice as shown.
+- Schedule private dream reviews and goal steps through Tick and the job engine. Restore project clocks and review fingerprints, reject superseded jobs and defer optional preparation under measured load.
+- Reconsider unresolved needs when a relevant authorization changes. Commit the review, proposed check and completion clock together before acknowledging a dream.
+- Compare approved local release fixtures and contracts with independent observations. Apply each verified result once and remove its influence when supporting approvals expire or change.
+
+### Fixed
+- Check owner, source, containment and live database binding before private reads, interpretation or learning. Repeated and regenerated input cannot increment counters.
+- Commit personal evidence and installation replay markers together. Recover pending measurements, contact traces, visible receipts and delivered feedback after interruption without repeating a grade.
+- Filter pending withdrawals at their original scope before composing preferences. Keep claim links through evidence compaction and allow confirmed owner removals during a learning pause.
+- Isolate attention, reflection, workspace competition, task evidence and diagnostics by owner. Bound tick history fairly across people and projects. Keep optional absence review local and disabled by default.
+- Require durable Memory and managed source erasure receipts before completing relationship termination.
+- Grade the authenticated owner's prediction and intention outcomes through the same typed contract as the original task. Report unresolved decisions in the originating conversation while the process is running.
+
+### Changed
+- The local release trial adapter now requires `source: 'verified'` and `verified: true`. Model output and a positive reply cannot supply these measurements.
+- Use the companion versions listed in the README for the current scheduling, evidence, delivery and privacy contracts.
+
 ## [0.13.3] - 2026-12-22
 
 ### Fixed

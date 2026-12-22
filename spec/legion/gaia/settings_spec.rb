@@ -39,6 +39,7 @@ RSpec.describe Legion::Gaia::Settings do
         { knowledge: { concept_page_size: 101 } }, { learning: { route_salience: 1.1 } },
         { learning: false }, { learning: { enabled: 'false' } }, { learning: { evidence: nil } },
         { learning: { context: { max_projects: 33 } } }, { learning: { context: { max_grants: 0 } } },
+        { learning: { context: { pending_removals: 0 } } }, { learning: { context: { pending_measurements: 129 } } },
         { learning: { follow_up: { max_threads: 129 } } }, { learning: { follow_up: { max_episodes: 129 } } },
         { learning: { attribution: { max_proposals: 0 } } }, { learning: { attribution: { max_corrections: false } } },
         { learning: { attribution: { max_recent_receipts: -1 } } }, { learning: { attribution: nil } },
@@ -46,7 +47,10 @@ RSpec.describe Legion::Gaia::Settings do
         { behavior: { max_evidence: 3, min_confirmations: 4 } }, { behavior: { min_confirmations: 1 } },
         { behavior: { dampened_confidence: 0.3 } }, { behavior: { emotion_weight: Float::INFINITY } },
         { behavior: { success_threshold: 0.5 } }, { behavior: { failure_threshold: 0.6 } },
-        { persistence: { flush_interval: 0 } }, { absence: { missed_checks: 0 } },
+        { persistence: { flush_interval: 0 } }, { absence: { min_intervals: 0 } }, { absence: { enabled: 'yes' } },
+        { partner: { min_observations: 0 } }, { partner: { identity_decay_interval_seconds: -1 } },
+        { partner: { identity_decay_rate: Float::NAN } }, { partner: { direct_address_weight: -1 } },
+        { learning: { show_milestones: 'true' } }, { learning: { ask_for_confirmation: nil } },
         { proactive: { max_pending: -1 } }, { knowledge: { retrieval_min_confidence: Float::NAN } },
         { persistence: { follow_up_threads: 129 } }, { persistence: { follow_up_episodes: -1 } },
         { channels: { teams: { jwks_cache_ttl: 3601 } } }, { tick: { signal_history_capacity: 101 } },
@@ -81,6 +85,18 @@ RSpec.describe Legion::Gaia::Settings do
 
     it 'has cli channel enabled by default' do
       expect(settings.dig(:channels, :cli, :enabled)).to be true
+    end
+
+    it 'enables useful in-band prompts while keeping external outreach and elapsed decay opt-in' do
+      expect(settings[:learning]).to include(ask_for_confirmation: true, show_milestones: true)
+      expect(settings[:absence]).to include(enabled: false, min_intervals: 3)
+      expect(settings[:partner]).to include(identity_decay_interval_seconds: nil, min_observations: 2)
+      policy = { learning: { ask_for_confirmation: false, show_milestones: false } }
+      Legion::Settings.with_overlay(gaia: policy) do
+        active = Legion::Settings[:gaia]
+        described_class.validate!(values: active)
+        expect(active[:learning]).to include(policy[:learning])
+      end
     end
 
     it 'has teams channel disabled by default' do

@@ -1,0 +1,121 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+require 'legion/extensions/agentic/language/narrator'
+require 'legion/extensions/agentic/language/runners/dream'
+require 'legion/extensions/agentic/self/reflection'
+
+RSpec.describe Legion::Gaia, 'private Language jobs' do
+  include_context 'a verified GAIA partnership'
+
+  let(:runner) { Legion::Extensions::Agentic::Language::Runners::Dream }
+  let(:host) { described_class.registry.tick_host_for(identity: person) }
+  let(:entered) { Queue.new }
+  let(:release) { Queue.new }
+  let(:submitted) { [] }
+
+  before do
+    submit(text: 'For releases, always check rollback first.')
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    allow(Legion::LLM).to receive(:chat) do |message:, caller:, **|
+      expect(caller).to include(extension: 'lex-agentic-language')
+      expect(db.in_transaction?).to be(false)
+      expect(Legion::Gaia::TrackerPersistence.write_lock.mon_owned?).to be(false)
+      entered << Legion::JSON.load(message)
+      raise 'test narration stalled' unless release.pop(timeout: 5)
+
+      narration(text: 'Check a synthetic record with an older reader.')
+    end
+  end
+
+  def schedule(accepted: true)
+    host.set_mode(mode: :dormant_active)
+    result = described_class.heartbeat(schedule_dream: true) do |**operation|
+      submitted << operation
+      accepted
+    end
+    expect(result.dig(:results, :dream_narration)).to include(status: :deferred, reason: :pending_journal)
+    expect(submitted.last).to match(kind: :dream, operation_id: a_string_matching(/\A[0-9a-f]{64}\z/))
+    submitted.last.fetch(:operation_id)
+  end
+
+  def while_narrating(id:)
+    worker = Thread.new { runner.review(operation_id: id, task_id: 1) }
+    begin
+      prompt = entered.pop(timeout: 3)
+      expect(prompt).not_to be_nil
+      yield prompt
+    ensure
+      release << true
+      worker.join
+    end
+    worker.value
+  end
+
+  it 'lets another person finish a heartbeat while the one-shot narrator is waiting' do
+    id = schedule
+    expect(entered).to be_empty
+    expect(report.dig(:activity, :dream)).to include(status: :waiting, reason: :queued)
+    outcome = while_narrating(id: id) do |prompt|
+      expect(report.dig(:activity, :dream)).to include(status: :running, reason: :narrating)
+      expect(prompt[:reflection]).to eq(tentative: true, field: 'next_checks', index: 0)
+      expect(runner.review(operation_id: id)).to include(success: false, status: :stale)
+      Legion::Settings.with_overlay(llm: { enabled: false }) do
+        tick = submit(text: 'For releases, always check upgrade first.', user: 'second-reader')
+        expect(tick).to include(identity: 'second-reader', mode: :full_active)
+      end
+    end
+    expect(outcome).to eq(success: true, status: :reviewed)
+    expect(host.idle_clock[:last_dream_completed_at]).to be_an(Integer)
+    expect(report.dig(:activity, :dream)).to include(status: :waiting, reason: :backoff, reviews: 1)
+    expect(runner.review(operation_id: id)).to include(success: false, status: :stale)
+    expect(Legion::LLM).to have_received(:chat).once
+  end
+
+  it 'discards a superseded check even if the correcting signal has already drained' do
+    id = schedule
+    outcome = while_narrating(id: id) do
+      Legion::Settings.with_overlay(llm: { enabled: false }) do
+        submit(text: 'For releases, always check upgrade first.')
+      end
+    end
+    expect(outcome).to eq(success: false, status: :stale)
+    expect(host.idle_clock[:last_dream_completed_at]).to be_nil
+    expect(report.dig(:selected_goal, :focus)).to eq('upgrade')
+  end
+
+  it 'rejects dropped and previous-boot handles without automatic retries' do
+    expect(runner.review(operation_id: schedule(accepted: false))).to include(success: false)
+    id = schedule
+    restart
+    expect(runner.review(operation_id: id)).to include(success: false, status: :stale)
+    expect(described_class.heartbeat[:identity]).to be_nil
+    expect(Legion::LLM).not_to have_received(:chat)
+  end
+
+  it 'propagates provider failure, backs off that project and never awards mechanical credit' do
+    failed = schedule
+    original = Legion::LLM::ProviderError.new('synthetic provider failure')
+    allow(Legion::LLM).to receive(:chat).and_raise(original)
+    expect { runner.review(operation_id: failed) }.to(raise_error { |error| expect(error).to equal(original) })
+    expect(runner.review(operation_id: failed)).to include(success: false, status: :stale)
+    expect(host.idle_clock[:last_dream_completed_at]).to be_nil
+    expect(report.dig(:activity, :dream)).to include(reason: :backoff, reviews: 0)
+    Legion::Settings.with_overlay(llm: { enabled: false }) do
+      tick = submit(text: 'For releases, always check upgrade first.', user: 'second-reader')
+      expect(tick).to include(identity: 'second-reader', mode: :full_active)
+    end
+    restart
+    expect(report.dig(:activity, :dream)).to include(reason: :backoff, reviews: 0)
+    expect(report(user: 'second-reader').dig(:activity, :dream, :reason)).to eq(:idle_threshold)
+  end
+
+  it 'defers empty active provider output without committing an invented entry' do
+    id = schedule
+    allow(Legion::LLM).to receive(:chat).and_return(narration(text: ''))
+    expect(runner.review(operation_id: id)).to eq(success: false, status: :deferred)
+    expect(report.dig(:activity, :dream)).to include(reason: :backoff, reviews: 0)
+    expect(host.idle_clock[:last_dream_completed_at]).to be_nil
+    expect(host.idle_clock[:last_dream_deferred_at]).to be_an(Integer)
+  end
+end

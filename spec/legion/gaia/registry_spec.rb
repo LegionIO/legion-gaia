@@ -149,6 +149,32 @@ RSpec.describe Legion::Gaia::Registry do
     expect(registry.tick_result_for(identity: 'alice', conversation_id: 'one')).to be_nil
   end
 
+  it 'isolates idle results by project and owner generation during a burst from another person' do
+    result = { results: { memory_retrieval: { traces: [] } } }
+    generation = 'a' * 64
+    Legion::Settings.with_overlay(gaia: { tick: { history_capacity: 4 } }) do
+      %w[first second].each do |key|
+        registry.record_tick_result(result: result.merge(tick_id: key), identity: 'alice', generation: generation,
+                                    context_key: key)
+      end
+      12.times do |index|
+        registry.record_tick_result(result: result, identity: 'bob', conversation_id: "c#{index}")
+      end
+      lookup = { identity: 'alice', conversation_id: nil, generation: generation }
+      expect(registry.tick_result_for(**lookup)).to be_nil
+      expect(registry.tick_result_for(**lookup, context_key: 'first')[:tick_id]).to eq('first')
+      expect(registry.tick_result_for(**lookup, context_key: 'second')[:tick_id]).to eq('second')
+      expect(registry.tick_result_for(**lookup, generation: 'b' * 64, context_key: 'first')).to be_nil
+      expect(registry.tick_result_for(identity: 'bob', conversation_id: 'c0')).to be_nil
+      expect(registry.tick_result_for(identity: 'bob', conversation_id: 'c11')).not_to be_nil
+      registry.clear_tick_results!(identity: 'alice', context_key: 'first')
+      expect(registry.tick_result_for(**lookup, context_key: 'first')).to be_nil
+      expect(registry.tick_result_for(**lookup, context_key: 'second')).not_to be_nil
+      registry.erase_identity!(identity: 'alice')
+      expect(registry.tick_result_for(**lookup, context_key: 'second')).to be_nil
+    end
+  end
+
   describe 'verified outcome consumption' do
     let(:evidence) { { source: :human_confirmation, observed_outcome: 'deployment completed' } }
     let(:claim) { { domain: 'deploy', description: 'The health check will pass', expected_outcome: true } }

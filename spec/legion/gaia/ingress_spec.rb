@@ -38,7 +38,8 @@ RSpec.describe Legion::Gaia, 'input receipts' do
     expect(Legion::LLM).not_to receive(:structured)
     flags = [{ private: true }, { gaia_private: true }, { incognito: true }, { access_scope: 'PRIVATE' },
              { access_scope: :team }, { access_scope: :local }, { generated: true }, { role: :assistant },
-             { quoted: true }, { internal: true }, { sensitive: true }, { source: :service }, { replayed: true }]
+             { quoted: true }, { internal: true }, { sensitive: true }, { source: :service }, { replayed: true },
+             { regenerated: true }, { regeneration: true }, { regenerate: true }]
     flags.each do |flag|
       expect(described_class.excluded_turn?(metadata: flag)).to be(true)
       expect(described_class.excluded_turn?(metadata: flag.transform_keys(&:to_s))).to be(true)

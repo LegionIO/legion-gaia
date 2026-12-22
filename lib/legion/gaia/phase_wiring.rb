@@ -3,9 +3,16 @@
 require 'digest/sha2'
 require 'securerandom'
 require 'legion/apollo/helpers/gaia_state'
+require 'legion/extensions/agentic/affect/emotion/helpers/valence'
+require 'legion/extensions/agentic/memory/trace/storage'
+require 'legion/extensions/agentic/self/reflection/helpers/constants'
 require 'legion/extensions/agentic/self/tick_metrics'
+require 'legion/extensions/agentic/social/social'
+require 'legion/extensions/agentic/social/theory_of_mind'
 require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/gaia/bond_registry'
+require 'legion/gaia/correction'
+require 'legion/gaia/dream_memory'
 require 'legion/gaia/mind/store'
 require 'legion/gaia/runner_host'
 require 'legion/json'
@@ -46,10 +53,7 @@ module Legion
         consolidation_commit: { ext: :Memory, runner: :Consolidation, fn: :migrate_tier }.freeze,
         knowledge_promotion: { ext: :Apollo, runner: :Knowledge, fn: :handle_ingest }.freeze,
         dream_reflection: { ext: :Reflection, runner: :Reflection, fn: :reflect_on_dream }.freeze,
-        partner_reflection: [
-          { ext: :Social, runner: :Attachment, fn: :reflect_on_bonds }.freeze,
-          { ext: :Social, runner: :Calibration, fn: :sync_partner_knowledge }.freeze
-        ].freeze,
+        partner_reflection: { ext: :Social, runner: :Attachment, fn: :reflect_on_bonds }.freeze,
         dream_narration: { ext: :Narrator, runner: :Narrator, fn: :narrate }.freeze,
 
         # Only lex-tick's explicitly opted-in phases belong here.
@@ -77,13 +81,21 @@ module Legion
 
       PHASE_ARGS = {
         sensory_processing: lambda { |**ctx|
-          { signals: ctx[:signals] || [],
-            active_wonders: ctx.dig(:prior_results, :agenda_formation, :agenda) || [] }
+          evidence = active_evidence(context: ctx)
+          args = { signals: ctx[:signals] || [], active_wonders: evidence&.wonders || [] }
+          if private_tick?(context: ctx)
+            args[:domain_counts] = evidence ? { evidence.domain => evidence.domain_count } : {}
+          end
+          args
         },
         emotional_evaluation: lambda { |**ctx|
-          signal = decision_signal(context: ctx) || {}
-          { signal: signal, source_type: signal[:source_type] || :ambient,
-            human_observations: partner_observations_from(ctx: ctx) }
+          signal = decision_signal(context: ctx)
+          return { skip: true, reason: :no_attended_signal } unless signal
+
+          args = { signal: signal, source_type: signal[:source_type] || :ambient }
+          evidence = active_evidence(context: ctx, selected: signal)
+          args.merge!(domain: evidence.domain, domain_count: evidence.domain_count) if evidence
+          args
         },
         memory_retrieval: ->(**ctx) { { signals: decision_signals(context: ctx) } },
         knowledge_retrieval: lambda { |**ctx|
@@ -109,8 +121,10 @@ module Legion
                      reason: :idle_no_signals }
           end
 
+          contact = active_contact(ctx: ctx)
+          evidence = contact ? Legion::Gaia.social_task_evidence(identity: ctx[:identity], **contact) : {}
           { tick_results: ctx[:prior_results] || {},
-            human_observations: partner_observations_from(ctx: ctx) }
+            human_observations: partner_observations_from(ctx: ctx), **evidence }
         },
         theory_of_mind: lambda { |**ctx|
           if Array(ctx[:signals]).empty? && partner_observations_from(ctx: ctx).empty?
@@ -121,12 +135,16 @@ module Legion
           { tick_results: ctx[:prior_results] || {},
             human_observations: partner_observations_from(ctx: ctx) }
         },
-        gut_instinct: ->(**ctx) { { valences: ctx[:valences] || [] } },
+        gut_instinct: lambda { |**ctx|
+          signal = decision_signal(context: ctx)
+          evidence = active_evidence(context: ctx, selected: signal) if signal
+          { valences: collect_valences(prior_results: ctx[:prior_results]), memory_signals: evidence&.outcomes || [] }
+        },
         action_selection: lambda { |**ctx|
           { tick_results: ctx[:prior_results] || {},
             cognitive_state: build_cognitive_state(
-              prior_results: ctx[:prior_results] || {}, identity: ctx[:identity],
-              conversation_id: ctx[:conversation_id], signals: decision_signals(context: ctx)
+              prior_results: ctx[:prior_results] || {}, previous_reflection: ctx[:previous_reflection],
+              signals: decision_signals(context: ctx)
             ),
             bond_state: bond_state_from(ctx: ctx) }
         },
@@ -158,9 +176,7 @@ module Legion
             source_agent: 'gaia', source_channel: 'dream_cycle' }
         },
         dream_reflection: ->(**ctx) { dream_arguments(context: ctx, phase: :dream_reflection) },
-        partner_reflection: lambda { |**ctx|
-          { tick_results: private_metrics(context: ctx), bond_summary: {} }
-        },
+        partner_reflection: ->(**) { {} },
         dream_narration: ->(**ctx) { dream_arguments(context: ctx, phase: :dream_narration) },
 
         metacognition: lambda { |**ctx|
@@ -175,8 +191,62 @@ module Legion
         global_workspace: ->(**) { {} }
       }.freeze
 
-      @previous_reflection = {}
-      @previous_reflection_mutex = Mutex.new
+      # One bounded history per Registry scope. No provider text survives the
+      # turn here, and a retry of the same exchange cannot feed itself.
+      class ReflectionHistory
+        def initialize
+          @entries = {}
+          @mutex = Mutex.new
+        end
+
+        def remember(reflection:, generation:, exchange_id:, **scope)
+          key = history_key(generation: generation, **scope)
+          return unless key && Legion::Gaia::PhaseWiring.meaningful_result?(result: reflection)
+
+          summary = Legion::Gaia::PhaseWiring.extract_reflection_state(reflection: reflection)
+          return if summary.empty?
+
+          @mutex.synchronize do
+            @entries.delete(key)
+            @entries[key] = [generation&.dup&.freeze, exchange_id&.dup&.freeze, summary.freeze].freeze
+            trim!
+          end
+        end
+
+        def previous(generation:, exchange_id:, **scope)
+          key = history_key(generation: generation, **scope)
+          return {} unless key
+
+          @mutex.synchronize do
+            trim!
+            epoch, exchange, summary = @entries[key]
+            return {} if epoch != generation || (exchange && exchange == exchange_id)
+
+            summary || {}
+          end
+        end
+
+        def clear
+          @mutex.synchronize { @entries.clear }
+        end
+
+        private
+
+        def history_key(identity:, conversation_id:, context_key:, generation:, **)
+          if identity
+            return unless Legion::Gaia::PhaseWiring.private_runner_scope(identity: identity)
+            return unless Legion::Gaia::PhaseWiring.scoped_digest?(value: generation)
+            return unless context_key == 'global' || Legion::Gaia::PhaseWiring.scoped_digest?(value: context_key)
+          end
+
+          [Legion::Gaia.agent_id, identity, context_key, conversation_id].map { |item| item&.dup&.freeze }.freeze
+        end
+
+        def trim!
+          limit = Legion::Settings[:gaia][:tick][:signal_history_capacity]
+          (@entries.size - limit).times { @entries.shift }
+        end
+      end
 
       module_function
 
@@ -187,12 +257,10 @@ module Legion
         prior = context[:prior_results] || {}
         dream = context[:dream]
         if private_tick?(context: context)
-          unless dream && context[:identity] && context[:identity] == dream[:identity] && dream[:scope] &&
-                 Array(context[:signals]).empty? && Array(context[:partner_observations]).empty?
-            return { skip: true, reason: :private_generation }
-          end
+          return { skip: true, reason: :private_generation } unless scoped_dream?(context: context)
+          return { skip: true, reason: :unchanged_evidence } if dream[:unchanged]
 
-          results = {}
+          results = dream_selection(reflection: prior[:dream_reflection])
           evidence = dream[:evidence]
         else
           results = prior.slice(:agenda_formation, :contradiction_resolution, :dream_reflection)
@@ -212,6 +280,29 @@ module Legion
         { tick_results: results.slice(:dream_reflection), cognitive_state: { source: :dream, evidence: current },
           dream_scope: dream&.dig(:scope) }
       end
+
+      def scoped_dream?(context:, **)
+        dream = context[:dream]
+        dream && context[:identity] && context[:identity] == dream[:identity] && dream[:scope] &&
+          Array(context[:signals]).empty? && Array(context[:partner_observations]).empty?
+      end
+      private_class_method :scoped_dream?
+
+      # Self may nominate an item already in this review. Never forward its
+      # text. Language rechecks the position against its final packed input.
+      def dream_selection(reflection:, **)
+        return {} unless meaningful_result?(result: reflection) && reflection[:source] == :mechanical
+        return {} if reflection.values_at(:withdrawn, :revoked, :stale, :invalidated, :skip, :skipped).any?
+
+        proposal = reflection[:proposal]
+        return {} unless proposal.is_a?(Hash) && proposal.size == 2
+
+        field, index = proposal.values_at(:field, :index)
+        return {} unless %i[questions next_checks].include?(field) && index.is_a?(Integer) && index >= 0
+
+        { dream_reflection: { source: :mechanical, proposal: { field: field, index: index } } }
+      end
+      private_class_method :dream_selection
 
       # Retrieval can publish an AMQP query or request embeddings. Classify
       # before building its arguments, including raw signals dropped by attention.
@@ -258,39 +349,87 @@ module Legion
       end
 
       def homeostasis_inputs(context:, **)
-        results = (context[:prior_results] || {}).dup
+        results = (context[:prior_results] || {}).except(:elapsed, :budget, :previous_cognitive_health)
+        results.merge!(context.slice(:elapsed, :budget))
+        previous = context.dig(:previous_reflection, :health)
+        if Legion::Extensions::Agentic::Self::SnapshotFields.unit?(value: previous)
+          results[:previous_cognitive_health] = previous
+        end
         prediction = results.delete(:prediction_engine)
         # Older regulators use confidence when accuracy is absent. Leave this
         # setpoint unobserved until we have real outcomes for the current domain.
         if meaningful_result?(result: prediction) && measured_accuracy?(measurement: prediction)
           results[:prediction_engine] = prediction.slice(:accuracy, :total_outcomes)
         end
+
+        receipt = maintenance_measurement(context: context, phase: results[:memory_consolidation])
+        results[:memory_consolidation] = receipt if receipt
         results
       end
 
-      def previous_reflection(identity: nil, conversation_id: nil, **)
-        @previous_reflection_mutex.synchronize { @previous_reflection[[identity, conversation_id]] || {} }
+      # The background actor owns decay. Accept its most recent completed
+      # measurement once, only for the same agent's public store.
+      def maintenance_measurement(context:, phase:, **)
+        state = context[:maintenance_state]
+        return unless state && phase.is_a?(Hash) && phase[:status] == :deferred
+        return unless phase[:reason] == :background_decay_actor
+        return if private_tick?(context: context)
+
+        agent = Legion::Gaia.agent_id
+        return unless Legion::Gaia::Mind::Store.valid_id?(value: agent)
+
+        summary = Legion::Extensions::Agentic::Memory::Trace.last_maintenance_summary(agent_id: agent)
+        return unless summary && summary[:maintained_at].is_a?(Time)
+        return if state[:agent_id] == agent && state[:maintained_at] && state[:maintained_at] >= summary[:maintained_at]
+
+        state.replace(agent_id: agent, maintained_at: summary[:maintained_at])
+        summary.slice(:total, :pruned)
+      end
+      private_class_method :maintenance_measurement
+
+      def scoped_digest?(value:, **)
+        value.is_a?(String) && value.ascii_only? && value.match?(/\A[0-9a-f]{64}\z/)
       end
 
-      def capture_tick_results(results:, identity: nil, conversation_id: nil, **)
-        return unless results.is_a?(Hash)
+      def active_evidence(context:, selected: nil, **)
+        evidence = context[:attention_evidence]
+        return unless evidence.is_a?(Legion::Gaia::Mind::Attention::Evidence)
 
-        reflection = normalize_phase_result(value: results[:post_tick_reflection])
-        return unless meaningful_result?(result: reflection)
+        observations = partner_observations_from(ctx: context)
+        return unless observations.one? && observations.first[:event_id] == evidence.event_id
+        return unless observations.first[:generation] == evidence.generation
+        return unless observations.first[:context_key] == evidence.context_key
+        return evidence unless selected
 
-        @previous_reflection_mutex.synchronize do
-          @previous_reflection[[identity, conversation_id]] = reflection
+        return unless Array(context[:signals]).one?
+        return unless selected[:source_type] == :human_direct && selected[:domain] == evidence.domain
+        return unless selected[:context_key] == evidence.context_key && !selected[:signal_only] && !selected[:private]
+
+        keys = %i[identity conversation_id exchange_id]
+        evidence if selected.values_at(*keys) == context.values_at(*keys)
+      end
+
+      def reflection_generation(context:, signals:, **)
+        return unless signals.one?
+
+        first = signals.first
+        return unless first && first[:source_type] == :human_direct && !first[:private] && !first[:signal_only]
+        return if context[:conversation_id].to_s.empty? || context[:exchange_id].to_s.empty?
+
+        keys = %i[identity conversation_id exchange_id]
+        return unless first.values_at(*keys) == context.values_at(*keys)
+        return if first[:principal_id] && first[:principal_id] != context[:identity]
+
+        observations = partner_observations_from(ctx: context).select do |item|
+          item[:context_key] == first[:context_key] && scoped_digest?(value: item[:event_id])
         end
+        observations.first[:generation] if observations.one?
       end
 
-      def forget_identity!(identity:, **)
-        @previous_reflection_mutex.synchronize { @previous_reflection.delete_if { |(owner, _), _| owner == identity } }
-      end
-
-      def build_cognitive_state(prior_results:, identity: nil, conversation_id: nil, signals: [], **)
+      def build_cognitive_state(prior_results:, previous_reflection: nil, signals: [], **)
         state = {
           curiosity: extract_curiosity_state(prior_results: prior_results),
-          reflection: extract_reflection_state(identity: identity, conversation_id: conversation_id),
+          reflection: previous_reflection&.dup || {},
           prediction: extract_prediction_state(prior_results: prior_results),
           mesh: extract_mesh_state(prior_results: prior_results),
           trust: extract_trust_state(prior_results: prior_results),
@@ -320,8 +459,8 @@ module Legion
 
       def apply_memory_influence!(state:, traces:, selected_trace:, **)
         if selected_trace.is_a?(Hash)
-          payload = selected_trace[:content_payload]
-          content = payload.is_a?(Hash) ? payload[:corrected_constraint] || payload[:content] : payload
+          payload = Legion::Gaia::Correction.screened(payload: selected_trace[:content_payload])
+          content = payload.is_a?(Hash) ? payload.fetch(:corrected_constraint, payload[:content]) : payload
           state[:curiosity][:top_question] = content if content.is_a?(String)
         end
         corrections = traces.count { |trace| Array(trace[:domain_tags]).map(&:to_s).include?('correction') }
@@ -344,18 +483,18 @@ module Legion
         }
       end
 
-      def extract_reflection_state(identity: nil, conversation_id: nil, **)
-        refl = previous_reflection(identity: identity, conversation_id: conversation_id)
-        return {} if refl.nil? || refl.empty?
+      def extract_reflection_state(reflection:, **)
+        health = reflection[:cognitive_health]
+        pending = reflection[:reflections_generated]
+        return {} unless Legion::Extensions::Agentic::Self::SnapshotFields.unit?(value: health)
+        return {} unless pending.is_a?(Integer) && pending >= 0
 
-        new_refls = refl[:new_reflections]
-        severity = new_refls.is_a?(Array) ? new_refls.last&.dig(:severity) : nil
-
-        {
-          health: refl[:cognitive_health] || 1.0,
-          pending_adaptations: refl[:reflections_generated] || 0,
-          recent_severity: severity
-        }
+        state = { health: health, pending_adaptations: pending }
+        entries = reflection[:new_reflections]
+        severity = entries.last[:severity] if entries.is_a?(Array) && entries.last.is_a?(Hash)
+        allowed = Legion::Extensions::Agentic::Self::Reflection::Helpers::Constants::SEVERITIES
+        state[:recent_severity] = severity if pending.positive? && allowed.include?(severity)
+        state
       end
 
       def extract_prediction_state(prior_results:, **)
@@ -385,7 +524,8 @@ module Legion
 
       def extract_emotion_state(prior_results:, **)
         gut = prior_results[:gut_instinct] || {}
-        { arousal: gut[:arousal] || 0.0 }
+        arousal = gut[:arousal] if gut[:reliable] == true && meaningful_result?(result: gut)
+        { arousal: arousal || 0.0 }
       end
 
       # Discovery accepts operator-installed runners, including domains which
@@ -489,6 +629,7 @@ module Legion
       end
 
       def build_phase_handlers(runner_instances:, identity: nil, phase_state: { signals: {} }, **)
+        phase_state[:reflections] ||= Legion::Gaia::PhaseWiring::ReflectionHistory.new
         PHASE_MAP.each_with_object({}) do |(phase, value), handlers|
           handler = build_phase_handler(phase: phase, value: value, runner_instances: runner_instances,
                                         identity: identity, phase_state: phase_state)
@@ -509,25 +650,52 @@ module Legion
             end
 
             context = context.merge(identity: identity || context[:identity], runner_instances: runner_instances)
-            conversation = context[:conversation_id]
-            if phase == :memory_audit && Array(signals).empty?
+            apply_phase_history!(context: context, signals: signals, phase: phase, phase_state: phase_state)
+            if phase == :memory_audit && !context[:context_key] && Array(signals).empty?
               trim_signal_history!(history: phase_state[:signals])
-              signals = phase_state[:signals][conversation] || []
+              signals = phase_state[:signals][context[:conversation_id]] || []
             end
             result = execute_phase_handler(
               active: active, arg_builder: PHASE_ARGS[phase], phase: phase, state: state,
               signals: signals, prior_results: prior_results, context: context
             )
-            if phase == :sensory_processing && meaningful_result?(result: result) && result[:filtered].is_a?(Array)
-              history = phase_state[:signals]
-              history.delete(conversation)
-              history[conversation] = result[:filtered]
-              trim_signal_history!(history: history)
-            end
+            save_phase_history!(context: context, phase: phase, result: result, phase_state: phase_state)
             result
           end
         }
       end
+
+      def apply_phase_history!(context:, signals:, phase:, phase_state:, **)
+        return unless %i[action_selection homeostasis_regulation].include?(phase)
+
+        context[:previous_reflection] = phase_state[:reflections]&.previous(
+          identity: context[:identity], conversation_id: context[:conversation_id], exchange_id: context[:exchange_id],
+          context_key: signals.first&.dig(:context_key),
+          generation: reflection_generation(context: context, signals: signals)
+        )
+        return unless phase == :homeostasis_regulation
+
+        context.delete(:maintenance_state)
+        context[:maintenance_state] = phase_state.fetch(:maintenance, {}).dup unless context[:identity]
+      end
+      private_class_method :apply_phase_history!
+
+      def save_phase_history!(context:, phase:, result:, phase_state:, **)
+        return unless %i[homeostasis_regulation sensory_processing].include?(phase)
+        return unless meaningful_result?(result: result)
+
+        if phase == :homeostasis_regulation
+          return if context[:identity] || !result[:signals].is_a?(Hash) || !result[:signals][:memory_health]
+
+          phase_state[:maintenance] = context[:maintenance_state]
+        elsif result[:filtered].is_a?(Array)
+          history = phase_state[:signals]
+          history.delete(context[:conversation_id])
+          history[context[:conversation_id]] = result[:filtered]
+          trim_signal_history!(history: history)
+        end
+      end
+      private_class_method :save_phase_history!
 
       def trim_signal_history!(history:, **)
         limit = Legion::Settings[:gaia][:tick][:signal_history_capacity]
@@ -647,14 +815,34 @@ module Legion
         runner.method(method_name).parameters.any? { |kind, name| %i[key keyreq].include?(kind) && name == keyword }
       end
 
+      # The durable model belongs to the committed Mind scope. Temporary
+      # provider stores must not carry a different project's state.
+      def phase_receiver(phase:, runner:, context:, **)
+        return runner unless %i[post_tick_reflection gut_instinct working_memory_integration
+                                emotional_evaluation].include?(phase)
+        return runner unless runner.is_a?(Legion::Gaia::RunnerHost) && private_tick?(context: context)
+        return unless runner.identity == context[:identity]
+
+        Legion::Gaia::RunnerHost.new(runner_module: runner.runner_module, identity: runner.identity)
+      end
+      private_class_method :phase_receiver
+
       def invoke_phase_runner(phase:, handler:, args:, context:, **)
-        runner = handler[:instance]
-        return { status: :unavailable, reason: :missing_handler } unless runner
+        return { status: :unavailable, reason: :missing_handler } unless handler[:instance]
+
+        runner = phase_receiver(phase: phase, runner: handler[:instance], context: context)
+        return { status: :unavailable, reason: :identity_mismatch } unless runner
 
         unavailable = runner_unavailability(runner: runner, method_name: handler[:fn], args: args, context: context)
         return unavailable if unavailable
 
         case phase
+        when :partner_reflection
+          return { status: :unavailable, reason: :identity_scope_unsupported } unless supports_keyword?(
+            runner: runner, method_name: handler[:fn], keyword: :subject
+          )
+
+          scoped_attachment(ctx: context, for_action: false)
         when :prediction_engine
           run_prediction(runner: runner, args: args)
         when :dream_reflection, :dream_narration
@@ -685,7 +873,15 @@ module Legion
         end
 
         if context[:dream] && phase == :dream_narration
-          return runner.narrate(**args, identity: context[:identity]) { |record| context[:dream][:record] = record }
+          if context[:dream][:defer]
+            context[:dream][:defer].call(selection: args[:tick_results])
+            return { status: :deferred, reason: :pending_journal }
+          end
+
+          prior = context[:dream].fetch(:prior_fingerprints, {})
+          return runner.narrate(**args, identity: context[:identity], prior_fingerprints: prior) do |record|
+            context[:dream][:record] = record
+          end
         end
 
         runner.public_send(handler[:fn], **args, identity: context[:identity])
@@ -848,7 +1044,9 @@ module Legion
         memory = results[:memory_retrieval]
         return results unless memory.is_a?(Hash)
 
-        if meaningful_result?(result: memory) || memory[:reason] == :no_candidates
+        empty = memory[:status] == :skipped && memory[:reason] == :no_candidates &&
+                memory[:traces] == [] && !memory[:error] && memory[:success] != false
+        if meaningful_result?(result: memory) || empty
           results[:memory_retrieval] = memory.merge(traces: memory_traces(result: memory))
         else
           results.delete(:memory_retrieval)
@@ -951,7 +1149,7 @@ module Legion
         return false if current_turn_trace?(trace: trace, query: query)
         return true if Array(trace[:domain_tags]).map(&:to_s).intersect?(query[:domains])
 
-        payload = trace[:content_payload]
+        payload = Legion::Gaia::Correction.screened(payload: trace[:content_payload])
         content = if payload.is_a?(Hash)
                     payload.values_at(:content, :text, :value, :summary, :corrected_constraint).join(' ')
                   else
@@ -981,10 +1179,22 @@ module Legion
           limit: policy[setting].to_i.clamp(1, 100) }
       end
 
+      def personal_audit?(context:, **)
+        context[:identity] && context[:context_key] && Array(context[:signals]).empty?
+      end
+      private_class_method :personal_audit?
+
       def retrieve_relevant_memory(runner:, context:, audit:, **)
         unless supports_keyword?(runner: runner, method_name: :retrieve_by_domain, keyword: :domain_tag) &&
                supports_keyword?(runner: runner, method_name: :retrieve_ranked, keyword: :trace_ids)
           return { status: :unavailable, reason: :authorized_candidate_api_unavailable }
+        end
+
+        if audit && personal_audit?(context: context)
+          return { status: :skipped, reason: :no_relevant_query } unless scoped_dream?(context: context)
+
+          return Legion::Gaia::DreamMemory.audit(runner: runner, identity: context[:identity],
+                                                 context_key: context[:context_key], cue: context[:dream][:memory_cue])
         end
 
         query = memory_query(context: context, audit: audit)
@@ -1073,6 +1283,10 @@ module Legion
       end
 
       def association_args(context:, **)
+        if context[:dream] && context.dig(:prior_results, :memory_audit, :related)
+          return { skip: true, reason: :existing_evidence }
+        end
+
         traces = memory_traces(result: context.dig(:prior_results, :memory_audit))
         private_scope = private_runner_scope(identity: context[:identity])
         if private_tick?(context: context) && !private_scope
@@ -1163,6 +1377,13 @@ module Legion
         # Workspace providers can keep broadcast histories. For a private turn
         # only the local caller should ever see the candidate or its owner.
         references = private_tick?(context: context) ? {} : nil
+        if references && runner.is_a?(Legion::Gaia::RunnerHost)
+          return { status: :unavailable, reason: :identity_mismatch } unless runner.identity == context[:identity]
+
+          # The provider retains and boosts losers. Private references are only
+          # resolvable for this call, so their competition has the same lifetime.
+          runner = Legion::Gaia::RunnerHost.new(runner_module: runner.runner_module, identity: runner.identity)
+        end
         submitted = candidates.count do |candidate|
           submit_workspace_candidate(runner: runner, candidate: candidate, references: references)[:success] == true
         end
@@ -1224,8 +1445,7 @@ module Legion
           signals: signals,
           prior_results: normalized_results,
           raw_prior_results: prior_results,
-          current_signal: signals&.last,
-          valences: collect_valences(prior_results: normalized_results)
+          current_signal: signals&.last
         }.merge(context)
       end
 
@@ -1268,31 +1488,39 @@ module Legion
       end
 
       def bond_state_from(ctx:, **)
-        return {} unless ctx[:identity]
-
-        prior = ctx.dig(:prior_results, :partner_reflection)
-        bond_state = prior.is_a?(Array) ? (prior.find { |item| item.is_a?(Hash) } || {}) : (prior || {})
-        return bond_state if meaningful_result?(result: bond_state)
-
-        live_partner_reflection(ctx: ctx)
+        # Never treat an earlier result or the strongest cached bond as the
+        # authority for an action. Recheck the same scope at the point of use.
+        scoped_attachment(ctx: ctx, for_action: true)
       end
 
-      def live_partner_reflection(ctx:, **)
-        return {} unless ctx[:identity]
+      def scoped_attachment(ctx:, for_action:, **)
+        identity = ctx[:identity]
+        return { status: :unavailable, reason: :authenticated_identity_required } unless identity
 
-        runners = ctx[:runner_instances]
-        runners ||= Legion::Gaia.registry&.runner_instances_for(identity: ctx[:identity])
-        runner = runners&.dig(:Social_Attachment)
-        return {} unless supports_keyword?(runner: runner, method_name: :reflect_on_bonds, keyword: :identity)
+        contact = ctx[:dream] ? dream_contact(ctx: ctx) : active_contact(ctx: ctx)
+        return { status: :skipped, reason: :no_scoped_contact } unless contact
 
-        result = runner.reflect_on_bonds(tick_results: private_metrics(context: ctx), bond_summary: {},
-                                         identity: ctx[:identity])
-        result.is_a?(Hash) ? result : {}
-      rescue FrozenError
-        raise
-      rescue RuntimeError, *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
-        handle_exception(e, level: :warn, operation: 'gaia.phase_wiring.live_partner_reflection')
-        {}
+        Legion::Gaia.attachment_reflection(identity: identity, for_action: for_action, **contact)
+      end
+
+      def dream_contact(ctx:, **)
+        return unless ctx.dig(:dream, :identity) == ctx[:identity] && ctx.dig(:dream, :scope)
+        return unless Array(ctx[:signals]).empty? && ctx[:context_key]
+
+        { context_key: ctx[:context_key], dream_scope: ctx[:dream][:scope] }
+      end
+
+      def active_contact(ctx:, **)
+        signal = decision_signal(context: ctx)
+        return unless signal && signal[:source_type] == :human_direct && !signal[:signal_only] && !signal[:private]
+        return unless ctx[:identity] && signal.values_at(:identity, :principal_id).compact.uniq == [ctx[:identity]]
+
+        fields = %i[context_key conversation_id exchange_id]
+        return unless fields.all? do |field|
+          Legion::Gaia::Mind::Store.valid_id?(value: signal[field]) && (!ctx[field] || ctx[field] == signal[field])
+        end
+
+        signal.slice(*fields)
       end
 
       def extract_association(assoc:, **)
@@ -1329,9 +1557,17 @@ module Legion
         return [] unless prior_results.is_a?(Hash)
 
         valence_result = prior_results[:emotional_evaluation]
-        return [] unless valence_result.is_a?(Hash) && valence_result[:valence]
+        return [] unless meaningful_result?(result: valence_result)
 
-        [valence_result[:valence]]
+        values = valence_result[:valence]
+        return [] unless values.is_a?(Hash)
+
+        dimensions = Legion::Extensions::Agentic::Affect::Emotion::Helpers::Valence::DIMENSIONS
+        unless dimensions.all? { |key| Legion::Extensions::Agentic::Self::SnapshotFields.unit?(value: values[key]) }
+          return []
+        end
+
+        [values.slice(*dimensions)]
       end
 
       # Custom state objects can expose observations directly instead of a hash.

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/json'
+require 'legion/gaia/correction'
 require 'legion/logging/helper'
 
 module Legion
@@ -9,18 +10,6 @@ module Legion
       # These transitions run under the owner's mutex; the owner acknowledges the journal write.
       module Receipts
         include Legion::Logging::Helper
-
-        def advisory_current?(advisory_id:, identity:, scope:, **)
-          @mutex.synchronize do
-            next false if @hydration_failed || scope.values.any?(&:nil?)
-
-            state = @states[identity.to_s]
-            next false unless state&.dig(:proposals, advisory_id, :dialogue_scope)
-
-            receipt_rejection(identity: identity, state: state, advisory_id: advisory_id,
-                              applied: scope).nil?
-          end
-        end
 
         private
 
@@ -34,10 +23,18 @@ module Legion
           ids = Legion::Gaia::ResponseAttribution::ID_FIELDS.to_h do |field|
             [field, Array(applied[field]).map(&:to_s).reject(&:empty?).uniq]
           end
+          unless visible_selection?(proposal: proposal, applied: applied, ids: ids)
+            return { recorded: false, reason: :unselected_ids }
+          end
+
           reason = applied_rejection(proposal: proposal, applied: applied, ids: ids)
           return { recorded: false, reason: reason } if reason
 
           receipt = delivered_receipt(proposal: proposal, applied: applied, ids: ids)
+          unless exposure_accepted?(state: state, receipt: receipt, applied: applied)
+            return { recorded: false, reason: :stale_prompt }
+          end
+
           state[:receipts][id] = copy(value: receipt)
           state[:proposals].delete(id)
           compact_receipts(identity: identity, state: state, policy: policy)
@@ -98,7 +95,7 @@ module Legion
         end
 
         def delivered_receipt(proposal:, applied:, ids:)
-          receipt = proposal.merge(ids).merge(
+          receipt = proposal.except(:selection).merge(ids).merge(
             status: 'pending', delivery_status: (applied[:delivery_status] || applied[:outcome]).to_s,
             response_id: identifier(value: applied[:response_id])
           )
@@ -141,13 +138,17 @@ module Legion
           if observation[:reaction] && !applied_priority?(receipt: receipt, reaction: observation[:reaction])
             return { claimed: false, reason: :unapplied_priority }
           end
-          if observation[:corrected_constraint] && !corrected_constraint(observation: observation)
+
+          screened = Legion::Gaia::Correction.screened(payload: observation)
+          if observation[:corrected_constraint] && !screened[:corrected_constraint] &&
+             observation[:explicit_feedback].to_s != 'negative'
             return { claimed: false, reason: :invalid_constraint }
           end
 
           receipt[:status] = 'claimed'
           receipt[:feedback_id] = feedback_id
-          receipt[:feedback_evidence] = feedback_evidence(receipt: receipt, observation: observation)
+          receipt[:feedback_evidence] = feedback_evidence(receipt: receipt, observation: screened)
+          receipt[:effects] = yield(receipt, state[:revision] + 1) if block_given?
           changed!(state: state)
           { claimed: true, receipt: copy(value: receipt), feedback_id: feedback_id }
         end
@@ -196,9 +197,9 @@ module Legion
         end
 
         def feedback_evidence(receipt:, observation:)
-          constraint = corrected_constraint(observation: observation)
+          constraint = observation[:corrected_constraint]
           explicit_negative = observation[:explicit_feedback].to_s == 'negative'
-          domain = observation[:domain] || receipt[:domain]
+          domain = Legion::Gaia::Correction.label(value: observation[:domain] || receipt[:domain])
           sources = Array(receipt.dig(:selected, :sources))
           sources = sources.select { |source| source[:domain].to_s == domain.to_s } if domain
           sources = [] unless domain || sources.one?
@@ -215,14 +216,6 @@ module Legion
             applied_adjustment_ids: Array(receipt[:adjustment_ids]),
             blocked_domains: explicit_negative ? Array(receipt[:domains]) & [domain] : []
           }
-        end
-
-        def corrected_constraint(observation:)
-          constraint = observation[:corrected_constraint]
-          return unless constraint.is_a?(String) || constraint.is_a?(Hash)
-          return if constraint.empty? || Legion::JSON.dump(constraint).bytesize > 2048
-
-          constraint
         end
 
         def correlated?(receipt:, correlation:)

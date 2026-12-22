@@ -26,7 +26,9 @@ module Legion
             return retain(goal_id, goal, :goal)
           end
 
-          result = initiative.record_feedback(goal_id: goal_id, outcome: outcome, token: token)
+          result = initiative.record_feedback(goal_id: goal_id, outcome: outcome, token: token,
+                                              select_next: Legion::Settings[:gaia][:learning][:enabled] == true)
+          retire_reference_revision(token) if result[:recorded] && outcome == 'forgotten'
           rotate_dialogue!(token) if result[:recorded] && %w[forgotten cancelled unhelpful resolved].include?(outcome)
           result
         end
@@ -50,10 +52,15 @@ module Legion
 
         private
 
+        def retire_reference_revision(token)
+          @context[:reference_epoch] = token
+          @context.delete(:eligibility_revision)
+        end
+
         def goal_context
           @goal_context ||= Legion::Gaia::Mind::GoalContext.new(
             store: @store, owner: @state.fetch(:owner), scope: @scope,
-            references: @references, knowledge: method(:knowledge)
+            support: method(:bootstrap_support), knowledge: method(:knowledge)
           )
         end
 

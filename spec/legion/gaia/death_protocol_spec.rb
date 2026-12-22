@@ -13,6 +13,16 @@ RSpec.describe Legion::Gaia::DeathProtocol do
   let(:bonds) { Legion::Gaia::BondRegistry }
   let(:behavior) { Legion::Gaia::BehavioralSynapse }
   let(:persistence) { Legion::Gaia::TrackerPersistence }
+  let(:memory) { Legion::Extensions::Agentic::Memory::Trace::Client.new }
+
+  def store_contact(identity:, agent_id:, **)
+    result = memory.store_trace(
+      type: :episodic, identity: identity, agent_id: agent_id, content_payload: { identity: identity },
+      domain_tags: ['partner_interaction', "partner:#{identity}"]
+    )
+    expect(result).to include(success: true, stored: true, durable: true)
+    { identity: identity, agent_id: agent_id, trace_id: result.fetch(:trace_id) }
+  end
 
   before do
     local_db = db
@@ -128,6 +138,71 @@ RSpec.describe Legion::Gaia::DeathProtocol do
     expect(runner.pending_predictions(identity: 'a', agent_id: 'agent-one')[:count]).to eq(0)
     expect(runner.pending_predictions(identity: 'a', agent_id: 'agent-two')[:count]).to eq(1)
     expect(runner.pending_predictions(identity: 'a:b', agent_id: 'agent-one')[:count]).to eq(1)
+  end
+
+  it 'requires durable Memory erasure even when discovery omits the runner and retries on boot' do
+    target = store_contact(identity: 'a', agent_id: 'agent-one')
+    other_owner = store_contact(identity: 'a:b', agent_id: 'agent-one')
+    other_agent = store_contact(identity: 'a', agent_id: 'agent-two')
+    allow(Legion::Gaia.registry).to receive(:runner_instances_for).and_wrap_original do |method, **args|
+      method.call(**args).except(:Memory_Traces)
+    end
+    allow(Legion::Extensions::Agentic::Memory::Trace).to receive(:local_database).and_return(nil)
+
+    result = described_class.terminate_bond!(identity: 'a', confirm: true, store: store)
+    expect(result).to include(terminated: false, durable: false)
+    expect(result.dig(:receipt,
+                      :Memory_Traces)).to include(erased: false, durable: false, reason: :local_store_unavailable)
+    expect(bonds.terminating?(identity: 'a')).to be true
+    expect(Legion::Gaia.partner_scope(identity: 'a')).to be_nil
+
+    allow(Legion::Extensions::Agentic::Memory::Trace).to receive(:local_database).and_call_original
+    expect(memory.trace(**target)).to include(found: true)
+    Legion::Gaia.shutdown
+    Legion::Gaia.boot(agent_id: 'agent-one')
+    expect(bonds.terminated?(identity: 'a')).to be true
+    expect(memory.trace(**target)).to include(success: true, found: false)
+    expect(memory.trace(**other_owner)).to include(found: true)
+    expect(memory.trace(**other_agent)).to include(found: true)
+    retry_result = described_class.resume_pending(store: store).fetch('a')
+    expect(retry_result.dig(:receipt, :Memory_Traces)).to include(erased: true, durable: true, count: 0)
+  end
+
+  it 'rejects partial, inapplicable and wrong-owner receipts from Memory' do
+    target = store_contact(identity: 'a', agent_id: 'agent-one')
+    allow(Legion::Extensions::Agentic::Memory::Trace::Client).to receive(:new).and_return(memory)
+    allow(memory).to receive(:erase_partner!).and_return(
+      { success: true, erased: true, identity: 'a', durable: false },
+      { not_applicable: true },
+      { success: true, erased: true, identity: 'a:b', durable: true }
+    )
+    3.times do
+      result = described_class.terminate_bond!(identity: 'a', confirm: true, store: store)
+      expect(result).to include(terminated: false, durable: false)
+      expect(result.dig(:receipt, :Memory_Traces)).to include(erased: false, durable: false)
+      expect(bonds.terminating?(identity: 'a')).to be true
+    end
+    expect(memory.trace(**target)).to include(found: true)
+  end
+
+  it 'retries managed source cleanup with the same owner after erasing the mind and restarting' do
+    owner = Legion::Gaia.partner_scope(identity: 'a', allow_paused: true)
+    expect(owner).to match(/\A[0-9a-f]{64}\z/)
+    approvals = instance_double(Legion::Extensions::Knowledge::Helpers::ApprovalFile)
+    allow(Legion::Extensions::Knowledge::Helpers::ApprovalFile).to receive(:new).and_return(approvals)
+    allow(approvals).to receive(:records).and_return([])
+    expect(approvals).to receive(:erase_owner!).with(agent_id: 'agent-one', owner: owner).twice.and_return(false, true)
+
+    result = described_class.terminate_bond!(identity: 'a', confirm: true, store: store)
+    expect(result).to include(terminated: false, durable: false)
+    expect(result.dig(:receipt, :mind)).to include(erased: true, durable: true)
+    expect(result.dig(:receipt, :source_approvals)).to include(erased: false, durable: false)
+    expect(bonds.terminating?(identity: 'a')).to be true
+    Legion::Gaia.shutdown
+    Legion::Gaia.boot(agent_id: 'agent-one')
+    expect(bonds.terminated?(identity: 'a')).to be true
+    expect(bonds.partner?(identity: 'a:b')).to be true
+    expect(Legion::Gaia.partner_scope(identity: 'a', allow_paused: true)).to be_nil
   end
 
   it 'retains a durable barrier across process loss between journal commit and erasure' do

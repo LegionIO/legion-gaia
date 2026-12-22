@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/social/initiative'
+require 'legion/gaia/mind/clarification'
+require 'legion/gaia/mind/withdrawal'
 require 'legion/logging/helper'
 
 module Legion
@@ -10,6 +12,8 @@ module Legion
       # the social policy controls whether to ask about a tentative reading.
       module Engagement
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::Clarification
+        include Legion::Gaia::Mind::Withdrawal
 
         OFFLINE = %w[unavailable provider_error provider_missing disabled busy timeout invalid_output invalid_request
                      route_denied unsafe_transport output_too_large input_too_large].freeze
@@ -30,46 +34,86 @@ module Legion
           totals[:reason] = OFFLINE.include?(reason) ? reason : nil
         end
 
-        def clarification(turn:, conversation:, enabled:, **)
-          return unless enabled && turn && @context[:knowledge]
-          return if turn[:withdrawal] || turn[:reaction]
+        def onboard!(turn:, token:, conversation:, previous:, imprint:, reply: nil, **)
+          answered = answer_question!(turn: turn, conversation: conversation, reply: reply)
+          return answered if turn[:withdrawal] || turn[:clarification] == 'withdrawn'
+          return answered unless Legion::Settings[:extensions][:coldstart][:enabled] == true
 
-          item = Legion::Extensions::Agentic::Memory::PartnerKnowledge.hypotheses(
-            state: @context[:knowledge], scope: @scope, turn: turn, conversation: conversation, limit: 1
-          ).first
-          return unless item && !held?(item[:id])
-          return unless relevant?(item, turn)
+          remember_prompt_scope(turn: turn)
+          return answered unless Legion::Settings[:gaia][:learning][:show_milestones] == true
+          return answered unless imprint[:observations_count] == previous[:observations_count] + 1
 
-          decision = Legion::Extensions::Agentic::Social::Initiative.evaluate(
-            agent_id: @store.agent_id, identity: @state[:owner], hypothesis: item,
-            history: @context.fetch(:clarifications, []), enabled: enabled, now: Time.now.to_i
-          )
-          return unless decision[:eligible]
-
-          { kind: 'clarification', fact_id: item[:id], topic_key: item[:domain],
-            text: "Unconfirmed observation · #{item[:topic]}\n#{item[:value]}" }
+          if previous[:observations_count].zero? && imprint[:active]
+            kind = 'onboarding'
+          elsif previous[:active] && !imprint[:active] && @state.dig(:growth, :kind) != 'graduation'
+            kind = 'graduation'
+          else
+            return answered
+          end
+          @state[:growth] = { kind: kind, input_id: token, delivered: false, context_key: @context[:key],
+                              dialogue_scope: @state[:history_epoch] || @state[:generation] }
+          answered
         end
 
-        def record_exposure!(item:, **)
-          row = find_concept(item[:fact_id])
-          unless row && row[:reason] && !held?(row[:id]) && item[:topic_key] == topic_digest(row)
-            return { recorded: false }
+        # A verified retry may arrive in a fresh process. Retain only the
+        # admitted event and thread digests, never a second copy of its text.
+        def retry_prompt_context(conversation_id:, exchange_id:, **)
+          row = @context[:last_inputs]&.last
+          return unless row && row[:prompt_scope] == (@state[:history_epoch] || @state[:generation])
+          return unless row[:conversation] == thread(conversation_id: conversation_id)
+          return unless row[:id] == @store.digest(parts: ['input', conversation_id, exchange_id])
+
+          { input_id: row[:id], conversation: row[:conversation] }
+        end
+
+        def milestone(input_id:, **)
+          return unless Legion::Settings[:gaia][:learning][:show_milestones] == true
+          return unless Legion::Settings[:extensions][:coldstart][:enabled] == true
+
+          row = @state[:growth]
+          return unless row && !row[:delivered] && row[:input_id] == input_id && row[:context_key] == @context[:key]
+          return unless row[:dialogue_scope] == (@state[:history_epoch] || @state[:generation])
+
+          text = if row[:kind] == 'onboarding'
+                   Legion::Gaia::VisibleGrowth.onboarding_frame(identity: @state[:owner])
+                 else
+                   Legion::Gaia::VisibleGrowth.graduation_acknowledgment(identity: @state[:owner])
+                 end
+          { kind: row[:kind], text: text }
+        end
+
+        def current_prompt?(item:, conversation:, input_id:, **)
+          return false unless item[:scope] == @context[:key]
+
+          last = @context[:last_inputs]&.last
+          return false unless last && last[:conversation] == conversation && last[:id] == input_id
+          return question_current?(item: item) if item[:kind] == 'clarification'
+          return true if item[:kind] == 'growth'
+
+          milestone(input_id: input_id)&.fetch(:kind) == item[:kind]
+        end
+
+        def record_exposure!(item:, conversation:, input_id:, reply:, **)
+          return { recorded: false } unless current_prompt?(item: item, conversation: conversation, input_id: input_id)
+          if item[:kind] == 'clarification'
+            return record_question!(item: item, conversation: conversation, reply: reply)
           end
 
-          contact(row, 'asked')
+          @state[:growth][:delivered] = true
           { recorded: true }
-        end
-
-        def pending_preferences(**)
-          knowledge.values_at(:facts, :hypotheses).flatten.filter_map do |row|
-            row[:evidence_ids] if row[:kind] == 'preference' && held?(row[:id])
-          end.flatten
         end
 
         private
 
+        def remember_prompt_scope(turn:)
+          return if turn[:reaction] || turn[:clarification] || withdrawal_pending?
+
+          @context[:last_inputs].last[:prompt_scope] = @state[:history_epoch] || @state[:generation]
+        end
+
         def rotate_dialogue!(token)
           @state[:history_epoch] = @store.digest(parts: ['dialogue', @state[:generation], token])
+          @context.delete(:domain_counts)
           initiative.invalidate!(token: token)
         end
 
@@ -82,18 +126,32 @@ module Legion
 
         def engagement_valid?
           return false if @context.key?(:work_epoch) && !digest?(@context[:work_epoch])
+          return false unless valid_question? && valid_growth? && valid_holds?
 
-          holds = @context.fetch(:pending_removals, [])
-          return false unless holds.is_a?(Array) && holds.size <= 64 && holds.uniq == holds
-          return false unless holds.all? { |id| digest?(id) } && summary_valid?(@context[:understanding])
+          return false unless summary_valid?(@context[:understanding])
 
           rows = @context.fetch(:last_inputs, [])
           return false unless rows.is_a?(Array) && rows.size <= 32
-          return false unless rows.all? { |row| row.is_a?(Hash) && digest?(row[:id]) && digest?(row[:conversation]) }
+          return false unless rows.all? { |row| valid_input?(row: row) }
 
           Legion::Extensions::Agentic::Social::Initiative.valid_history?(
             history: @context.fetch(:clarifications, []), now: (2**63) - 1
           )
+        end
+
+        def valid_input?(row:)
+          row.is_a?(Hash) && digest?(row[:id]) && digest?(row[:conversation]) &&
+            (!row.key?(:prompt_scope) || digest?(row[:prompt_scope]))
+        end
+
+        def valid_growth?
+          row = @state[:growth]
+          return true unless @state.key?(:growth)
+          return false unless row.is_a?(Hash) && %w[onboarding graduation].include?(row[:kind])
+          return false unless (row.keys - %i[context_key input_id kind dialogue_scope delivered]).empty?
+          return false unless row[:context_key] == 'global' || digest?(row[:context_key])
+
+          digest?(row[:input_id]) && digest?(row[:dialogue_scope]) && [false, true].include?(row[:delivered])
         end
 
         def digest?(value)
@@ -125,24 +183,27 @@ module Legion
 
         def contact(row, event)
           events = @context[:clarifications] ||= []
-          topic = topic_digest(row)
-          events.reject! { |entry| entry[:id] == row[:id] && entry[:event] == event }
-          events << { id: row[:id], domain: topic, event: event, at: Time.now.to_i }
+          if event == 'withdrawn'
+            events.reject! { |entry| entry[:event] == event }
+            events << { event: event, at: Time.now.to_i }
+          else
+            events.reject! { |entry| entry[:id] == row[:id] && entry[:event] == event }
+            events << { id: row[:id], domain: topic_digest(row), event: event, at: Time.now.to_i }
+          end
           limit = Legion::Extensions::Agentic::Social::Initiative::MAX_HISTORY
-          events.shift(events.size - limit) if events.size > limit
+          events.delete_at(events.index { |entry| entry[:event] != 'withdrawn' }) if events.size > limit
         end
 
         def revise_contacts(row, outcome)
+          @context.delete(:question) if @context.dig(:question, :fact_id) == row[:id]
+          @context.delete(:clarification_interest) if @context.dig(:clarification_interest, :fact_id) == row[:id]
+          @context.delete(:reference_choice) if @context.dig(:reference_choice, :fact_id) == row[:id]
           case outcome
           when 'corrected' then contact(row, 'corrected')
           when 'rejected' then contact(row, 'declined')
           when 'forgotten'
             @context[:clarifications]&.reject! { |entry| entry[:id] == row[:id] }
           end
-        end
-
-        def held?(id)
-          Array(@context[:pending_removals]).include?(id)
         end
 
         def paused?(goal)
@@ -152,26 +213,16 @@ module Legion
         def mark_pending(rows)
           rows.map do |row|
             row = row.except(:artifact).merge(paused: true) if row[:need_id] && paused?(row)
+            next row.merge(hold_capacity: true, paused: true) if suspended?(row[:id])
+
             held?(row[:id]) ? row.merge(forget_pending: true) : row
           end
-        end
-
-        def process_removals(turn, minimum)
-          forget, keep = Array(turn[:concepts]).partition { |item| item[:action] == 'forget' }
-          forget.each do |item|
-            next unless item[:ref] && item[:source] == 'explicit' && item[:confidence] >= minimum
-
-            pending = @context[:pending_removals] ||= []
-            pending << item[:ref] unless pending.include?(item[:ref]) || pending.size >= 64
-            turn[:withdrawal] = true
-          end
-          keep.reject { |item| held?(item[:ref]) }
         end
 
         def retain(id, row, field)
           return { recorded: false, reason: :unknown_request } unless row && held?(id)
 
-          @context[:pending_removals].delete(id)
+          release_hold!(id)
           initiative.select_work
           { recorded: true, reason: :kept, field => row }
         end

@@ -130,9 +130,12 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
   def acknowledge(name:, response_id:, thread: name.to_s, **)
     offer = advice(id: name.to_s, thread: thread)
-    ids = offer.fetch(:partner_context_items).map { |item| item.fetch(:id) }
+    items = offer.fetch(:partner_context_items)
+    ids = items.map { |item| item.fetch(:id) }
+    visible = items.filter_map { |item| item[:id] if Legion::Gaia::VisibleGrowth::PROMPTS.key?(item[:kind]) }
     applied = { delivery_status: :returned, conversation_id: thread, exchange_id: name.to_s,
-                response_id: response_id, adjustment_ids: ids }
+                response_id: response_id, adjustment_ids: ids, context_key: offer[:selected][:context_key],
+                visible_adjustment_ids: visible }
     Legion::Gaia.record_response_applied(advisory_id: offer[:advisory_id], identity: person, applied: applied)
   end
 
@@ -262,6 +265,24 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(report[:understanding]).to include(status: 'ineligible', interpreted: 1)
   end
 
+  %i[advisory_id response_exchange_id].each do |field|
+    it "accepts one delivered draft by #{field} after restart and rejects conflicting supplied links" do
+      teach
+      finish_goal
+      add_reference_turn(key: :feedback, text: 'La lista de cañas del oboe me ayudó mucho.', action: 'helpful')
+      say(name: :leaving)
+      receipt = acknowledge(name: :leaving, response_id: 'reply').fetch(:receipt)
+      reference = field == :advisory_id ? receipt.fetch(:advisory_id) : receipt.fetch(:exchange_id)
+      restart
+      say(name: :feedback, thread: 'leaving', id: 'mismatch', in_reply_to: 'reply', field => 'another')
+      expect(report[:pursuits].first[:status]).to eq('ready')
+      say(name: :feedback, thread: 'leaving', id: 'answer', field => reference)
+      expect(report[:pursuits].first).to include(status: 'completed', outcome: 'helpful')
+      say(name: :feedback, thread: 'leaving', id: 'repeat', field => reference)
+      expect(report[:pursuits].count { |goal| goal[:outcome] == 'helpful' }).to eq(1)
+    end
+  end
+
   it 'does not convert a passing verification into human approval, including an unmatched reply' do
     teach
     finish_goal
@@ -283,7 +304,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     allow(Legion::LLM).to receive(:chat) do |message:, caller:, **|
       expect(caller[:mode]).to eq(:narrator)
       prompts << Legion::JSON.load(message)
-      double(message: { content: "Anotación del ensayo número #{prompts.size}." })
+      narration(text: "Anotación del ensayo número #{prompts.size}.")
     end
     dream = lambda do
       Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
@@ -372,6 +393,25 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(snapshots.join).not_to include('cañas del oboe')
   end
 
+  it 'allows only confirmed owner removals while collection is paused and preserves other owners' do
+    goal = teach
+    teach(user: 'other')
+    concept = report[:concepts].first.fetch(:id)
+    other = report(user: 'other')[:concepts]
+    request = { identity: person, concept_id: concept, outcome: 'forgotten', evidence_id: 'delete' }
+    Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
+      expect(Legion::Gaia.record_concept_feedback(**request)).to include(recorded: false)
+      expect(Legion::Gaia.record_concept_feedback(**request, outcome: 'confirmed', confirm: true))
+        .to include(recorded: false, reason: :learning_paused)
+      expect(Legion::Gaia.record_goal_feedback(identity: person, goal_id: goal[:id], evidence_id: 'stop',
+                                               outcome: 'forgotten', confirm: true)).to include(recorded: true)
+      expect(Legion::Gaia.record_concept_feedback(**request, confirm: true)).to include(recorded: true)
+    end
+    restart
+    expect(report).to include(observations: 2, concepts: [], pursuits: [])
+    expect(report(user: 'other')[:concepts]).to eq(other)
+  end
+
   describe 'scheduled work' do
     let(:goals) { Legion::Gaia::RunnerHost.new(runner_module: Legion::Extensions::Agentic::Executive::Runners::Goals) }
     let(:jobs) { [] }
@@ -383,6 +423,109 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     let(:entered) { Queue.new }
     let(:release) { Queue.new }
 
+    def wait_for_policy(**scope)
+      say(name: :pattern, **scope)
+      say(name: :echo, **scope)
+      expect(report(**scope)[:concepts].size).to eq(1)
+      expect(report(**scope)[:pursuits]).to be_empty
+    end
+
+    def current_eligibility
+      store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+      store.read(identity: person)[:contexts].first[:eligibility_revision]
+    end
+
+    let(:stricter) { { extensions: { agentic: { executive: { goal_management: { min_inferred_evidence: 64 } } } } } }
+
+    it 'schedules a previously unselected need once on the next due idle transition after a policy change' do
+      now = Time.now.utc
+      allow(Time).to receive(:now) { now }
+      Legion::Settings.with_overlay(stricter) do
+        wait_for_policy
+        revision = current_eligibility
+        expect(revision).to be_a(String)
+        restart
+        expect(current_eligibility).to eq(revision)
+        scheduled_tick
+        expect(jobs).to be_empty
+      end
+      previous = requests.size
+      now += Legion::Settings[:extensions][:tick][:active_timeout]
+      2.times { scheduled_tick }
+      expect(requests.size).to eq(previous)
+      expect(jobs.size).to eq(1)
+      expect(report).to include(observations: 2, selected_pursuit: include(stage: 'plan', attempts: 0))
+      expect(goals.advance(**jobs.first)).to include(status: :planned)
+      expect(report[:pursuits].size).to eq(1)
+      expect(requests.filter_map { |input| input[:stage] }).to eq(['plan'])
+    end
+
+    it 'matches source revisions only to an already recognized need and does not debit a lease during boot' do
+      Legion::Settings.with_overlay(stricter) do
+        wait_for_policy
+        original = current_eligibility
+        approve = lambda do |text|
+          Legion::Gaia.approve_reference(identity: person, content: text, approved: true,
+                                         sha256: Digest::SHA256.hexdigest(text))
+          Legion::Gaia.bootstrap_owner(identity: person)
+        end
+        approve.call('A table of monthly rainfall.')
+        expect(current_eligibility).to eq(original)
+        approve.call('Una lista de cañas del oboe para la orquesta.')
+        expect(current_eligibility).not_to eq(original)
+        expect(report[:pursuits]).to be_empty
+      end
+      restart
+      expect(report).to include(observations: 2, selected_pursuit: include(stage: 'plan', attempts: 0))
+      expect(requests.filter_map { |input| input[:stage] }).to be_empty
+      expect(Legion::Gaia.bootstrap_owner(identity: 'new-reader')).to include(observations: 0)
+      expect(report(user: 'new-reader')[:pursuits]).to be_empty
+    end
+
+    it 'does not re-open held evidence when the policy is restored' do
+      Legion::Settings.with_overlay(stricter) do
+        wait_for_policy
+        turns[:withdraw][:interpretation][:concepts].reject! { |row| row[:kind] == 'goal' }
+        say(name: :withdraw)
+        expect(report[:concepts].first[:forget_pending]).to be(true)
+      end
+      restart
+      2.times { scheduled_tick }
+      expect(jobs).to be_empty
+      expect(report[:pursuits]).to be_empty
+      expect(requests.filter_map { |input| input[:stage] }).to be_empty
+    end
+
+    it 'does not consume the change while pursuit permission is paused' do
+      Legion::Settings.with_overlay(stricter) { wait_for_policy }
+      previous = current_eligibility
+      Legion::Settings.with_overlay(gaia: { learning: { pursue_goals: false } }) do
+        restart
+        expect(current_eligibility).to eq(previous)
+        expect(report[:pursuits]).to be_empty
+        scheduled_tick
+        expect(jobs).to be_empty
+      end
+      restart
+      expect(report[:pursuits].size).to eq(1)
+      expect(report[:observations]).to eq(2)
+    end
+
+    it 'forgets the eligibility revision with a confirmed removal during a pause' do
+      Legion::Settings.with_overlay(stricter) { wait_for_policy }
+      concept = report[:concepts].first.fetch(:id)
+      expect(current_eligibility).to be_a(String)
+      Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
+        receipt = Legion::Gaia.record_concept_feedback(identity: person, concept_id: concept, outcome: 'forgotten',
+                                                       evidence_id: 'withdraw-eligible', confirm: true)
+        expect(receipt).to include(recorded: true)
+      end
+      restart
+      expect(current_eligibility).to be_nil
+      scheduled_tick
+      expect(jobs).to be_empty
+    end
+
     it 'hands one job to the scheduler without passing the conversation or starting inference' do
       teach
       text = 'Cañas del oboe. Private drawer 512.'
@@ -391,7 +534,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(grant[:approved]).to be(true)
       scheduled_tick
       expect(jobs.size).to eq(1)
-      expect(jobs.first.keys).to contain_exactly(:tick, :started_at, :prepare_only)
+      expect(jobs.first.keys).to contain_exactly(:tick, :started_at, :prepare_only, :operation_id)
       expect(jobs.first).to include(tick: be_a(Integer), started_at: be_a(String), prepare_only: false)
       expect(requests.filter_map { |input| input[:stage] }).to be_empty
       expect(goals.advance(**jobs.first)).to eq(success: true, status: :planned,
@@ -412,19 +555,43 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
       allow(Legion::LLM).to receive(:started?).and_return(true)
       scheduled_tick
-      expect(jobs.first.keys).to contain_exactly(:tick, :started_at, :prepare_only)
+      expect(jobs.first.keys).to contain_exactly(:tick, :started_at, :prepare_only, :operation_id)
       expect(goals.advance(**jobs.first)).to include(initiative: { status: :planned, stage: 'plan' })
       expect(requests.filter_map { |item| item[:stage] }).to eq(['plan'])
     end
 
-    it 'rejects queued work after a newer tick or a restart with the same agent ID' do
+    it 'coalesces newer heartbeats and rejects an already executed wake after restart with the same agent ID' do
       teach
       scheduled_tick
       scheduled_tick
-      expect(goals.advance(**jobs.first)).to eq(success: false, status: :stale)
+      expect(jobs.size).to eq(1)
+      expect(goals.advance(**jobs.first)).to include(success: true, status: :planned)
+      expect(goals.advance(**jobs.first)).to include(success: false, status: :stale)
       restart
       expect(goals.advance(**jobs.last)).to eq(success: false, status: :stale)
+      expect(requests.filter_map { |input| input[:stage] }).to eq(['plan'])
+    end
+
+    it 'resumes a policy-suspended step after restart without another turn or a premature model call' do
+      now = Time.now.utc
+      allow(Time).to receive(:now) { now }
+      goal = teach
+      policy = { min_inferred_evidence: 64, retry_seconds: 29 }
+      Legion::Settings.with_overlay(extensions: { agentic: { executive: { goal_management: policy } } }) do
+        scheduled_tick
+        expect(goals.advance(**jobs.fetch(0))).to include(success: false, status: :deferred)
+        restart
+        expect(report[:selected_pursuit]).to include(id: goal[:id], attempts: 0)
+      end
+      now += 28
+      scheduled_tick
+      expect(jobs.size).to eq(1)
       expect(requests.filter_map { |input| input[:stage] }).to be_empty
+      now += 1
+      scheduled_tick
+      expect(goals.advance(**jobs.fetch(1))).to include(success: true, status: :planned)
+      expect(report[:selected_pursuit]).to include(id: goal[:id], attempts: 1)
+      expect(report[:observations]).to eq(2)
     end
 
     it 'does not submit empty jobs or send current input to Executive' do
@@ -804,6 +971,27 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       end
     end
 
+    it 'links the reference question to one supported need and withholds it when another need also qualifies' do
+      approve = lambda do |text|
+        result = Legion::Gaia.approve_reference(identity: person, project: 'north', approved: true, content: text,
+                                                sha256: Digest::SHA256.hexdigest(text))
+        expect(result).to include(approved: true)
+      end
+      approve.call('Irrigation calendar. Private valve number 17.')
+      say(name: :orchard, project: 'north')
+      offer = advice(id: 'orchard', thread: 'orchard')
+      questions = offer[:partner_context_items].select { |item| item[:kind] == 'clarification' }
+      expect(questions).to contain_exactly(hash_including(text: Legion::Gaia::VisibleGrowth::REFERENCE_QUESTION))
+      selected = offer[:selected][:adjustments].find { |row| row[:kind] == 'clarification' }
+      target = report(project: 'north')[:concepts].find { |row| row[:topic] == 'irrigation calendar' }
+      expect(selected[:fact_id]).to eq(target.fetch(:id))
+      approve.call('Harvest inventory. Private collection box 22.')
+      expect(items(name: :orchard)).not_to include(hash_including(kind: 'clarification'))
+      expect(Legion::Gaia.advisory_current?(identity: person, advisory_id: offer[:advisory_id],
+                                            conversation_id: 'orchard', exchange_id: 'orchard',
+                                            context_key: offer[:selected][:context_key])).to be(false)
+    end
+
     it 'uses a live allowed capability without dispatching private work or overriding a reviewed preference' do
       require 'legion/extensions/mesh/runners/mesh'
       rule = { requester: agent, node: 'remote', agent_id: 'orchard-provider', capability: 'draft' }
@@ -825,7 +1013,11 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
                                      peers: [peer.merge(generation: 2, status: 'offline')])
         expect(decision.call).to include(next_action: :prepare_locally)
         say(name: :orchard, user: 'later')
-        expect(report(user: 'later')[:selected_pursuit][:approach]).to eq('checklist')
+        expect(report(user: 'later')[:selected_pursuit][:approach]).to eq('diagnostic_questions')
+        Legion::Settings.with_overlay(gaia: { learning: { ask_for_confirmation: false } }) do
+          say(name: :orchard, user: 'quiet')
+          expect(report(user: 'quiet')[:selected_pursuit][:approach]).to eq('checklist')
+        end
         expect(report[:observations]).to eq(1)
         expect(report[:preferences]).to be_empty
         expect(registry.messages).to be_empty

@@ -3,15 +3,15 @@
 require 'spec_helper'
 
 RSpec.describe Legion::Gaia::Advisory do
+  include_context 'a verified GAIA partnership'
+
   before do
     Legion::Gaia::BondRegistry.reset!
     Legion::Gaia::BehavioralSynapse.reset!
     Legion::Gaia::ResponseAttribution.reset!
     Legion::Gaia::AuditObserver.instance.reset!
-    allow(Legion::Gaia).to receive(:started?).and_return(true)
     allow(Legion::Gaia).to receive(:registry).and_return(nil)
     allow(Legion::Gaia).to receive(:tick_result_for).and_return(nil)
-    allow(Legion::Gaia).to receive(:drain_growth_frames).and_return([])
   end
 
   after do
@@ -28,7 +28,7 @@ RSpec.describe Legion::Gaia::Advisory do
 
   it 'leaves ordinary inference unpersonalized for anonymous or stopped calls' do
     expect(described_class.advise(caller: {}, conversation_id: 'c1')).to eq({})
-    allow(Legion::Gaia).to receive(:started?).and_return(false)
+    Legion::Gaia.shutdown
     expect(advise).to be_nil
   end
 
@@ -40,7 +40,8 @@ RSpec.describe Legion::Gaia::Advisory do
   end
 
   it 'selects only the requesting human and conversation tick data' do
-    allow(Legion::Gaia).to receive(:tick_result_for).with(identity: 'alice', conversation_id: 'c1').and_return(
+    scope = { identity: 'alice', conversation_id: 'c1', context_key: 'global' }
+    allow(Legion::Gaia).to receive(:tick_result_for).with(**scope).and_return(
       results: { prediction_engine: { predictions: [{ 'tool' => 'read_file', 'confidence' => 0.9 }] },
                  emotional_evaluation: { valence: 0.4 },
                  post_tick_reflection: { routing_preference: { 'provider' => :anthropic, model: :sonnet } } }
@@ -115,15 +116,10 @@ RSpec.describe Legion::Gaia::Advisory do
     expect(result).not_to have_key(:applied)
   end
 
-  it 'drains growth only for the requesting human and conversation' do
+  it 'does not consume behavioral notices or insert them into an ordinary system prompt' do
     Legion::Gaia::BondRegistry.register(identity: 'alice', bond: :partner, strength: 0.8)
-    allow(Legion::Gaia).to receive(:drain_growth_frames)
-      .with(identity: 'alice', conversation_id: 'c1').and_return(['Alice learned brevity'])
-    allow(Legion::Gaia).to receive(:drain_growth_frames)
-      .with(identity: 'bob', conversation_id: 'c1').and_return(['Bob private growth'])
-    expect(advise[:system_prompt]).to include('Alice learned brevity')
-    expect(advise[:system_prompt]).not_to include('Bob private growth')
-    expect(advise(conversation_id: 'c2')[:system_prompt]).not_to include('Alice learned brevity')
+    expect(Legion::Gaia).not_to receive(:drain_growth_frames)
+    expect(advise[:system_prompt]).not_to include(Legion::Gaia::VisibleGrowth::ADJUSTED)
   end
 
   it 'bounds selected content even when stored directives or prediction lists are large' do

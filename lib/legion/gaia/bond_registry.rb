@@ -33,10 +33,14 @@ module Legion
 
         attributes = registration_attributes(**attributes)
         effective_bond = (bond || role || :unknown).to_sym
+        readable = effective_bond != :unknown || familiarity_readable?
         @mutex.synchronize do
           return nil if blocked?(identity: identity)
 
-          if (existing = @bonds[identity])
+          existing = @bonds[identity]
+          return nil if existing&.dig(:automatic) && !readable
+
+          if existing && !(existing[:automatic] && effective_bond != :unknown)
             update_registration(existing: existing, bond: effective_bond, attributes: attributes)
           else
             attributes[:origin] ||= :provisional if effective_bond == :partner
@@ -49,7 +53,13 @@ module Legion
       end
 
       def entry(identity:, **)
-        @mutex.synchronize { snapshot(value: @bonds[identity.to_s]) }
+        value, store = @mutex.synchronize { [snapshot(value: @bonds[identity.to_s]), @familiarity_store] }
+        return if value&.dig(:automatic) && (!familiarity_readable?(store: store) || blocked?(identity: identity))
+        return value if value || !store
+
+        # A first accepted turn may have committed before the first tracker
+        # flush. The private owner digest is only resolved for this principal.
+        recover_familiarity(identity: identity, store: store)
       end
 
       def bond(identity:, **)
@@ -80,15 +90,24 @@ module Legion
       end
 
       def all_bonds(**)
-        @mutex.synchronize { @bonds.values.map { |value| snapshot(value: value) } }
+        readable = familiarity_readable?
+        @mutex.synchronize do
+          @bonds.values.filter_map do |value|
+            next if value[:automatic] && (!readable || blocked?(identity: value[:identity]))
+
+            snapshot(value: value)
+          end
+        end
       end
 
       def record_channel(identity:, channel_id:, channel_identity: nil, **)
+        readable = familiarity_readable?
         @mutex.synchronize do
           return nil if blocked?(identity: identity)
 
           value = @bonds[identity.to_s]
           return nil unless value
+          return nil if value[:automatic] && !readable
 
           value[:last_channel] = channel_id.to_sym if channel_id
           value[:preferred_channel] ||= channel_id&.to_sym
@@ -103,7 +122,7 @@ module Legion
         partners = all_bonds.select do |value|
           next false if blocked?(identity: value[:identity])
 
-          value[:bond] == :partner && value[:strength].to_f >= threshold
+          !value[:automatic] && value[:bond] == :partner && value[:strength].to_f >= threshold
         end
         partners.sort_by! { |value| [-value[:strength], value[:since], value[:identity]] }
         partners.find { |value| value[:channel_identity] } || partners.find do |value|
@@ -112,11 +131,13 @@ module Legion
       end
 
       def reinforce(identity:, direct_address: false, new_channel: false, multiplier: 1.0, **)
+        readable = familiarity_readable?
         @mutex.synchronize do
           return nil if blocked?(identity: identity)
 
           value = @bonds[identity.to_s]
           return nil unless value
+          return readable ? snapshot(value: value) : nil if value[:automatic]
 
           partner = Legion::Settings[:gaia][:partner]
           weight = 1.0
@@ -136,7 +157,7 @@ module Legion
         rate = Legion::Settings[:gaia][:partner][:identity_decay_rate]
         @mutex.synchronize do
           @bonds.each_value do |value|
-            next if blocked?(identity: value[:identity])
+            next if value[:automatic] || blocked?(identity: value[:identity])
 
             value[:strength] = (value[:strength] * (1 - rate)).clamp(0.0, 1.0)
           end
@@ -144,21 +165,15 @@ module Legion
         end
       end
 
-      def dirty?(**)
-        @mutex.synchronize { @revision != @clean_revision }
-      end
+      def dirty?(**) = @mutex.synchronize { @revision != @clean_revision }
 
-      def dirty_revision(**)
-        @mutex.synchronize { @revision }
-      end
+      def dirty_revision(**) = @mutex.synchronize { @revision }
 
       def mark_clean!(revision: dirty_revision, **)
         @mutex.synchronize { @clean_revision = revision if @revision == revision }
       end
 
-      def lifecycle_identities(**)
-        @mutex.synchronize { @bond_states.keys.dup }
-      end
+      def lifecycle_identities(**) = @mutex.synchronize { @bond_states.keys.dup }
 
       # The private SQLite event and a periodic bond snapshot have different
       # lifetimes. An interrupted first turn may have durable work with no
@@ -203,25 +218,20 @@ module Legion
         !@lifecycle_ready || BLOCKED_STATES.include?(bond_state(identity: identity))
       end
 
-      def lifecycle_ready?(**)
-        @lifecycle_ready == true
-      end
+      def lifecycle_ready?(**) = @lifecycle_ready == true
 
       def mark_lifecycle_unavailable!(**)
         @mutex.synchronize { @lifecycle_ready = false }
       end
 
-      def terminating?(identity:, **)
-        @bond_states[identity.to_s] == :terminating
-      end
+      def terminating?(identity:, **) = @bond_states[identity.to_s] == :terminating
 
-      def terminated?(identity:, **)
-        @bond_states[identity.to_s] == :terminated
-      end
+      def terminated?(identity:, **) = @bond_states[identity.to_s] == :terminated
 
       def reset!(**)
         @mutex.synchronize do
           @bonds = {}
+          @familiarity_store = nil
           @bond_states = {}
           @legacy_barriers = {}
           @revision = 0
@@ -243,19 +253,15 @@ module Legion
         existing[:channel_identity] ||= attributes[:channel_identity]
         existing[:preferred_channel] ||= attributes[:preferred_channel]
         existing[:last_channel] = attributes[:last_channel] if attributes[:last_channel]
-        return unless existing[:bond] == :unknown && bond != :unknown
+        return unless bond != :unknown && existing[:bond] == :unknown
 
+        existing[:priority] = attributes[:priority]
         existing[:bond] = bond
         existing[:role] = bond
         existing[:origin] = attributes[:origin] || (bond == :partner ? :provisional : nil)
         existing[:strength] = [existing[:strength], attributes[:strength]].max
       end
       private_class_method :update_registration
-
-      def snapshot(value:, **)
-        value&.transform_values { |item| item.is_a?(String) || item.is_a?(Time) ? item.dup : item }
-      end
-      private_class_method :snapshot
     end
   end
 end

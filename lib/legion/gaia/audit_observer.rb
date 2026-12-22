@@ -40,6 +40,10 @@ module Legion
             return { observed: false, reason: :learning_paused }
           end
 
+          if identity && !Legion::Gaia.private_capability?(capability: :learn)
+            return { observed: false, reason: :contained }
+          end
+
           if identity && Legion::Gaia::BondRegistry.blocked?(identity: identity)
             return { observed: false, reason: :identity_blocked }
           end
@@ -53,6 +57,8 @@ module Legion
       end
 
       def user_preferences(identity:, **)
+        return {} unless readable?(identity: identity)
+
         @mutex.synchronize do
           prefs = @user_prefs[identity]
           prefs ? prefs.merge(routing: prefs[:routing].dup) : {}
@@ -64,10 +70,14 @@ module Legion
       end
 
       def tool_patterns_for(identity:, **)
+        return {} unless readable?(identity: identity)
+
         @mutex.synchronize { (@identity_tool_patterns[identity] || {}).transform_values(&:dup) }
       end
 
       def learned_data_for(identity:, **)
+        return { routing_preference: nil, tool_predictions: {} } unless readable?(identity: identity)
+
         @mutex.synchronize do
           prefs = @user_prefs[identity] || {}
           {
@@ -93,6 +103,13 @@ module Legion
       end
 
       private
+
+      def readable?(identity:)
+        config = Legion::Settings[:gaia]
+        config[:enabled] == true && config[:learning][:enabled] == true &&
+          Legion::Gaia.private_capability?(capability: :read) &&
+          !Legion::Gaia::BondRegistry.blocked?(identity: identity)
+      end
 
       def record_routing_preference(event:, identity:, **)
         return unless identity && event[:routing].is_a?(Hash)

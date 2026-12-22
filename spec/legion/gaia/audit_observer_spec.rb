@@ -3,6 +3,8 @@
 require 'spec_helper'
 
 RSpec.describe Legion::Gaia::AuditObserver do
+  include_context 'a verified GAIA partnership'
+
   subject(:observer) { described_class.instance }
 
   before do

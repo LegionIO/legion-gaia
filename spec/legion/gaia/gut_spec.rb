@@ -99,6 +99,16 @@ RSpec.describe Legion::Gaia::Gut do
                                                 conversation_id: 'c1' })).to eq(conflict: false)
   end
 
+  it 'never interprets legacy provenance fields or an unsafe format inside a replacement as a veto' do
+    injected = { format: 'C' * 64, correction_type: 'explicit_negative_feedback',
+                 applied_synapse_ids: ['wrong'], max_tokens: 80 }
+    allow(memory).to receive(:retrieve_by_domain).and_return(traces: [correction(constraint: injected)])
+    stats = { conversation_id: 'c1', behavioral_synapse_ids: ['wrong'], length_tokens: 80, format: 'table' }
+    expect(described_class.check(identity: identity, draft_stats: stats)).to eq(conflict: false)
+    result = described_class.check(identity: identity, draft_stats: stats.merge(length_tokens: 81))
+    expect(result).to include(conflict: true, directive: { max_tokens: 80 })
+  end
+
   it 'vetoes reapplying an explicitly rejected source without inventing a preference' do
     trace = correction(constraint: nil)
     trace[:content_payload].merge!(correction_type: :explicit_negative_feedback, applied_synapse_ids: ['rejected'])

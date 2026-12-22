@@ -80,8 +80,9 @@ module Legion
       end
 
       def visible_entry(entry, policy)
-        snapshot(entry.merge(observe_only: observe_only?(entry, policy),
-                             evidence_trace_ids: entry[:evidence_trace_ids].last(policy[:max_evidence])))
+        traces = entry[:evidence_trace_ids].last(policy[:max_evidence])
+        public_entry = entry.except(:last_feedback)
+        snapshot(public_entry.merge(observe_only: observe_only?(entry, policy), evidence_trace_ids: traces))
       end
 
       def snapshot(value)
@@ -101,13 +102,17 @@ module Legion
         identity_key = Legion::Gaia::TrackerPersistence.identity_tag(identity: parsed[:identity])
         return unless parsed[:identity_key] == identity_key
 
+        if parsed.key?(:last_feedback) && !valid_marker?(marker: parsed[:last_feedback])
+          raise IOError, 'invalid behavior receipt'
+        end
+
         entry = deserialize_entry(parsed: parsed)
         key = store_key(entry[:identity], entry[:domain])
         @mutex.synchronize { @store[key] = entry }
       end
 
       def deserialize_entry(parsed:)
-        entry = parsed.slice(:id, :directive)
+        entry = parsed.slice(:id, :directive, :last_feedback)
         %i[identity domain origin status].each { |key| entry[key] = parsed[key].to_s }
         %i[confidence emotional_valence emotional_intensity].each do |key|
           entry[key] = Float(parsed[key] || 0, exception: false)
@@ -128,6 +133,16 @@ module Legion
         # previous policy already established confidence for this directive.
         entry[:observe_only] = parsed.fetch(:observe_only) { observe_only?(entry, Legion::Settings[:gaia][:behavior]) }
         entry
+      end
+
+      def valid_marker?(marker:)
+        return false unless marker.is_a?(Hash) && marker[:sequence].is_a?(Integer) && marker[:sequence].positive?
+
+        id = marker[:id]
+        return false unless id.is_a?(String) && id.ascii_only? && id.match?(/\A[0-9a-f]{64}\z/)
+        return false unless %w[success failure validation_failure].include?(marker[:outcome])
+
+        %w[observe filter transform autonomous].include?(marker[:previous_mode])
       end
 
       def parse_time(value)
@@ -193,7 +208,7 @@ module Legion
           end
         end
 
-        def record_outcome(id:, identity:, outcome:, multiplier: 1.0, **)
+        def record_outcome(id:, identity:, outcome:, multiplier: 1.0, receipt_id: nil, sequence: nil, **)
           return { found: false } unless %w[success failure validation_failure].include?(outcome.to_s)
           return { found: false } unless multiplier.is_a?(Numeric) && multiplier.finite? && multiplier.positive?
 
@@ -205,12 +220,13 @@ module Legion
 
             policy = Legion::Settings[:gaia][:behavior]
             Legion::Gaia::Settings.validate_behavior!(policy: policy)
+            if receipt_id || sequence
+              return record_feedback(entry: entry, policy: policy, receipt_id: receipt_id,
+                                     sequence: sequence, outcome: outcome)
+            end
             return { found: false } if observe_only?(entry, policy) || entry[:status] != 'active'
 
-            apply_lazy_decay(entry, policy)
-            apply_outcome!(entry: entry, event: outcome.to_sym, multiplier: multiplier)
-            apply_pain(entry, policy) if entry[:consecutive_failures] >= policy[:failure_limit]
-
+            update_outcome!(entry: entry, policy: policy, outcome: outcome, multiplier: multiplier)
             visible_entry(entry, policy)
           end
         end
@@ -246,6 +262,32 @@ module Legion
         end
 
         private
+
+        def record_feedback(entry:, policy:, receipt_id:, sequence:, outcome:)
+          mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: entry[:confidence])
+          marker = { id: receipt_id, sequence: sequence, outcome: outcome.to_s, previous_mode: mode.to_s }
+          return { found: false, reason: :invalid_receipt } unless valid_marker?(marker: marker)
+
+          prior = entry[:last_feedback]
+          if prior && sequence <= prior[:sequence]
+            unless marker.except(:previous_mode) == prior.except(:previous_mode)
+              return { found: false, reason: :stale_receipt }
+            end
+
+            return visible_entry(entry, policy).merge(previous_mode: prior[:previous_mode].to_sym, replayed: true)
+          end
+          return { found: false } if observe_only?(entry, policy) || entry[:status] != 'active'
+
+          update_outcome!(entry: entry, policy: policy, outcome: outcome, multiplier: 1.0)
+          entry[:last_feedback] = snapshot(marker)
+          visible_entry(entry, policy).merge(previous_mode: mode, replayed: false)
+        end
+
+        def update_outcome!(entry:, policy:, outcome:, multiplier:)
+          apply_lazy_decay(entry, policy)
+          apply_outcome!(entry: entry, event: outcome.to_sym, multiplier: multiplier)
+          apply_pain(entry, policy) if entry[:consecutive_failures] >= policy[:failure_limit]
+        end
 
         def apply_outcome!(entry:, event:, multiplier:)
           streak = event == :success ? entry[:consecutive_successes].to_i + 1 : 0

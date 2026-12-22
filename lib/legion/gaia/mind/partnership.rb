@@ -35,6 +35,22 @@ module Legion
           @scope
         end
 
+        def reference_scope(**)
+          return @scope unless @context[:reference_epoch]
+
+          @store.digest(parts: ['references', @scope, @context[:reference_epoch]])
+        end
+
+        def bootstrap_support(fact:, **)
+          return [] unless @references && fact && !held?(fact[:id])
+
+          candidates = @references.call(owner: @state[:owner], scope: reference_scope,
+                                        cues: [fact[:topic], *fact[:cues]].compact.uniq)
+          return [] if rejected_reference?(fact: fact, candidates: candidates)
+
+          candidates
+        end
+
         def valid?(**)
           return false unless engagement_valid?
           return true unless @context.key?(:knowledge) || @context.key?(:pursuit) ||
@@ -56,7 +72,10 @@ module Legion
         # Human edits invalidate an extraction in flight. A tick updating
         # unrelated personality statistics does not invalidate the utterance.
         def revision(**)
-          @store.digest(parts: [@scope, @context[:knowledge], @context[:preferences], @context[:pending_removals]])
+          @store.digest(parts: [@scope, @context[:knowledge], @context[:preferences], @context[:pending_removals],
+                                @context[:question], @context[:reference_choice], @context[:clarifications],
+                                @context[:reference_epoch], @context[:suspended_removals],
+                                @context[:clarification_interest]])
         end
 
         def prior(conversation:, content:, **)
@@ -95,13 +114,31 @@ module Legion
           @context[:knowledge] = Legion::Extensions::Agentic::Memory::PartnerKnowledge.observe(
             state: @context[:knowledge], scope: @scope, conversation: conversation, turn: turn, evidence_id: token
           )
+          connect_preferences!(token)
           initiative.reconcile!
           apply_feedback(goals, delivered, minimum, token)
-          initiative.select_work(imprint: imprint)
+          refresh(imprint: imprint)
         end
 
         def refresh(imprint:, **)
-          initiative.select_work(imprint: imprint) if @context[:knowledge]
+          return unless @context[:knowledge]
+
+          selected = initiative.select_work(imprint: imprint)
+          revision = eligibility_revision
+          if revision
+            @context[:eligibility_revision] = revision
+          else
+            @context.delete(:eligibility_revision)
+          end
+          selected
+        end
+
+        def eligibility_revision(**)
+          return unless @context[:knowledge] && !withdrawal_pending? && !@context[:work_due]
+          return if @context[:pending_release_check]
+
+          goal_context.eligibility_revision(goals: Array(@context.dig(:pursuit, :goals)),
+                                            reference_scope: reference_scope)
         end
 
         def report(**)
@@ -142,11 +179,18 @@ module Legion
           return { recorded: false, reason: :unchanged } if changed == current
 
           revise_contacts(candidate, outcome)
-          rotate_dialogue!(token) if %w[forgotten rejected corrected].include?(outcome)
-          @context[:pending_removals]&.delete(id)
+          retire_reference_revision(token) if outcome == 'forgotten'
+          if %w[forgotten rejected corrected].include?(outcome)
+            rotate_dialogue!(token)
+            retire_preference(candidate)
+          end
+          release_hold!(id)
           @context[:knowledge] = changed
-          retire_preference(candidate) if %w[forgotten rejected corrected].include?(outcome)
-          initiative.select_work
+          if Legion::Settings[:gaia][:learning][:enabled] == true
+            initiative.select_work
+          else
+            initiative.reconcile!
+          end
           revised = find_concept(id) || knowledge.values_at(:facts, :hypotheses).flatten.find do |fact|
             fact[:evidence_ids].include?(token)
           end
@@ -197,14 +241,6 @@ module Legion
             objective = goal[:objective]
             label = objective.bytesize <= max_bytes ? objective : need[:value]
             need.merge(id: goal[:id], kind: 'goal', value: label)
-          end
-        end
-
-        def retire_preference(candidate)
-          return unless candidate[:kind] == 'preference'
-
-          @context[:preferences].reject! do |row|
-            row[:domain] == candidate[:topic] && candidate[:evidence_ids].include?(row[:id])
           end
         end
 
