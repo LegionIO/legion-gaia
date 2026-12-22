@@ -195,6 +195,18 @@ RSpec.describe Legion::Gaia, 'recovering delivered feedback' do
     expect(ledger.status_for(identity: person)).to include(completed: 1, retryable: 0)
   end
 
+  it 'keeps the original failure before admission and releases a failed owner for retry' do
+    apply = ->(receipt) { described_class.send(:apply_claimed_feedback, receipt: receipt, store: nil) }
+    expect { apply.call({}) }.to raise_error(KeyError, /effects/)
+    expect { apply.call({ effects: {} }) }.to raise_error(KeyError, /id/)
+
+    receipt = { effects: { id: 'retry-after-provider-error' } }
+    allow(described_class).to receive(:feedback_current?).and_raise(IOError, 'read interrupted')
+    expect { apply.call(receipt) }.to raise_error(IOError, 'read interrupted')
+    allow(described_class).to receive(:feedback_current?).and_return(false)
+    expect(apply.call(receipt)).to eq(graded: false, reason: :stale_feedback)
+  end
+
   it 'resumes a missing required calibration exactly once without inventing new input' do
     deliver_habit
     allow(described_class).to receive(:calibration_runner_for).and_call_original

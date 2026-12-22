@@ -209,19 +209,22 @@ module Legion
 
       def apply_claimed_feedback(receipt:, store:)
         plan = receipt.fetch(:effects)
-        active = ACTIVE_PLANS.put_if_absent(plan.fetch(:id), plan).nil?
-        return { graded: false, reason: :feedback_pending } unless active
-        return { graded: false, reason: :stale_feedback } unless feedback_current?(receipt: receipt, plan: plan)
+        id = plan.fetch(:id)
+        return { graded: false, reason: :feedback_pending } if ACTIVE_PLANS.put_if_absent(id, plan)
 
-        result = advance_feedback(receipt: receipt, store: store)
-        status = result[:completed] ? :completed : result[:reason]
-        log.info("[gaia] action=apply_feedback status=#{status} sequence=#{plan[:sequence]} " \
-                 "conversation_id=#{receipt[:conversation_id]} exchange_id=#{receipt[:exchange_id]} " \
-                 "response_id=#{receipt[:response_id]} observed_exchange_id=#{plan[:exchange]} " \
-                 "feedback_id=#{receipt[:feedback_id]}", advisory_id: receipt[:advisory_id], status: status)
-        result
-      ensure
-        ACTIVE_PLANS.delete(plan[:id]) if active
+        begin
+          return { graded: false, reason: :stale_feedback } unless feedback_current?(receipt: receipt, plan: plan)
+
+          result = advance_feedback(receipt: receipt, store: store)
+          status = result[:completed] ? :completed : result[:reason]
+          log.info("[gaia] action=apply_feedback status=#{status} sequence=#{plan[:sequence]} " \
+                   "conversation_id=#{receipt[:conversation_id]} exchange_id=#{receipt[:exchange_id]} " \
+                   "response_id=#{receipt[:response_id]} observed_exchange_id=#{plan[:exchange]} " \
+                   "feedback_id=#{receipt[:feedback_id]}", advisory_id: receipt[:advisory_id], status: status)
+          result
+        ensure
+          ACTIVE_PLANS.delete(id)
+        end
       end
 
       def advance_feedback(receipt:, store:)
