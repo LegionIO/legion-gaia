@@ -223,9 +223,7 @@ module Legion
         class << self
           include Legion::Logging::Helper
 
-          def migrations_path(**)
-            File.expand_path('local_migrations', __dir__)
-          end
+          def migrations_path(**) = File.expand_path('local_migrations', __dir__)
 
           def open(agent_id: nil, **, &)
             return unless Legion::Data::Local.connected?
@@ -260,17 +258,13 @@ module Legion
           @agent_key = digest(parts: ['agent', @agent_id])
         end
 
-        def agent_id(**)
-          @agent_id
-        end
+        def agent_id(**) = @agent_id
 
         def current?(**)
           Legion::Data::Local.connected? && @db.equal?(Legion::Data::Local.connection)
         end
 
-        def generation_for_erasure(identity:, **)
-          generation(owner_key(identity: identity))
-        end
+        def generation_for_erasure(identity:, **) = generation(owner_key(identity: identity))
 
         def next_measurement_owner(after: nil, **)
           eligible = work_rows
@@ -289,9 +283,7 @@ module Legion
           digest(parts: ['person', @agent_key, identity]).freeze
         end
 
-        def digest(parts:, **)
-          Digest::SHA256.hexdigest(Legion::JSON.dump(parts))
-        end
+        def digest(parts:, **) = Digest::SHA256.hexdigest(Legion::JSON.dump(parts))
 
         def read(identity:, empty: false, **)
           return unless authorized?(identity: identity, capability: :read)
@@ -414,13 +406,20 @@ module Legion
         # the transaction body after rollback without unwrapping errors from
         # opening, closing or rolling back the database itself.
         def write_transaction(**)
-          failure = nil
-          @db.transaction(mode: :immediate, **) do
+          failure = acquired = nil
+          began = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+          result = @db.transaction(mode: :immediate, **) do
+            acquired = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
             yield
           rescue ArgumentError => e
             failure = e
             raise
           end
+          log.debug do
+            elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - began
+            "action=mind_write acquire_ms=#{(acquired - began).round(3)} duration_ms=#{elapsed.round(3)}"
+          end
+          result
         rescue Sequel::DatabaseError => e
           raise unless failure && e.wrapped_exception.equal?(failure)
 
@@ -472,9 +471,7 @@ module Legion
           duplicate
         end
 
-        def generation(key)
-          digest(parts: ['relationship', @installation, key])
-        end
+        def generation(key) = digest(parts: ['relationship', @installation, key])
 
         def initial_state(key)
           { schema: SCHEMA, owner: key, generation: generation(key), observations: 0,

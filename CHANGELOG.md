@@ -18,6 +18,7 @@
 - Compare approved local release fixtures and contracts with independent observations. Apply each verified result once and remove its influence when supporting approvals expire or change.
 
 ### Fixed
+- Report SQLite writer acquisition separately from total transaction time. Record each feedback stage acknowledgement with its original correlation and elapsed time.
 - Release a feedback claim only after acquiring it. Preserve the original error on invalid input and permit a retry after an interrupted check.
 - Allow conversations with the same person to overlap during interpretation and review. A stale result cannot overwrite newer learning.
 - Check owner, source, containment and live database binding before private reads, interpretation or learning. Repeated and regenerated input cannot increment counters.

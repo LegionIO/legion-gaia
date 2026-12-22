@@ -17,6 +17,20 @@ RSpec.describe Legion::Gaia::Mind::Store do
     Legion::Data::Model::Local::Gaia::Mind.on(database: db).where(owner_key: runtime.owner_key(identity: owner))
   end
 
+  it 'reports SQLite acquisition and total time after the writer transaction closes' do
+    writes = []
+    allow(store.log).to receive(:debug) do |message = nil, **, &entry|
+      line = message || entry.call
+      next unless line.include?('action=mind_write')
+
+      expect(db.in_transaction?).to be(false)
+      writes << line
+    end
+    record
+    expect(writes).not_to be_empty
+    expect(writes).to all(match(/acquire_ms=[0-9.]+ duration_ms=[0-9.]+/))
+  end
+
   it 'retains one automatic installation ID and isolates explicit overrides on a shared database' do
     record
     automatic = Legion::Gaia::Mind::Store.new(database: db)

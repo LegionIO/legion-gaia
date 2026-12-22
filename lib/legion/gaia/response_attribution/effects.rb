@@ -69,7 +69,7 @@ module Legion
             current.publish(identity: owner, state: state.merge(receipts: rows), changed: true)
           end
           receipt[:effects] = copy(value: change.owners.dig(owner, :receipts, id, :effects))
-          with_log_context(:checkpoint_feedback) { persist(store: store, identity: owner, change: change) }
+          persist_stage(receipt: receipt, store: store, stage: stage, change: change)
         end
 
         def status_for(identity:, **)
@@ -84,6 +84,19 @@ module Legion
         end
 
         private
+
+        def persist_stage(receipt:, store:, stage:, change:)
+          start = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
+          saved = with_log_context(:checkpoint_feedback) do
+            persist(store: store, identity: receipt.fetch(:identity), change: change)
+          end
+          elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - start
+          log.debug(conv_id: receipt[:conversation_id], exchange_id: receipt[:exchange_id]) do
+            "action=feedback_checkpoint feedback_id=#{receipt[:feedback_id]} stage=#{stage} " \
+              "saved=#{saved} remaining=#{receipt.dig(:effects, :remaining).length} duration_ms=#{elapsed.round(3)}"
+          end
+          saved
+        end
 
         def current_stage?(row:, receipt:, stage:)
           row && row[:status] == 'claimed' && row[:feedback_id] == receipt[:feedback_id] &&
