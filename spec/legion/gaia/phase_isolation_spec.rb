@@ -115,4 +115,27 @@ RSpec.describe Legion::Gaia::Registry do
     end
     expect(corrective(conversation_id: 'new')).to eq(0.0)
   end
+
+  it 'retains concurrent reflection summaries without sharing an exchange or replaying its own outcome' do
+    history = Legion::Gaia::PhaseWiring::ReflectionHistory.new
+    start = Queue.new
+    scopes = Array.new(12) do |index|
+      { identity: nil, conversation_id: "chat-#{index}", context_key: nil, generation: nil }
+    end
+    workers = scopes.each_with_index.map do |key, index|
+      Thread.new do
+        start.pop
+        result = { status: :completed, cognitive_health: 0.5, reflections_generated: index }
+        history.remember(**key, exchange_id: 'first', reflection: result)
+      end
+    end
+    workers.size.times { start << true }
+    workers.each(&:value)
+    scopes.each_with_index do |key, index|
+      expect(history.previous(**key, exchange_id: 'first')).to be_empty
+      expect(history.previous(**key, exchange_id: 'next')).to include(health: 0.5, pending_adaptations: index)
+    end
+    history.clear
+    expect(history.previous(**scopes.first, exchange_id: 'next')).to be_empty
+  end
 end

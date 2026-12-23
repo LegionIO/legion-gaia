@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
 require 'timeout'
 require 'digest/sha2'
 require 'legion/json'
@@ -28,8 +29,7 @@ module Legion
         'growth' => [ADJUSTED, REVERTED].freeze
       }.freeze
 
-      @acknowledged_milestones = {}
-      @mutex                   = Mutex.new
+      @acknowledged_milestones = Concurrent::AtomicReference.new({}.freeze)
 
       DOMAIN_PHRASES = {
         'brevity' => 'shorter answers',
@@ -52,16 +52,25 @@ module Legion
         return nil if identity.to_s.empty? || old_mode == new_mode
 
         key = [identity.to_s, context_key, domain.to_s, old_mode.to_s, new_mode.to_s]
-        @mutex.synchronize do
-          if @acknowledged_milestones.key?(key)
-            return ADJUSTED if receipt_id && receipt_id == @acknowledged_milestones[key]
+        prior = @acknowledged_milestones.get
+        if prior.key?(key)
+          return ADJUSTED if receipt_id && receipt_id == prior[key]
 
-            return
+          return
+        end
+        limit = Legion::Settings[:gaia][:learning][:attribution][:max_recent_receipts]
+        key = key.map { |value| value.is_a?(String) ? value.dup.freeze : value }.freeze
+        receipt = receipt_id.is_a?(String) ? receipt_id.dup.freeze : receipt_id
+        @acknowledged_milestones.update do |current|
+          if current.key?(key)
+            return ADJUSTED if receipt && receipt == current[key]
+
+            return nil
           end
 
-          @acknowledged_milestones[key] = receipt_id
-          limit = Legion::Settings[:gaia][:learning][:attribution][:max_recent_receipts]
-          @acknowledged_milestones.shift if @acknowledged_milestones.size > limit
+          updated = current.merge(key => receipt)
+          (updated.size - limit).times { updated.shift }
+          updated.freeze
         end
 
         ADJUSTED
@@ -125,7 +134,7 @@ module Legion
 
       # Reset in-memory state (for tests)
       def reset!(**)
-        @mutex.synchronize { @acknowledged_milestones.clear }
+        @acknowledged_milestones.set({}.freeze)
       end
 
       # --- private helpers ---

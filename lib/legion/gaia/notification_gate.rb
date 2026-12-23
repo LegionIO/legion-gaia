@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
 require 'legion/logging/helper'
 require 'legion/gaia/settings'
 require 'legion/gaia/notification_gate/behavioral_evaluator'
@@ -34,9 +35,8 @@ module Legion
         )
         @presence_evaluator = Legion::Gaia::NotificationGate::PresenceEvaluator.new
         @behavioral_evaluator = Legion::Gaia::NotificationGate::BehavioralEvaluator.new(policy: options)
-        @scopes = {}
-        @mutex = Mutex.new
-        @retired = false
+        @defaults = { presence: @presence_evaluator, behavior: @behavioral_evaluator }.freeze
+        @scopes = Concurrent::AtomicReference.new({}.freeze)
       end
 
       def evaluate(frame:, **)
@@ -75,17 +75,15 @@ module Legion
       end
 
       def enqueue(frame:, **)
+        return :retired if retired?
+
         snapshot = frame.with(
           id: detached(frame.id), in_reply_to: detached(frame.in_reply_to), content: detached(frame.content),
           channel_id: detached(frame.channel_id), metadata: detached(frame.metadata),
           session_continuity_id: detached(frame.session_continuity_id), channel_hints: detached(frame.channel_hints)
         )
-        reason = @mutex.synchronize do
-          next :retired if @retired
-
-          displaced = @delay_queue.enqueue(frame: snapshot)
-          displaced ? displaced.fetch(:reason, :evicted) : :delayed
-        end
+        displaced = @delay_queue.enqueue(frame: snapshot)
+        reason = displaced ? displaced.fetch(:reason, :evicted) : :delayed
         context = { conv_id: snapshot.metadata[:conversation_id], exchange_id: snapshot.metadata[:exchange_id] }
         log.debug("Delay queue frame=#{snapshot.id} channel=#{snapshot.channel_id} decision=#{reason}", **context)
         if %i[delayed evicted].include?(reason)
@@ -95,23 +93,22 @@ module Legion
       end
 
       def erase_identity!(identity:, **)
-        @mutex.synchronize do
-          @scopes.delete_if { |key, _| key.first == identity }
-          @delay_queue.erase_identity!(identity: identity)
+        owner = identity.to_s
+        @scopes.update do |scopes|
+          return 0 unless scopes
+
+          scopes.reject { |key, _| key.first == owner }.freeze
         end
+        @delay_queue.erase_identity!(identity: owner)
       end
 
       def clear(**)
-        @mutex.synchronize do
-          @retired = true
-          @scopes.clear
-          @delay_queue.clear
-        end
+        @delay_queue.clear(retire: true)
+        @scopes.set(nil)
+        {}
       end
 
-      def retired?(**)
-        @mutex.synchronize { @retired }
-      end
+      def retired?(**) = @delay_queue.retired?
 
       # Leave every blocked item in place with its original deadline. The
       # router claims a single eligible item immediately before delivery.
@@ -172,21 +169,29 @@ module Legion
       end
 
       def observations(identity:, channel_id:, create: false)
-        defaults = { presence: @presence_evaluator, behavior: @behavioral_evaluator }
-        return defaults unless identity
+        return @defaults unless identity
 
-        key = [identity.to_s.dup.freeze, channel_id]
-        @mutex.synchronize do
-          return @scopes[key] || @scopes[[identity, nil]] || defaults unless create
-          return @scopes[key] if @scopes.key?(key)
+        scopes = @scopes.get
+        key = [identity.to_s, channel_id]
+        existing = scopes&.[](key)
+        return existing if existing
+        return scopes&.[]([key.first, nil]) || @defaults unless create
 
-          limit = Legion::Settings[:gaia][:tick][:signal_capacity]
-          @scopes.shift if @scopes.size >= limit
-          @scopes[key] = {
-            presence: Legion::Gaia::NotificationGate::PresenceEvaluator.new,
-            behavior: Legion::Gaia::NotificationGate::BehavioralEvaluator.new(policy: @notification_policy)
-          }
+        key = key.map { |value| value.is_a?(String) ? value.dup.freeze : value }.freeze
+        limit = Legion::Settings[:gaia][:tick][:signal_capacity]
+        pair = {
+          presence: Legion::Gaia::NotificationGate::PresenceEvaluator.new,
+          behavior: Legion::Gaia::NotificationGate::BehavioralEvaluator.new(policy: @notification_policy)
+        }.freeze
+        @scopes.update do |active|
+          return pair unless active
+          return active[key] if active.key?(key)
+
+          updated = active.merge(key => pair)
+          (updated.size - limit).times { updated.shift }
+          updated.freeze
         end
+        pair
       end
 
       def detached(value)

@@ -37,6 +37,28 @@ RSpec.describe Legion::Gaia::VisibleGrowth do
                                                     new_mode: :filter)).to be_a(String)
   end
 
+  it 'selects one concurrent receipt, permits its retry and honors a smaller retention window' do
+    claim = { identity: 'reader', domain: 'tone', old_mode: :observe, new_mode: :filter }
+    start = Queue.new
+    workers = Array.new(12) do |index|
+      Thread.new do
+        start.pop
+        id = "candidate-#{index}"
+        id if described_class.milestone_acknowledgment(**claim, receipt_id: id)
+      end
+    end
+    workers.size.times { start << true }
+    winners = workers.filter_map(&:value)
+    expect(winners.size).to eq(1)
+    expect(described_class.milestone_acknowledgment(**claim,
+receipt_id: winners.first)).to eq(described_class::ADJUSTED)
+    expect(described_class.milestone_acknowledgment(**claim, receipt_id: 'other')).to be_nil
+    Legion::Settings.with_overlay(gaia: { learning: { attribution: { max_recent_receipts: 1 } } }) do
+      described_class.milestone_acknowledgment(**claim, domain: 'format')
+      expect(described_class.milestone_acknowledgment(**claim, receipt_id: 'other')).to eq(described_class::ADJUSTED)
+    end
+  end
+
   it 'renders a fixed line without assigning a role or treating preparation as delivery' do
     Legion::Gaia::BondRegistry.register(identity: 'alice', bond: :partner, strength: 0.9)
     %w[alice alice bob].each do |person|

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
 require 'digest/sha2'
 require 'securerandom'
 require 'legion/apollo/helpers/gaia_state'
@@ -195,9 +196,10 @@ module Legion
       # One bounded history per Registry scope. No provider text survives the
       # turn here, and a retry of the same exchange cannot feed itself.
       class ReflectionHistory
+        include Legion::Logging::Helper
+
         def initialize
-          @entries = {}
-          @mutex = Mutex.new
+          @entries = Concurrent::AtomicReference.new({}.freeze)
         end
 
         def remember(reflection:, generation:, exchange_id:, **scope)
@@ -207,28 +209,42 @@ module Legion
           summary = Legion::Gaia::PhaseWiring.extract_reflection_state(reflection: reflection)
           return if summary.empty?
 
-          @mutex.synchronize do
-            @entries.delete(key)
-            @entries[key] = [generation&.dup&.freeze, exchange_id&.dup&.freeze, summary.freeze].freeze
-            trim!
+          record = [generation&.dup&.freeze, exchange_id&.dup&.freeze, summary.freeze].freeze
+          limit = Legion::Settings[:gaia][:tick][:signal_history_capacity]
+          overflow = 0
+          @entries.update do |rows|
+            updated = rows.except(key)
+            updated[key] = record
+            overflow = updated.size - limit
+            overflow.times { updated.shift }
+            updated.freeze
           end
+          overflow
         end
 
         def previous(generation:, exchange_id:, **scope)
           key = history_key(generation: generation, **scope)
           return {} unless key
 
-          @mutex.synchronize do
-            trim!
-            epoch, exchange, summary = @entries[key]
-            return {} if epoch != generation || (exchange && exchange == exchange_id)
+          limit = Legion::Settings[:gaia][:tick][:signal_history_capacity]
+          rows = @entries.get
+          if rows.size > limit
+            rows = @entries.update do |current|
+              next current if current.size <= limit
 
-            summary || {}
+              updated = current.dup
+              (updated.size - limit).times { updated.shift }
+              updated.freeze
+            end
           end
+          epoch, exchange, summary = rows[key]
+          return {} if epoch != generation || (exchange && exchange == exchange_id)
+
+          summary || {}
         end
 
         def clear
-          @mutex.synchronize { @entries.clear }
+          @entries.set({}.freeze)
         end
 
         private
@@ -241,11 +257,6 @@ module Legion
           end
 
           [Legion::Gaia.agent_id, identity, context_key, conversation_id].map { |item| item&.dup&.freeze }.freeze
-        end
-
-        def trim!
-          limit = Legion::Settings[:gaia][:tick][:signal_history_capacity]
-          (@entries.size - limit).times { @entries.shift }
         end
       end
 

@@ -7,6 +7,93 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
   let(:frame) { Legion::Gaia::OutputFrame.new(content: 'test', channel_id: :cli) }
   subject(:queue) { described_class.new }
 
+  def competing_calls(count:, **)
+    start = Queue.new
+    workers = Array.new(count) { |index| Thread.new { start.pop && yield(index) } }
+    count.times { start << true }
+    workers.map(&:value)
+  end
+
+  it 'allows exactly one delivery or queued claim for a reply across concurrent producers' do
+    reply = frame.with(metadata: { identity: 'owner' }, in_reply_to: 'the-question')
+    results = competing_calls(count: 12) do |index|
+      index.even? ? queue.reserve(frame: reply) : queue.enqueue(frame: reply).nil?
+    end
+    expect(results.count(true)).to eq(1)
+    expect(queue.reserved?(frame: reply)).to be(true)
+    expect(queue.size).to be <= 1
+    queue.erase_identity!(identity: 'owner')
+    expect(queue.reserve(frame: reply)).to be(true)
+  end
+
+  it 'claims each queued delivery once across simultaneous drains and new submissions' do
+    first = Array.new(12) { |number| frame.with(id: "earlier-#{number}") }
+    later = Array.new(8) { |number| frame.with(id: "new-#{number}") }
+    first.each { |item| queue.enqueue(frame: item) }
+    snapshot = queue.pending
+    taken = competing_calls(count: 8) do |index|
+      queue.enqueue(frame: later[index])
+      snapshot.filter_map { |entry| queue.take(entry: entry) }
+    end
+    expect(taken.flatten.map { |row| row[:frame] }).to match_array(first)
+    expect(queue.flush.map { |row| row[:frame] }).to match_array(later)
+    expect(queue.pending).to be_empty
+  end
+
+  it 'keeps the newest claims and a pending item as the configured window shrinks' do
+    frames = Array.new(12) { |number| frame.with(metadata: { identity: 'reader' }, in_reply_to: number.to_s) }
+    Legion::Settings.with_overlay(gaia: { tick: { signal_capacity: 9 } }) do
+      queue.enqueue(frame: frames.first)
+      frames[1..10].each { |item| expect(queue.reserve(frame: item)).to be(true) }
+      expect(queue.reserved?(frame: frames.first)).to be(true)
+      expect(queue.reserved?(frame: frames[1])).to be(false)
+      expect(queue.reserved?(frame: frames[2])).to be(true)
+      queue.take(entry: queue.pending.first)
+      expect(queue.reserved?(frame: frames.first)).to be(false)
+    end
+    Legion::Settings.with_overlay(gaia: { tick: { signal_capacity: 2 } }) do
+      expect(queue.reserve(frame: frames.last)).to be(true)
+      expect(frames.select { |item| queue.reserved?(frame: item) }).to eq(frames.last(2))
+    end
+  end
+
+  it 'compares the full reply key for different entries in the same index slot' do
+    key = Class.new(Array) { def hash = 1 }
+    allow(queue).to receive(:reply_key) { |frame:| key.new(['reader', 'cli', frame.id]).freeze }
+    first = frame.with(id: 'one')
+    second = frame.with(id: 'two')
+    expect(queue.reserve(frame: first)).to be(true)
+    expect(queue.reserve(frame: second)).to be(true)
+    expect(queue.reserve(frame: first)).to be(false)
+    expect(queue.reserve(frame: second)).to be(false)
+    queue.erase_identity!(identity: 'reader')
+    expect(queue.reserve(frame: second)).to be(true)
+  end
+
+  it 'does not republish claims made from a snapshot that was retired before commit' do
+    entered = Queue.new
+    proceed = Queue.new
+    reply = frame.with(metadata: { identity: 'reader' }, in_reply_to: 'one')
+    allow(queue).to receive(:claim).and_wrap_original do |method, **args|
+      snapshot = method.call(**args)
+      entered << true
+      proceed.pop
+      snapshot
+    end
+    writer = Thread.new { queue.enqueue(frame: reply) }
+    expect(entered.pop(timeout: 5)).to be(true)
+    queue.clear(retire: true)
+    proceed << true
+    expect(writer.value).to include(reason: :retired)
+    queue.clear
+    expect(queue).to be_retired
+    expect(queue.pending).to be_empty
+    expect(queue.reserve(frame: reply)).to be(false)
+  ensure
+    proceed << true
+    writer&.join
+  end
+
   describe '#enqueue + #size + #pending' do
     it 'tracks enqueued frames' do
       queue.enqueue(frame: frame)

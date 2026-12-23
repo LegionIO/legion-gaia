@@ -187,6 +187,46 @@ RSpec.describe Legion::Gaia::NotificationGate do
     before { Legion::Gaia::BondRegistry.reset! }
     after { Legion::Gaia::BondRegistry.reset! }
 
+    it 'keeps both independent observations when workers register the same channel together' do
+      subject_gate = gate
+      first = Queue.new
+      device = { identity: 'alice', channel_id: :cli }
+      workers = [
+        Thread.new { first.pop && subject_gate.update_behavioral(**device, arousal: 1.0, idle_seconds: 0) },
+        Thread.new { first.pop && subject_gate.update_presence(**device, availability: 'Busy') }
+      ]
+      workers.size.times { first << true }
+      workers.each(&:value)
+      gate.update_presence(**device, availability: 'Available')
+      expect(gate.evaluate(frame: alice)).to eq(:delay)
+      gate.update_presence(**device, availability: 'Busy')
+      gate.update_behavioral(**device, arousal: 0.0, idle_seconds: 7200)
+      expect(gate.evaluate(frame: alice)).to eq(:delay)
+      expect(gate.evaluate(frame: bob)).to eq(:deliver)
+    end
+
+    it 'retires the queue without waiting on a submission that has not reached it' do
+      entered = Queue.new
+      proceed = Queue.new
+      allow(gate.delay_queue).to receive(:enqueue).and_wrap_original do |operation, **args|
+        entered << true
+        proceed.pop
+        operation.call(**args)
+      end
+      writer = Thread.new { gate.enqueue(frame: alice) }
+      expect(entered.pop(timeout: 5)).to be(true)
+      retirement = Thread.new { gate.clear }
+      expect(retirement.join(5)).to be(retirement)
+      proceed << true
+      expect(writer.value).to eq(:retired)
+      expect(gate.pending_count).to eq(0)
+      expect(gate.evaluate(frame: alice)).to eq(:retired)
+    ensure
+      proceed << true
+      writer&.join
+      retirement&.join
+    end
+
     it 'never upgrades a quiet notification or delays an impossible priority indefinitely' do
       %w[Available Busy DoNotDisturb].each do |state|
         gate.update_presence(availability: state, identity: 'alice')
