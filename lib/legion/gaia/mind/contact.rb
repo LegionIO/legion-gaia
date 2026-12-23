@@ -55,7 +55,7 @@ module Legion
             **metadata.slice(:domain, :role, :quoted, :forwarded, :document, :tool_call_id, :tool_result, :replayed)
           )
           parsed[:observed_domain] = parsed[:domain]
-          parsed = combine(parsed, insights)
+          parsed = combine(typed: parsed, insights: insights, project_context: !project.nil?)
           parsed[:preferences].reject! { |pref| pref[:scope] == 'project' && project.nil? }
           limits = Legion::Settings[:extensions][:agentic][:language][:partner]
           size = [limits[:max_signal_bytes], limits[:max_input_bytes]].min
@@ -94,6 +94,7 @@ module Legion
         def interpretation_receipt(state:, profile:, token:, turn:, interpretation:)
           key = interpretation.slice(:policy, :revision, :conversation).merge(
             domain: turn[:domain],
+            forecast: profile.pending_forecast,
             preferences: turn[:preferences].map { |item| item.slice(:domain, :scope, :task) },
             signals: turn[:signals].map { |item| item.slice(:domain, :focus, :scope) }
           )
@@ -174,7 +175,8 @@ module Legion
           queued = queued_interpretation?(interpretation: interpretation, profile: profile, conversation: conversation)
           delivered = prior_artifacts(identity: identity, metadata: metadata, context_key: scope, dialogue: dialogue)
           previous = profile.imprint
-          status = profile.accept(turn: turn, token: token, conversation: conversation)
+          status = profile.accept(turn: turn, token: token, conversation: conversation, awaiting_review: queued,
+                                  received_at: metadata[:received_at])
           imprint = profile.imprint
           record_contact!(identity: identity, state: state, profile: profile, token: token, metadata: metadata,
                           imprint: imprint)

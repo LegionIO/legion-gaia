@@ -31,9 +31,7 @@ module Legion
           @scope = store.digest(parts: ['partnership', state[:generation], state[:owner], context[:key]])
         end
 
-        def scope(**)
-          @scope
-        end
+        def scope(**) = @scope
 
         def reference_scope(**)
           return @scope unless @context[:reference_epoch]
@@ -67,6 +65,15 @@ module Legion
 
         def thread(conversation_id:, **)
           @store.digest(parts: [@state[:generation], @context[:key], conversation_id])
+        end
+
+        # An unrelated conversation can advance without replacing this referent.
+        def dialogue_anchor(conversation:, **)
+          entry = Array(@context[:last_inputs]).find { |row| row[:conversation] == conversation }
+          return unless entry
+
+          { scope: @context[:key], input_id: entry[:id], work_epoch: @context[:work_epoch],
+            epoch: @state[:history_epoch] || @state[:generation] }.freeze
         end
 
         # Human edits invalidate an extraction in flight. A tick updating

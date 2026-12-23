@@ -452,6 +452,66 @@ RSpec.describe Legion::Gaia::Routes do
       expect(Legion::Gaia::BondRegistry.entry(identity: 'victim')).to be_nil
     end
 
+    it 'distinguishes neutral and changed interpretations without changing the accepted contact flag' do
+      accepted = { ingested: true, learned: true, interpreted: true }
+      allow(Legion::Gaia).to receive(:ingest).and_return(accepted.merge(evidence_changes: []),
+                                                         accepted.merge(evidence_changes: [:concepts]))
+      body = Legion::JSON.dump({ content: 'check', evidence_changes: ['vetoes'], interpretation_status: 'queued' })
+      neutral, changed = Array.new(2) do
+        ctx = build_post_route_context(body: body, env: owner_env)
+        result = ctx.instance_exec(&ingest_block)
+        expect(result[:status]).to eq(200)
+        Legion::JSON.load(Legion::JSON.dump(result[:body]))
+      end
+      expect(neutral).to include(accepted.merge(evidence_changes: []))
+      expect(changed).to include(accepted.merge(evidence_changes: ['concepts']))
+      expect(neutral).not_to have_key(:interpretation_status)
+    end
+
+    it 'returns only recognized evidence families and the local interpretation disposition' do
+      changes = [:preferences, :choices, :priorities, :vetoes, :concepts, :choices, :unknown, { text: 'private' }]
+      local = { ingested: true, learned: true, interpreted: false, evidence_changes: changes,
+                interpretation_status: :queued, interpretation_key: { text: 'private' } }
+      allow(Legion::Gaia).to receive(:ingest).and_return(local)
+      ctx = build_post_route_context(body: Legion::JSON.dump({ content: 'check' }), env: owner_env)
+      result = ctx.instance_exec(&ingest_block)
+      expect(result[:body]).to include(learned: true, interpreted: false, interpretation_status: :queued,
+                                       evidence_changes: %i[preferences choices priorities vetoes concepts])
+      expect(Legion::JSON.dump(result)).not_to include('private')
+    end
+
+    it 'preserves the producer dispositions without treating a worker result as a submission status' do
+      receipt = { status: 200, type: :message_ingested, ingested: true, learned: true }
+      %i[ineligible unavailable invalid cancelled full rejected queued].each do |status|
+        local = receipt.merge(interpretation_status: status)
+        expect(described_class.ingest_data(receipt: receipt, local_result: local))
+          .to include(learned: true, interpretation_status: status)
+      end
+      local = receipt.merge(interpretation_status: :learned)
+      expect(described_class.ingest_data(receipt: receipt, local_result: local)).not_to have_key(:interpretation_status)
+    end
+
+    it 'omits malformed and unknown evidence without presenting it as a neutral interpretation' do
+      receipt = { status: 200, type: :message_ingested, ingested: true, learned: true }
+      [['unrecognized'], { text: 'private' }, nil].each do |changes|
+        local = receipt.merge(evidence_changes: changes, interpretation_status: 'unrecognized')
+        result = described_class.ingest_data(receipt: receipt, local_result: local)
+        expect(result.keys).not_to include(:evidence_changes)
+        expect(result.keys).not_to include(:interpretation_status)
+      end
+    end
+
+    it 'keeps interpretation details off signal-only and non-owner channel receipts' do
+      local = { status: 200, type: :message_ingested, ingested: true, learned: true,
+                evidence_changes: [:preferences], interpretation_status: :ineligible }
+      signal = local.merge(type: :signal_only, learned: false)
+      [described_class.ingest_data(receipt: local),
+       described_class.ingest_data(receipt: signal, local_result: signal)].each do |result|
+        expect(result).not_to have_key(:evidence_changes)
+        expect(result).not_to have_key(:interpretation_status)
+      end
+    end
+
     it 'returns a conflict for a replay and no accepted receipt if the private write fails' do
       send_turn = lambda do |id|
         body = Legion::JSON.dump({ content: 'Hello', conversation_id: 'thread', exchange_id: id })

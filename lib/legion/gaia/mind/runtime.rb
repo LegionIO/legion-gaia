@@ -19,13 +19,13 @@ module Legion
         include Legion::Gaia::Mind::GoalJobs
         include Legion::Gaia::Mind::TurnLearning
 
-        def private_capability?(capability:, **)
+        def private_capability?(capability:, additional: [], **options)
           return false unless @containment_ready && @mind_store&.current?
 
-          policy = Legion::Extensions::Extinction::Containment
-          return false unless policy.allowed?(agent_id: @agent_id, capability: :read)
-
-          capability == :read || policy.allowed?(agent_id: @agent_id, capability: capability)
+          required = capability == :read ? [:read] : [:read, capability]
+          Legion::Extensions::Extinction::Containment.allowed_all?(
+            agent_id: @agent_id, capabilities: required.concat(additional), **options.slice(:revision)
+          )
         end
 
         # Standalone Gut may inspect explicitly supplied local evidence. A
@@ -38,7 +38,7 @@ module Legion
           return false if shutdown_pending? || Legion::Gaia::BondRegistry.blocked?(identity: identity)
           return true unless started?
 
-          !router_mode? && %i[read reason learn].all? { |capability| private_capability?(capability: capability) }
+          !router_mode? && private_capability?(capability: :reason, additional: [:learn])
         end
 
         # Resolve live state only after Runner admits the task. Count it with
@@ -95,11 +95,16 @@ module Legion
           policy[:revision] if policy[:available] && policy[:level].zero?
         end
 
-        def understand?
-          started? && !router_mode? && mind && @persistence_ready &&
+        def learning_active?(**)
+          config = Legion::Settings[:gaia]
+          !@mind.nil? && config[:enabled] == true && config[:learning][:enabled] == true
+        end
+
+        def understand?(**options)
+          started? && !router_mode? && learning_active? && @persistence_ready &&
             Legion::Settings[:gaia][:learning][:understand_conversations] == true &&
             Legion::Gaia::Mind::Reasoning.enabled? &&
-            private_capability?(capability: :learn) && private_capability?(capability: :reason)
+            private_capability?(capability: :learn, additional: [:reason], **options.slice(:revision))
         end
 
         def idle_dream(identity:, context_key:, **)
@@ -125,12 +130,15 @@ module Legion
                      context_key: context[:context_key]) == context[:dream].except(:record, :defer, :selection)
         end
 
-        def understand_frame(frame, previous_response)
+        def understand_frame(frame:, previous_response:, history: nil, **)
           identity = frame.authenticated_identity
           active = mind
           return yield(nil) unless active && reason_about?(frame, identity)
 
-          view = with_active_operation(fallback: nil) { frame_reader(active, frame, identity, previous_response) }
+          view = with_active_operation(fallback: nil) do
+            frame_reader(active: active, frame: frame, identity: identity,
+                         previous_response: previous_response, &history)
+          end
           result = interpret_frame(frame: frame, view: view, active: active, identity: identity) if view
           return yield(result) if result&.dig(:status) == :queued
 
@@ -143,21 +151,37 @@ module Legion
         def interpret_frame(frame:, view:, active:, identity:, **)
           case turn_execution(frame: frame, view: view)
           when :ineligible then return { status: :ineligible }
-          when :learning_job then return view.merge(status: :queued)
+          when :learning_job
+            return { status: :stale } if view[:dialogue_anchor] && !current_interpretation_view?(
+              active: active, view: view, identity: identity
+            )
+
+            return view.merge(status: :queued)
           end
 
           Legion::Gaia::Mind::Reasoning.interpret(view: view) do
-            active.equal?(mind) && understand? && !identity_lifecycle_blocked?(identity: identity) &&
-              current_policy?(view)
+            current_interpretation_view?(active: active, view: view, identity: identity)
           end
+        end
+
+        def current_interpretation_view?(active:, view:, identity:, **)
+          active.equal?(@mind) && !identity_lifecycle_blocked?(identity: identity) &&
+            active.dialogue_current?(identity: identity, view: view) && understand?(revision: view.fetch(:policy))
         end
 
         def interpretation_rejection(active:, view:, result:)
           config = Legion::Settings[:gaia]
           return :learning_paused unless config[:enabled] == true && config[:learning][:enabled] == true
-          return :stale_session unless active.equal?(mind) && started?
+          return :stale_session unless active.equal?(@mind) && started?
+          return :policy_changed unless private_capability?(capability: :read)
 
-          :policy_changed if result&.dig(:status) == :stale || (view && !current_policy?(view))
+          if result&.dig(:status) == :stale
+            # A newer turn can invalidate the dialogue without changing any grant.
+            return :stale_interpretation if view[:dialogue_anchor] && understand?(revision: view[:policy])
+
+            return :policy_changed
+          end
+          :policy_changed if view && !current_policy?(view)
         end
 
         def current_policy?(view, capability: :reason)
@@ -172,7 +196,7 @@ module Legion
             !excluded_turn?(metadata: frame.metadata) && understand?
         end
 
-        def frame_reader(active, frame, identity, previous_response)
+        def frame_reader(active:, frame:, identity:, previous_response:, **, &)
           return unless active.equal?(mind) && understand? && !identity_lifecycle_blocked?(identity: identity)
 
           policy = Legion::Extensions::Extinction::Containment.status(agent_id: @agent_id)
@@ -181,7 +205,7 @@ module Legion
           conversation = frame.metadata[:conversation_id] || input_session(frame, identity)&.id
           exchange = frame.metadata[:exchange_id] || frame.id
           view = active.prepare_turn(frame: frame, identity: identity, conversation: conversation,
-                                     exchange: exchange, previous_response: previous_response)
+                                     exchange: exchange, previous_response: previous_response, &)
           view&.merge(policy: policy[:revision], conversation_id: conversation.to_s.dup.freeze,
                       exchange_id: exchange.to_s.dup.freeze)
         rescue Sequel::Error, IOError, Legion::JSON::ParseError => e

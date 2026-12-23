@@ -33,13 +33,11 @@ module Legion
         end
 
         def mind(**)
-          config = Legion::Settings[:gaia]
-          @mind if config[:enabled] == true && config[:learning][:enabled] == true &&
-                   private_capability?(capability: :read)
+          @mind if learning_active? && private_capability?(capability: :read)
         end
 
         def observe_turn(identity:, conversation_id:, exchange_id:, content:, channel_id: :api, project: nil,
-                         in_reply_to: nil, previous_response: nil, **metadata)
+                         in_reply_to: nil, previous_response: nil, **metadata, &)
           rejected = { observed: false, ingested: false, learned: false }
           return rejected.merge(reason: :unavailable) unless started? && !router_mode?
 
@@ -56,7 +54,7 @@ module Legion
                          exchange_id: exchange_id, project: project, in_reply_to: in_reply_to)
           frame = Legion::Gaia::InputFrame.new(content: content, channel_id: channel_id,
                                                principal_id: identity, metadata: context)
-          result = ingest(input_frame: frame, previous_response: previous_response)
+          result = ingest(input_frame: frame, previous_response: previous_response, &)
           observed = result[:ingested] == true && result[:learned] == true
           if observed || (result[:reason] == :duplicate && result[:same_turn] == true)
             result[:context_key] =
@@ -73,6 +71,10 @@ module Legion
             active.report(identity: identity, project: project, conversation_id: conversation_id,
                           runtime: method(:activity_runtime))
           end
+        end
+
+        def mind_imprint(identity:, **)
+          with_mind(identity, {}) { |active| { imprint: active.imprint_state(identity: identity) } }[:imprint]
         end
 
         def partner_scope(identity:, allow_paused: false, **)
@@ -208,10 +210,10 @@ module Legion
         end
 
         def recover_measurement
-          active = mind
-          unless active&.measurement_scan_due? && @persistence_ready && Legion::Gaia::BondRegistry.lifecycle_ready?
-            return
-          end
+          # Only inspect the local wake and retry clock before authorization.
+          active = @mind
+          return unless @persistence_ready && active&.measurement_scan_due?
+          return unless started? && Legion::Gaia::BondRegistry.lifecycle_ready? && active.equal?(mind)
 
           active.recover_measurement
         rescue Sequel::Error, IOError, Legion::JSON::ParseError => e
@@ -247,10 +249,10 @@ module Legion
         end
 
         def learn_tick(result, context, signals, host:)
+          return if signals.empty? || !context[:identity] || !result[:results]
+
           active = mind
           return unless active && @persistence_ready && private_capability?(capability: :learn)
-
-          return if signals.empty? || !context[:identity] || !result[:results]
 
           learned = active.complete_tick(
             identity: context[:identity], conversation_id: context.fetch(:conversation_id),

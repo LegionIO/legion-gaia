@@ -100,23 +100,25 @@ module Legion
           tick = { tick: @tick_count, started_at: @started_at.iso8601(9).freeze }.freeze
           return unless slot&.compare_and_set(nil, tick) && goal_access?
 
-          prepare_only = Array(result[:phases_scheduled]).include?(:memory_audit) || work_policy_revision.nil?
-          return unless @mind_store.work_due?(prepare_only: prepare_only)
+          # Probe the authorized queues before checking the model policy.
+          # An audit can only prepare pending work, even with reasoning enabled.
+          audit = Array(result[:phases_scheduled]).include?(:memory_audit)
+          return unless @mind_store.work_due?(prepare_only: audit)
 
+          now = Time.now.to_i
+          due_by = now unless audit || work_policy_revision.nil?
           busy = occupied_owners(signals)
           regulator = Legion::Extensions::Agentic::Homeostasis::Core::Helpers::Regulator
           defer_preparation = regulator.defer_preparation?(tick_result: result)
-          now = Time.now.to_i
-          due_by = now unless prepare_only
           wake = @mind_store.prepare_next(due_by: due_by, exclude_owners: busy, after_owner: @goal_cursor) do |state|
             @goal_cursor = state.fetch(:owner)
-            next unless work_owner?(owner: @goal_cursor)
+            next unless goal_access? && work_owner?(owner: @goal_cursor)
 
             issue_goal(state, due_by, now, defer_preparation)
           end
           return unless wake
 
-          args = tick.merge(prepare_only: prepare_only, operation_id: wake.fetch(:id)).freeze
+          args = tick.merge(prepare_only: due_by.nil?, operation_id: wake.fetch(:id)).freeze
           return unless slot.compare_and_set(tick, wake.merge(job: args).freeze)
 
           log.debug { "[gaia] action=reserve_goal tick=#{tick[:tick]} kind=#{wake[:kind]} operation_id=#{wake[:id]}" }
@@ -218,10 +220,9 @@ module Legion
         end
 
         def goal_access?
-          started? && !shutting_down? && @persistence_ready && @mind_store&.current? && mind &&
+          started? && !shutting_down? && @persistence_ready && learning_active? &&
             Legion::Settings[:gaia][:learning][:prepare_on_idle] == true &&
-            private_capability?(capability: :read) && private_capability?(capability: :learn) &&
-            private_capability?(capability: :pursue) && Legion::Gaia::BondRegistry.lifecycle_ready?
+            private_capability?(capability: :learn, additional: [:pursue]) && Legion::Gaia::BondRegistry.lifecycle_ready?
         end
 
         def release_goal_job(job, status)

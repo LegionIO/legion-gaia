@@ -209,12 +209,57 @@ debate disabled. The provider handles the current answer using its own
 request settings. `gaia.learning.conversation_thinking` controls optional
 thinking for interpretation and review only and defaults to `false`.
 
+### How a follow-up changes the next answer
+
+Suppose the person asks which release check to run first. GAIA can now
+interpret “Make the other one my default for future release reviews” using
+the alternatives in the answer that was actually delivered. If the answer
+recommended rollback over upgrade, the other option is upgrade. Reversing
+the earlier recommendation reverses the choice. The current instruction
+must supply its own evidence and pass review. A reference without a clear
+lasting instruction cannot establish a standing preference by itself.
+
+Legion LLM pairs an accepted human question with the answer it finished
+sending. GAIA matches the question to the same agent, relationship,
+project and conversation. A client can refer to an ordinary delivered
+answer even when GAIA had no advice to apply. After a client tool round,
+the prompt, calls and results must match the recorded exchange. Only the
+question and final visible answer are eligible for the dialogue window.
+The same rule applies when LegionIO runs a tool on the server. Tool
+output, system instructions and model reasoning are excluded.
+
+Keep the same `X-Legion-Conversation-Id` across Messages or Responses
+requests. Use a fresh `Idempotency-Key` for a new submission and reuse
+it on a retry. For a Responses continuation, send just the new input
+with `previous_response_id`. For a full replay, send the transcript with
+the conversation header and omit the continuation fields. Native chat
+uses `conversation_id` and can refer to the last answer by `in_reply_to`.
+
+Language uses the dialogue in both interpretation and review. Replaying
+history cannot add another observation. The live turn cache stores digests
+of accepted inputs. Restart clears this short-term context. Committed
+preferences, goals and evidence remain in the local Mind.
+
+The settings under `extensions.agentic.language.partner` default to eight
+earlier messages and 16,384 encoded bytes across those messages. Set either
+`max_recent_messages` or `max_recent_bytes` to zero to disable the window.
+The total request budget still applies. The current message takes priority.
+For example, a two-message window can lose the earlier options after a
+detour about timing. A four-message window can retain both exchanges.
+At DEBUG, `action=dialogue_context` shows whether GAIA requested history
+and how many messages the host offered and GAIA matched. `action=recent_turns`
+reports trimming by Language. The purple `action=gaia_llm_call` line gives
+the actual `recent_messages` count for each model stage. Debug logging
+can include the supplied dialogue.
+
+### Reading learning receipts
+
 On the hosted path, `observed: true` acknowledges the local contact.
 `interpretation_status: queued` means the model work was submitted. The
 Learning runner reports `interpreted` for a completed review that changed no
 partner evidence. A `learned` result means the commit changed preferences,
-choices, priorities, vetoes or concepts. See `evidence_changes` on the contact
-and worker logs. A hypothesis can still need independent confirmation.
+choices, priorities, vetoes, concepts or anticipations. See `evidence_changes`
+on the contact and worker logs. A hypothesis can still need independent confirmation.
 GAIA rechecks boot, owner, policy, project, conversation and evidence before
 applying a result. A conflicting result is stale. Independent evidence in
 other conversations can still commit. A queue refusal, expired job or restart
@@ -523,12 +568,12 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.6` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
-| `lex-agentic-defense 0.1.13`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries and durable containment |
-| `legion-llm 0.16.83`, `lex-llm 0.8.12` | Authenticated turn ingestion, delivery attribution, scoped draft checks, structured inference and provider routing |
+| `lex-agentic-defense 0.1.14`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries, changes to conversation limits and durable containment |
+| `legion-llm 0.16.85`, `lex-llm 0.8.12` | Authenticated turn ingestion, delivered conversation context, scoped draft checks, structured inference and provider routing |
 
 PR checks install published dependencies from RubyGems. CI and the dependency
-scan use the same 17 companion revisions under `.ci-dependencies`, including
-`legion-llm 0.16.85`. The minimum remains `0.16.83`.
+scan use the same 21 companion revisions under `.ci-dependencies`, including
+`legion-llm 0.16.85`.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.
@@ -828,6 +873,15 @@ reserve room for history beyond the current learning window. Each list grows to
 the larger of its working window and reserve, up to 128 records. A zero reserve
 uses just the working window for new histories. Lowering a limit leaves existing
 records available for a later policy change.
+
+For example, after three independent release reviews followed by questions
+about sources, GAIA can lead with the supporting sources in a new review.
+She counts each question once even when literal parsing and the model both
+recognize it. A one-time exception supplies no standing expectation.
+GAIA measures the deadline between the arrivals of the two human turns.
+Model time cannot extend or shorten the window. A newer turn in the same
+conversation or a conflicting change can supersede a pending interpretation.
+A neutral question in another conversation leaves it intact.
 
 `extensions.agentic.inference.forecast_evaluation.horizon_seconds` sets the follow-up
 deadline. It defaults to one hour and accepts a positive integer. A pending prediction
@@ -1276,7 +1330,7 @@ Sibling gems referenced above:
 
 - [`legion-apollo`](https://github.com/LegionIO/legion-apollo) — knowledge and memory store; GAIA hydrates trackers and the bond registry from it.
 - [`legion-settings`](https://github.com/LegionIO/legion-settings) — configuration loading and defaults.
-- [`legion-logging`](https://github.com/LegionIO/legion-logging) — structured logging.
+- [`legion-logging`](https://github.com/LegionIO/legion-logging) 1.5.6 or later supports conversation, exchange and task IDs on native log calls.
 
 ## Development
 

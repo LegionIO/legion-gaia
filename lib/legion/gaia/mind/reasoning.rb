@@ -45,6 +45,7 @@ module Legion
             log.unknown(conv_id: conversation_id, exchange_id: exchange_id) do
               "action=gaia_llm_call source=legion-gaia operation=#{operation} api=structured " \
                 "input_bytes=#{message.bytesize} system_bytes=#{system.bytesize} " \
+                "recent_messages=#{Array(input[:recent_turns]).size} " \
                 "configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]} " \
                 "thinking=#{stage ? options[:thinking][:enabled] : :default}"
             end
@@ -91,6 +92,7 @@ module Legion
             reader = view.fetch(:reader)
             request = reader.request
             return { status: :ineligible } unless request
+            return { status: :stale } if block_given? && !yield
 
             correlation = view.slice(:conversation_id, :exchange_id)
             result = ask(request: request, stage: :interpretation, **correlation)
@@ -104,7 +106,8 @@ module Legion
             proof = ask(request: review, stage: :review, **correlation) if review
             turn = reader.reviewed(result: proof)
             status = proof && !proof[:success] ? :partial : :interpreted
-            view.slice(:policy, :revision, :conversation).merge(status: status, reason: proof&.dig(:reason), turn: turn)
+            view.slice(:policy, :revision, :conversation, :dialogue_anchor)
+                .merge(status: status, reason: proof&.dig(:reason), turn: turn)
           rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn,
                                 operation: 'gaia.mind.interpret')

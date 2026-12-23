@@ -25,20 +25,43 @@ module Legion
           @episodes = context[:episodes] ||= []
         end
 
-        def observe(turn:, conversation:, token:, **)
+        def observe(turn:, conversation:, token:, awaiting_review: false, received_at: nil, **)
           inference = Legion::Settings[:extensions][:agentic][:inference]
           Legion::Extensions::Agentic::Inference.validate_settings!(config: inference, section: :forecast_evaluation)
           limits = inference[:forecast_evaluation]
           window = Legion::Settings[:gaia][:learning][:follow_up]
-          now = Time.now.to_i
+          # Judge both ends of the window by arrival, regardless of review latency.
+          now = received_at.is_a?(Time) ? received_at.to_i : Time.now.to_i
           prior = consume_thread(conversation: conversation, now: now, limit: window[:max_threads])
           return if turn[:reaction] || turn[:preferences].any?
 
-          if prior && (now - prior[:at]).between?(0, limits[:horizon_seconds]) && qualifies?(prior, turn)
-            append(prior, turn[:signals].first[:focus], token, now, window)
-          elsif turn[:signals].empty? && turn[:domain] != 'general' && !turn[:routing_only]
-            start(conversation, turn[:domain], now, token, limits[:horizon_seconds], window)
-          end
+          horizon = limits[:horizon_seconds]
+          # Until review decides whether this turn answers an open question,
+          # a third turn must not grade it as a new task.
+          awaiting = awaiting_review && turn[:signals].empty?
+          hold = awaiting && !prior.nil?
+          record(turn: turn, prior: prior, conversation: conversation, token: token, now: now,
+                 horizon: horizon, window: window, may_start: !hold && !turn[:routing_only])
+          return unless awaiting
+
+          # Keep the original clock and prediction with this turn's job.
+          { prior: prior, conversation: conversation, at: now, horizon: horizon,
+            may_start: (hold || turn[:domain] == 'general') && !turn[:routing_only] }
+        end
+
+        def complete(turn:, token:, pending:, **)
+          return unless pending
+
+          # A provisional task opener can turn out to be a follow-up.
+          @threads.reject! { |row| row[:forecast_id] == token } if turn[:signals].any? || turn[:preferences].any?
+          return if turn[:preferences].any?
+
+          inference = Legion::Settings[:extensions][:agentic][:inference]
+          Legion::Extensions::Agentic::Inference.validate_settings!(config: inference, section: :forecast_evaluation)
+          horizon = [pending[:horizon], inference[:forecast_evaluation][:horizon_seconds]].min
+          record(turn: turn, token: token, prior: pending[:prior], conversation: pending[:conversation],
+                 now: pending[:at], horizon: horizon, window: Legion::Settings[:gaia][:learning][:follow_up],
+                 may_start: pending[:may_start])
         end
 
         def report(**)
@@ -106,12 +129,24 @@ module Legion
           counts.key(highest) if counts.values.count(highest) == 1
         end
 
-        def qualifies?(prior, turn)
-          return false unless turn[:signals].one?
+        def record(turn:, prior:, conversation:, token:, now:, horizon:, window:, may_start:, **)
+          if prior && (now - prior[:at]).between?(0, horizon) && qualifies?(prior, turn)
+            append(prior, turn[:signals].first[:focus], token, now, window)
+          elsif may_start && turn[:signals].empty? && turn[:domain] != 'general'
+            start(conversation, turn[:domain], now, token, horizon, window)
+          end
+        end
 
-          signal = turn[:signals].first
-          signal[:kind] == 'question' && !signal[:temporary] &&
-            [prior[:task], 'general'].include?(signal[:domain])
+        def qualifies?(prior, turn)
+          signals = turn[:signals]
+          return false if signals.empty?
+
+          # Literal and reviewed readings can label the same question at
+          # different levels of specificity. Count it only once.
+          signals.all? do |signal|
+            signal[:kind] == 'question' && !signal[:temporary] && signal[:focus] == signals.first[:focus] &&
+              [prior[:task], 'general'].include?(signal[:domain])
+          end
         end
 
         def append(anchor, actual, token, now, window)

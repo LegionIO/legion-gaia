@@ -203,7 +203,7 @@ module Legion
       end
 
       # Legion LLM's HTTP routes pass the frame positionally.
-      def ingest(frame = nil, input_frame: frame, previous_response: nil, mesh_session: nil, **)
+      def ingest(frame = nil, input_frame: frame, previous_response: nil, mesh_session: nil, **, &history)
         raise ArgumentError, 'input_frame is required' unless input_frame
 
         return { ingested: false, learned: false, reason: :not_started } unless started?
@@ -225,7 +225,7 @@ module Legion
         end
 
         generation = @snapshot_generation
-        understand_frame(input_frame, previous_response) do |interpretation|
+        understand_frame(frame: input_frame, previous_response: previous_response, history: history) do |interpretation|
           commit_input(input_frame: input_frame, interpretation: interpretation, mesh_session: mesh_session,
                        bridge: owner_bridge, generation: generation)
         end
@@ -401,7 +401,7 @@ module Legion
         end
 
         result = with_mind(identity, {}) do |active|
-          next {} unless private_capability?(capability: :reason) && private_capability?(capability: :learn)
+          next {} unless private_capability?(capability: :reason, additional: [:learn])
           next {} if agent_id && agent_id != @agent_id
 
           selected = selection_current?(identity: identity, advisory_id: advisory_id) do |revision|
@@ -441,7 +441,7 @@ module Legion
           return { recorded: false, reason: :learning_paused } if config[:enabled] != true ||
                                                                   config[:learning][:enabled] != true
 
-          unless private_capability?(capability: :reason) && private_capability?(capability: :learn)
+          unless private_capability?(capability: :reason, additional: [:learn])
             return { recorded: false, reason: :contained }
           end
 
@@ -891,10 +891,10 @@ module Legion
       end
 
       def idle_context(**)
-        return unless mind && @persistence_ready && Legion::Settings[:gaia][:learning][:prepare_on_idle]
+        return unless learning_active? && @persistence_ready && Legion::Settings[:gaia][:learning][:prepare_on_idle]
 
         idle = @registry.next_idle_context
-        idle_context_for(idle: idle)
+        idle_context_for(idle: idle) if idle && mind
       end
 
       def idle_context_for(idle:, **)

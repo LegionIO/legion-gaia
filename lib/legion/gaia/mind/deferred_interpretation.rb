@@ -83,10 +83,16 @@ module Legion
 
         private
 
+        # Partnership covers edits to knowledge and preferences. Executive records
+        # each new decision, including reversals, in recent_ids. Other evidence
+        # can arrive before it earns an agenda entry, so bind its latest IDs too.
         def interpretation_revision(state:, profile:, key:, token:, observations:,
                                     revision: profile.partnership.revision)
-          @store.digest(parts: [state[:owner], state[:generation], profile.context[:key], profile.context[:work_epoch],
-                                state[:history_epoch], revision, key.except(:boot), token, observations])
+          context = profile.context
+          events = %i[choices episodes outcomes release_measurements].map { |field| context.dig(field, -1, :id) }
+          @store.digest(parts: [state[:owner], state[:generation], context[:key], context[:work_epoch],
+                                state[:history_epoch], revision, key.except(:boot), token, observations,
+                                context.dig(:agenda, :recent_ids, -1), events])
         end
 
         def interpretation_authorized?(identity:, input:)
@@ -129,10 +135,9 @@ module Legion
           key = input.fetch(:interpretation_key)
           origin = { state: state, profile: profile, key: key, token: input[:event_id],
                      observations: input[:observations] }
-          proof = input[:interpretation_revision]
-          if context[:last_inputs].last[:id] == input[:event_id] && interpretation_revision(**origin) == proof
-            return [profile, :current]
-          end
+          # interpretation_context already checked the latest input in this
+          # conversation. A neutral turn in another thread leaves the proof intact.
+          return [profile, :current] if interpretation_revision(**origin) == input[:interpretation_revision]
 
           # A review prepared on an empty knowledge base can coexist with
           # independent first assertions. Everything else in both the prepared
@@ -142,7 +147,7 @@ module Legion
 
           empty = profile.partnership.revision(knowledge: nil)
           return unless empty == key[:revision]
-          return unless interpretation_revision(**origin, revision: empty) == proof
+          return unless interpretation_revision(**origin, revision: empty) == input[:interpretation_revision]
 
           [profile, :independent]
         end
@@ -219,12 +224,12 @@ module Legion
             return
           end
 
-          turn = combine(key.slice(:domain, :signals, :preferences), insights)
+          project_context = profile.context[:key] != Legion::Gaia::Mind::Experience::GLOBAL
+          turn = combine(typed: key.slice(:domain, :signals, :preferences), insights: insights,
+                         project_context: project_context)
           turn[:preferences] = turn[:preferences].drop(key[:preferences].size)
           turn[:signals] = turn[:signals].drop(key[:signals].size)
-          if profile.context[:key] == Legion::Gaia::Mind::Experience::GLOBAL
-            turn[:preferences].reject! { |item| item[:scope] == 'project' }
-          end
+          turn[:preferences].reject! { |item| item[:scope] == 'project' } unless project_context
           turn
         end
 
@@ -243,7 +248,8 @@ module Legion
               "signals=#{turn[:signals].size} preferences=#{turn[:preferences].size} concepts=#{turn[:concepts].size}"
           end
           evidence = profile.partner_evidence
-          profile.apply_choices(turn: turn, token: token, offset: key[:signals].size)
+          profile.apply_choices(turn: turn, token: token, offset: key[:signals].size,
+                                forecast: (key[:forecast] if mode == :current))
           profile.partnership.learn(turn: turn, conversation: key[:conversation], token: token,
                                     imprint: profile.imprint)
           if mode == :independent && !retained_evidence?(prior: prior, current: context[:knowledge],

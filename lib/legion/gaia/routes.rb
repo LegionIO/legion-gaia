@@ -25,6 +25,8 @@ module Legion
       CORRELATION_FIELDS = %i[conversation_id exchange_id advisory_id in_reply_to response_exchange_id].freeze
       LOCAL_RECEIPT_FIELDS = %i[ingested buffer_depth session_id exchange_id cognitive_outcome learned task
                                 interpreted history_changed withdrawal interaction_trace].freeze
+      EVIDENCE_FAMILIES = %i[preferences choices priorities vetoes concepts anticipations].freeze
+      INTERPRETATION_STATUSES = %i[ineligible unavailable invalid cancelled full rejected queued].freeze
       INGEST_FAILURE_CODES = {
         unauthorized: 403, unauthorized_identity: 403, unattributed_identity: 403,
         not_allowed: 403, worker_mismatch: 403,
@@ -107,6 +109,15 @@ module Legion
         case receipt[:status]
         when 200
           details = (local_result || receipt).slice(*LOCAL_RECEIPT_FIELDS)
+          if local_result && receipt[:type] == :message_ingested
+            changes = local_result[:evidence_changes]
+            if changes.is_a?(Array)
+              families = EVIDENCE_FAMILIES & changes
+              details[:evidence_changes] = families if changes.empty? || families.any?
+            end
+            status = local_result[:interpretation_status]
+            details[:interpretation_status] = status if INTERPRETATION_STATUSES.include?(status)
+          end
           if details[:cognitive_outcome].is_a?(Hash)
             details[:cognitive_outcome] = outcome_receipt(details[:cognitive_outcome])
           end

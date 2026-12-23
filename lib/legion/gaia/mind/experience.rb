@@ -18,6 +18,8 @@ module Legion
 
         GLOBAL = 'global'
 
+        attr_reader :pending_forecast
+
         def initialize(store:, state:, project: nil, key: nil, references: nil, **)
           @store = store
           @state = state
@@ -45,7 +47,8 @@ module Legion
             choices: @context[:choices].dup,
             priorities: Array(@context.dig(:agenda, :goals)),
             vetoes: Array(@context.dig(:agenda, :vetoes)),
-            concepts: Array(@context.dig(:knowledge, :entries))
+            concepts: Array(@context.dig(:knowledge, :entries)),
+            anticipations: @context[:episodes]&.last&.dig(:id)
           }
         end
 
@@ -53,16 +56,18 @@ module Legion
           partner_evidence.filter_map { |field, value| field if value != previous.fetch(field) }
         end
 
-        def accept(turn:, token:, conversation:, **)
+        def accept(turn:, token:, conversation:, awaiting_review: false, received_at: nil, **)
           @state[:observations] += 1
-          follow_up.observe(turn: turn, conversation: conversation, token: token)
+          @pending_forecast = follow_up.observe(turn: turn, conversation: conversation, token: token,
+                                                awaiting_review: awaiting_review, received_at: received_at)
           apply_choices(turn: turn, token: token)
           { recorded: true, task: turn[:domain], observations: @state[:observations] }
         end
 
         # A reviewed addition shares the original evidence token. Its agenda
         # entries follow the positions already used by the typed signals.
-        def apply_choices(turn:, token:, offset: 0, **)
+        def apply_choices(turn:, token:, offset: 0, forecast: nil, **)
+          follow_up.complete(turn: turn, token: token, pending: forecast) if forecast
           log.debug do
             "[gaia] action=stage_choices scope=#{@context[:key]} event_id=#{token} offset=#{offset} " \
               "preferences=#{turn[:preferences].size} signals=#{turn[:signals].size}"

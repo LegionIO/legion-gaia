@@ -322,8 +322,12 @@ module Legion
         return unless Legion::Gaia.private_capability?(capability: :read)
         return if identity.to_s.strip.empty? || Legion::Gaia::BondRegistry.blocked?(identity: identity)
 
-        mind ||= Legion::Gaia.mind_report(identity: identity)
-        return mind[:imprint] if mind[:available] && mind[:imprint]
+        imprint = if mind.nil?
+                    Legion::Gaia.mind_imprint(identity: identity)
+                  elsif mind.is_a?(Hash) && mind[:available]
+                    mind[:imprint]
+                  end
+        return imprint if imprint.is_a?(Hash)
 
         # A plugin may provide a scoped imprint even when the private store
         # is offline. The default coldstart runner only has node-wide data.

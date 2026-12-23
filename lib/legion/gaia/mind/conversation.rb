@@ -129,8 +129,9 @@ module Legion
                                               references: references)
         end
 
-        def cache_turn(identity:, key:, turn:, result:, previous:, **)
-          entry = ::Ractor.make_shareable(turn.merge(result.slice(:generation, :observations)), copy: true)
+        def cache_turn(identity:, key:, turn:, result:, previous:, digest: nil, **)
+          scope = result.slice(:generation, :observations, :dialogue_scope)
+          entry = ::Ractor.make_shareable(turn.merge(scope, input_digest: digest), copy: true)
           limit = Legion::Settings[:gaia][:tick][:signal_capacity]
           @turns.update do |current|
             # Recheck the project if a correction or erasure may have committed first.
@@ -161,6 +162,8 @@ module Legion
         end
 
         def stale_view?(view, partner, thread)
+          anchor = view && view[:dialogue_anchor]
+          return true if anchor && anchor != partner.dialogue_anchor(conversation: thread)
           return false unless view && %i[interpreted partial].include?(view[:status])
 
           view[:conversation] != thread || partner.revision != view[:revision] ||
@@ -181,22 +184,28 @@ module Legion
 
         # An explicit literal instruction wins if two interpreters propose
         # conflicting changes on this same turn. Never count both as evidence.
-        def combine(typed, insights)
+        def combine(typed:, insights:, project_context:, **)
           return typed unless insights
 
           parsed = typed.merge(insights.slice(:topic, :concepts, :cues, :relevant_ids, :clarification))
           parsed[:relevant_ids] = [] if parsed[:clarification]
           parsed[:domain] = insights[:domain] if parsed[:domain] == 'general'
-          observed = typed[:preferences].map { |item| item.values_at(:domain, :scope, :task) }
-          parsed[:preferences] = typed[:preferences] + insights[:preferences].reject do |item|
-            observed.include?(item.values_at(:domain, :scope, :task))
+          # Language narrows standing claims to the verified project. Compare
+          # their effective scope without rewriting the original instruction.
+          choice_key = lambda do |item, qualifier|
+            scope = project_context && item[:scope] == 'standing' ? 'project' : item[:scope]
+            [item[:domain], item[qualifier], scope]
           end
-          seen = typed[:signals].map { |item| item.values_at(:domain, :focus, :scope) }
+          observed = typed[:preferences].map { |item| choice_key.call(item, :task) }
+          parsed[:preferences] = typed[:preferences] + insights[:preferences].reject do |item|
+            observed.include?(choice_key.call(item, :task))
+          end
+          seen = typed[:signals].map { |item| choice_key.call(item, :focus) }
           parsed[:signals] = typed[:signals] + insights[:signals].reject do |item|
             # A difficulty in an open subject must not become a standing
             # priority for every other subject classified as "general".
             (item[:domain] == 'general' && item[:scope] != 'turn') ||
-              seen.include?(item.values_at(:domain, :focus, :scope))
+              seen.include?(choice_key.call(item, :focus))
           end
           parsed
         end

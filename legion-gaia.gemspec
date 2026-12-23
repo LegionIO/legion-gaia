@@ -31,8 +31,8 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'base64'
   spec.add_dependency 'concurrent-ruby', '>= 1.2'
   spec.add_dependency 'legion-json', '>= 1.2.0'
-  spec.add_dependency 'legion-llm', '>= 0.16.83'
-  spec.add_dependency 'legion-logging', '>= 1.5.0'
+  spec.add_dependency 'legion-llm', '>= 0.16.85'
+  spec.add_dependency 'legion-logging', '>= 1.5.6'
   spec.add_dependency 'legion-settings', '>= 1.4.5'
   spec.add_dependency 'openssl'
 
@@ -59,7 +59,7 @@ Gem::Specification.new do |spec|
   # Consolidated cognitive domain gems (13 pillars of the mind)
   spec.add_dependency 'lex-agentic-affect', '>= 0.1.16'
   spec.add_dependency 'lex-agentic-attention', '>= 0.1.12'
-  spec.add_dependency 'lex-agentic-defense', '>= 0.1.13'
+  spec.add_dependency 'lex-agentic-defense', '>= 0.1.14'
   spec.add_dependency 'lex-agentic-executive', '>= 0.2.8'
   spec.add_dependency 'lex-agentic-homeostasis', '>= 0.1.12'
   spec.add_dependency 'lex-agentic-imagination', '>= 0.1.18'

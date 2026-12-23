@@ -85,7 +85,7 @@ RSpec.describe Legion::Gaia::VisibleGrowth do
   end
 
   it 'propagates a frozen-state bug through disclosure and the qualifier' do
-    allow(Legion::Gaia).to receive(:mind_report).and_raise(FrozenError, 'immutable state')
+    expect(Legion::Gaia).to receive(:mind_imprint).with(identity: 'alice').and_raise(FrozenError, 'immutable state')
     expect { described_class.epistemic_qualifier(identity: 'alice') }.to raise_error(FrozenError, 'immutable state')
   end
 

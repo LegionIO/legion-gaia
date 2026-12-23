@@ -88,7 +88,7 @@ module Legion
                                       metadata: metadata)
         @measurement_wake.make_true if result[:recorded] || result[:reason] == :duplicate
         if result[:recorded]
-          cache_turn(identity: identity, key: key, turn: turn, result: result, previous: previous)
+          cache_turn(identity: identity, key: key, turn: turn, result: result, previous: previous, digest: retry_digest)
           log.info do
             "[gaia] action=observe status=recorded event_id=#{result[:event_id]} scope=#{result[:scope]} " \
               "execution=#{result[:interpretation_key] ? :deferred : :immediate} trace=#{result[:trace_status]} " \
@@ -100,6 +100,17 @@ module Legion
           log.warn("[gaia] action=observe status=rejected exchange_id=#{exchange_id} reason=#{result[:reason]}")
         end
         result
+      end
+
+      # Revalidation needs the current relationship, without building its agenda and activity report.
+      def imprint_state(identity:, **)
+        return if @installation && !Legion::Gaia.mind.equal?(self)
+
+        state = @store.read(identity: identity, empty: true)
+        return unless state
+        return if state[:observations].zero? && state[:contexts].empty? && mesh_preferences(identity).empty?
+
+        Legion::Gaia::Mind::Experience.imprint_for(state: state)
       end
 
       def report(identity:, project: nil, conversation_id: nil, runtime: nil, **)

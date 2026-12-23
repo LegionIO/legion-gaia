@@ -78,6 +78,7 @@ RSpec.describe Legion::Gaia::Disclosure do
       imprint: { active: true, observations_count: 7, multiplier: 3.0 }
     }
     expect(Legion::Gaia).to receive(:mind_report).once.with(identity: 'alice').and_return(mind)
+    expect(Legion::Gaia).not_to receive(:mind_imprint)
     report = described_class.report(identity: 'alice')
     expect(report[:mind]).to eq(mind)
     expect(report[:imprint_state]).to eq(mind[:imprint])
@@ -155,6 +156,7 @@ RSpec.describe Legion::Gaia::Disclosure do
 
   it 'blocks disclosure, imprint reads, and any private response details during memory lockdown' do
     allow(Legion::Gaia).to receive(:private_capability?).with(capability: :read).and_return(false)
+    expect(Legion::Gaia).not_to receive(:mind_imprint)
     expect(Legion::Gaia::BondRegistry).not_to receive(:entry)
     expect(Legion::Gaia::BondRegistry).not_to receive(:blocked?)
     expect(Legion::Gaia).not_to receive(:mind_report)
@@ -167,6 +169,7 @@ RSpec.describe Legion::Gaia::Disclosure do
 
   it 'never queries a revoked relationship or exposes its pending private state' do
     Legion::Gaia::BondRegistry.record_bond_state!(identity: 'alice', state: :revoked)
+    expect(Legion::Gaia).not_to receive(:mind_imprint)
     expect(Legion::Gaia).not_to receive(:mind_report)
     expect(described_class.report(identity: 'alice')).to eq(available: false, reason: :identity_blocked)
     expect(described_class.fetch_imprint_state(identity: 'alice')).to be_nil
@@ -222,5 +225,49 @@ RSpec.describe Legion::Gaia::Disclosure do
 
   it 'requires a human identity instead of returning a global view' do
     expect(described_class.report(identity: nil)).to eq(available: false, reason: :missing_identity)
+  end
+end
+
+RSpec.describe Legion::Gaia::Disclosure, 'live relationship imprint' do
+  include_context 'a verified GAIA partnership'
+
+  it 'distinguishes an unfamiliar person from a bootstrapped owner with no conversations' do
+    expect(Legion::Gaia.mind_imprint(identity: person)).to be_nil
+    expect(Legion::Gaia.bootstrap_owner(identity: person)).to include(success: true, observations: 0)
+    expected = report.fetch(:imprint)
+    expect(expected).to include(observations_count: 0, calibration_state: :not_started)
+    expect(Legion::Gaia).not_to receive(:mind_report)
+    expect(described_class.fetch_imprint_state(identity: person)).to eq(expected)
+  end
+
+  it 'rechecks the live owner and current policy without constructing reports for advice' do
+    policy = { coldstart: { imprint_entropy_baseline: 1, imprint_ramp_length: 1 } }
+    Legion::Settings.with_overlay(extensions: policy) do
+      submit(text: 'For releases, check rollback first.', id: 'first')
+      first = report.fetch(:imprint)
+      expect(first).to include(observations_count: 1, active: true)
+      expect(Legion::Gaia).not_to receive(:mind_report)
+      expect(Legion::Gaia.mind).not_to receive(:report)
+      expect(described_class.fetch_imprint_state(identity: person)).to eq(first)
+      offer = advice(id: 'first')
+      scope = { identity: person, conversation_id: 'c', exchange_id: 'first', context_key: 'global' }
+      expect(Legion::Gaia.advisory_current?(advisory_id: offer.fetch(:advisory_id), **scope)).to be(true)
+      submit(text: 'Now check this release.', id: 'second')
+      expect(described_class.fetch_imprint_state(identity: person)).to include(observations_count: 2, active: false)
+      expect(Legion::Gaia.mind_imprint(identity: 'other')).to be_nil
+      Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
+        expect(Legion::Gaia.mind_imprint(identity: person)).to be_nil
+      end
+    end
+  end
+
+  it 'reads the new binding after restart and rejects a retained reader from the previous installation' do
+    submit(text: 'Hello from the orchard.')
+    reader = Legion::Gaia.mind
+    restart(id: 'another-installation')
+    expect(reader.imprint_state(identity: person)).to be_nil
+    expect(Legion::Gaia.mind_imprint(identity: person)).to be_nil
+    restart
+    expect(Legion::Gaia.mind_imprint(identity: person)).to eq(report.fetch(:imprint))
   end
 end

@@ -3,6 +3,8 @@
 ## [0.13.4] - 2026-12-22
 
 ### Added
+- Resolve a follow-up against recent delivered exchanges in the same conversation and project. Interpretation and review see the dialogue separately from the current human input. Only the current input earns credit.
+- Log how many earlier messages Legion LLM offered, GAIA matched and each model stage received. Show the evidence families that changed and the interpretation status on local ingest receipts when available.
 - Emit `action=gaia_llm_call` at the native unknown log level immediately before each structured and proactive model request.
 - Distinguish a recorded contact and an empty interpretation from an actual change in preferences, choices, priorities, vetoes or concepts.
 - Let operators wait for interpretation and review on eligible API turns with `gaia.learning.wait_for_interpretation`. The default remains asynchronous. Disabling conversation understanding takes precedence.
@@ -21,6 +23,10 @@
 - Compare approved local release fixtures and contracts with independent observations. Apply each verified result once and remove its influence when supporting approvals expire or change.
 
 ### Fixed
+- Check one live Extinction policy per decision. Skip empty learning work and check the queue before preparing a goal. Recheck authorization when claiming work and before model calls. Keep the policy decision logs.
+- Keep a delayed interpretation across neutral activity in another conversation. Reject it after a superseding turn or conflicting evidence. Count overlapping literal and model readings of one project instruction once.
+- Train follow-up forecasts from reviewed questions in both execution modes. Keep the original contact time, exclude one-time exceptions and ignore superseded reviews.
+- Read the current imprint directly when preparing guidance instead of recomputing the full Mind report.
 - Reconsider technically successful work after repeated, uniformly unhelpful human grades. Require a complete scoped record and a viable, untried alternative. Keep the original evidence and score.
 - Report why a turn could not be prepared for interpretation, with its size and active budget where applicable.
 - Record the contact once when Language declines interpretation. Report the decision before dispatch so an empty job cannot appear as a failed model call.
@@ -51,7 +57,9 @@
 - Configure reply scores, minimum thresholds, the activity modifier and the idle window under `gaia.notifications`. The defaults preserve current behavior. Only the named priority controls the override.
 - Set `gaia.learning.attribution.max_correction_bytes` to limit new correction text or structured data. The default remains 2,048 bytes. A smaller admission limit preserves readable, previously accepted receipts.
 - The local release trial adapter now requires `source: 'verified'` and `verified: true`. Model output and a positive reply cannot supply these measurements.
-- Require `legion-llm >= 0.16.83` to withdraw paused tool hints and keep ordinary retrieval on public sources. Delivery credit requires the emitted text to match the completed response and the transport to finish successfully.
+- Require `legion-llm >= 0.16.85` for delivered conversation context, withdrawal of paused tool hints and public retrieval. Delivery credit requires the emitted text to match the completed response and the transport to finish successfully.
+- Require Defense 0.1.14 with Language 0.1.17 so changes to conversation limits invalidate dialogue still awaiting review.
+- Require Legion Logging 1.5.6 for native correlation fields. Distinguish a superseded dialogue from a policy change in the rejection reason.
 - Require `lex-knowledge >= 0.6.24` for current owner and source checks in the host.
 - Use the companion versions listed in the README for the current scheduling, evidence, delivery and privacy contracts.
 

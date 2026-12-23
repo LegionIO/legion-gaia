@@ -10,7 +10,7 @@ module Legion
       module TurnPreparation
         include Legion::Logging::Helper
 
-        def prepare_turn(frame:, identity:, conversation:, exchange:, previous_response: nil, **)
+        def prepare_turn(frame:, identity:, conversation:, exchange:, previous_response: nil, **, &)
           params = frame.metadata
           unless valid_turn?(identity, conversation, exchange, params[:project])
             log.debug { '[gaia] action=interpret_turn status=skipped reason=invalid_scope' }
@@ -45,12 +45,24 @@ module Legion
           end
 
           build_turn_view(frame: frame, identity: identity, state: state, conversation: conversation,
-                          profile: profile, previous_response: previous_response)
+                          profile: profile, previous_response: previous_response, language: language, &)
+        end
+
+        def dialogue_current?(identity:, view:, **)
+          anchor = view[:dialogue_anchor]
+          return true unless anchor
+
+          state = @store.read(identity: identity)
+          context = state && state[:contexts].find { |row| row[:key] == anchor[:scope] }
+          return false unless context
+
+          partner = work_partnership(store: @store, state: state, context: context)
+          partner.dialogue_anchor(conversation: view[:conversation]) == anchor
         end
 
         private
 
-        def build_turn_view(frame:, identity:, state:, conversation:, profile:, previous_response:, **)
+        def build_turn_view(frame:, identity:, state:, conversation:, profile:, previous_response:, language:, **, &)
           params = frame.metadata
           partner = profile.partnership
           thread = partner.thread(conversation_id: conversation)
@@ -61,14 +73,77 @@ module Legion
                   else
                     partner.prior(conversation: thread, content: frame.content)
                   end
+          if !clarification && block_given? && params[:event_key] && frame.channel_id.to_s == 'api'
+            anchor = partner.dialogue_anchor(conversation: thread)
+            recent = recent_dialogue(state: state, thread: thread, params: params, limits: language, anchor: anchor, &)
+          end
           reader = Legion::Extensions::Agentic::Language::PartnerInsights.new(
-            content: frame.content, prior: prior, domain: params[:domain], content_type: frame.content_type,
+            content: frame.content, prior: prior, recent_turns: recent || [],
+            domain: params[:domain], content_type: frame.content_type,
             previous_response: params[:in_reply_to] && previous_response, source_type: :human_direct,
             project_context: !params[:project].nil?, clarification: clarification
           )
           # A linked correction or withdrawal must be resolved before offering
           # the affected context in this reply.
-          { reader: reader, revision: partner.revision, conversation: thread, immediate: !prior.empty? }
+          view = { reader: reader, revision: partner.revision, conversation: thread, immediate: !prior.empty? }
+          view[:dialogue_anchor] = anchor if recent&.any?
+          view
+        end
+
+        # Only the host can supply dialogue, and only for human turns we already
+        # admitted here. The cache contains input digests, never a second transcript.
+        def recent_dialogue(state:, thread:, params:, limits:, anchor:, **)
+          count, bytes = limits.values_at(:max_recent_messages, :max_recent_bytes)
+          if anchor && count.positive? && bytes.positive?
+            previous = admitted_inputs(state: state, thread: thread,
+                                       count: count)
+          end
+          requested = previous && previous.first&.dig(:input_id) == anchor[:input_id]
+          rows = yield(max_messages: count, max_bytes: bytes) if requested
+          offered = rows.is_a?(Array) ? rows.size : 0
+          accepted = if offered.between?(1, count)
+                       matching_dialogue(rows: rows, previous: previous, project: params[:project], bytes: bytes)
+                     else
+                       []
+                     end
+          log.debug(conv_id: params[:conversation_id], exchange_id: params[:exchange_id]) do
+            "[gaia] action=dialogue_context prior_contact=#{!anchor.nil?} requested=#{requested == true} " \
+              "offered=#{offered} matched=#{accepted.size} " \
+              "max_messages=#{count} max_bytes=#{bytes}"
+          end
+          accepted
+        end
+
+        def admitted_inputs(state:, thread:, count:, **)
+          epoch = state[:history_epoch] || state[:generation]
+          admitted = @turns.get.filter_map do |key, turn|
+            next unless key.first == state[:owner] && turn[:conversation] == thread
+            next unless turn[:dialogue_scope] == epoch && current_turn?(state: state, turn: turn)
+
+            turn
+          end
+          admitted.max_by(count) { |turn| turn[:observations] }
+        end
+
+        # Keep a contiguous suffix. Unrecognized history cannot be spliced
+        # into the middle of the most recent exchange.
+        def matching_dialogue(rows:, previous:, project:, bytes:, **)
+          start = rows.size
+          index = 0
+          rows.reverse_each.with_index do |row, offset|
+            break unless row.is_a?(Hash) && %i[user assistant].include?(row[:role])
+
+            content = row[:content]
+            break unless content.is_a?(String) && content.valid_encoding? && content.bytesize.between?(1, bytes)
+
+            bytes -= content.bytesize
+            next unless row[:role] == :user
+            break unless previous[index]&.dig(:input_digest) == @store.digest(parts: [project, content])
+
+            index += 1
+            start = rows.size - offset - 1
+          end
+          rows.drop(start)
         end
 
         def interpretation_skip_reason(content:, limit:, identity:, conversation:, exchange:, params:, **)
