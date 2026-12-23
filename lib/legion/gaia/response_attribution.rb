@@ -11,6 +11,7 @@ require 'legion/gaia/response_attribution/receipts'
 require 'legion/gaia/response_attribution/claims'
 require 'legion/gaia/response_attribution/exposures'
 require 'legion/gaia/response_attribution/effects'
+require 'legion/gaia/response_attribution/teams'
 
 module Legion
   module Gaia
@@ -23,6 +24,7 @@ module Legion
       extend Legion::Gaia::ResponseAttribution::Claims
       extend Legion::Gaia::ResponseAttribution::Exposures
       extend Legion::Gaia::ResponseAttribution::Effects
+      extend Legion::Gaia::ResponseAttribution::Teams
 
       TAGS = %w[gaia response-attribution].freeze
       ID_FIELDS = %i[behavioral_synapse_ids trace_ids adjustment_ids].freeze

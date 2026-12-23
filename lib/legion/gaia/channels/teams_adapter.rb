@@ -94,9 +94,14 @@ module Legion
           end
         end
 
-        def deliver(rendered = nil, rendered_content: rendered, conversation_id: nil, tenant_id: nil, **)
+        def deliver(rendered = nil, rendered_content: rendered, conversation_id: nil, tenant_id: nil,
+                    expected_reference: nil, **)
           resolved_id = conversation_id || @default_conversation_id
           ref = resolved_id && conversation_store.conversation(conversation_id: resolved_id, tenant_id: tenant_id)
+          if expected_reference && !same_destination?(reference: expected_reference, current: ref)
+            return { delivered: false, reason: :binding_changed }
+          end
+
           unless ref
             log.error('TeamsAdapter deliver failed error=no_conversation_reference')
             return { error: :no_conversation_reference }
@@ -104,6 +109,14 @@ module Legion
 
           log.info('TeamsAdapter delivering')
           deliver_via_bot(rendered_content, ref)
+        end
+
+        # A newer activity can refresh the same personal conversation while
+        # a worker is preparing its answer. Only the destination must match.
+        def same_destination?(reference:, current:, **)
+          return false unless current && reference
+
+          current.to_h.except(:updated_at, :last_activity_id) == reference.to_h.except(:updated_at, :last_activity_id)
         end
 
         def deliver_proactive(frame = nil, output_frame: frame, **)

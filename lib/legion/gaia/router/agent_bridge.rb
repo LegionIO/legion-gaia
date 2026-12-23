@@ -3,6 +3,8 @@
 require 'legion/gaia/input_frame'
 require 'legion/gaia/output_frame'
 require 'legion/gaia/router/bridge'
+require 'legion/gaia/router/teams_delivery'
+require 'legion/gaia/response_attribution'
 
 module Legion
   module Gaia
@@ -12,16 +14,17 @@ module Legion
 
         attr_reader :worker_id
 
-        def initialize(worker_id:, managed: false, **)
+        def initialize(worker_id:, managed: false, store: nil, **)
           super(managed: managed)
           unless Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_worker_id?(worker_id: worker_id)
             raise ArgumentError, 'invalid GAIA worker ID'
           end
 
           @worker_id = worker_id.dup.freeze
+          @store = store
         end
 
-        def publish_output(frame = nil, output_frame: frame, **)
+        def publish_output(frame = nil, output_frame: frame, advisory_id: nil, applied: nil, **)
           attachment = active_attachment
           return unpublished(:not_started) unless attachment
           return unpublished(:invalid_frame) unless output_frame.is_a?(Legion::Gaia::OutputFrame)
@@ -34,7 +37,24 @@ module Legion
           reservation = Object.new
           return unpublished(:unmatched_reply) unless attachment.pending.replace_pair(key, route, reservation)
 
-          publish_reply(attachment, route, reservation, output_frame)
+          publish_reply(attachment, route, reservation, output_frame, advisory_id: advisory_id, applied: applied)
+        end
+
+        # Mesh accepts only a signed router envelope or its single-use Lite proof.
+        # A receipt is never an input frame, a new observation or a human grade.
+        def confirm_delivery(payload:, session:, **)
+          return unconfirmed unless current_session?(session: session)
+          return unconfirmed unless Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_receipt?(payload: payload)
+          return unconfirmed unless payload[:worker_id] == @worker_id
+
+          Legion::Gaia.with_active_operation(fallback: unconfirmed) do
+            next unconfirmed unless current_session?(session: session)
+            next unconfirmed unless Legion::Gaia.private_capability?(capability: :mesh)
+
+            confirmed = Legion::Gaia::ResponseAttribution.confirm_teams(payload: payload, store: @store)
+            log.info("Mesh Teams receipt frame=#{payload[:id]} confirmed=#{confirmed}")
+            { success: confirmed, confirmed: confirmed }
+          end
         end
 
         def ingest_from_payload(message = nil, payload: message, session: nil, **)
@@ -54,7 +74,8 @@ module Legion
           identity = authorized_identity(frame: frame)
           return rejected(:unauthorized_identity) unless identity
 
-          stage_input(frame, attachment, identity, payload[:route_token])
+          expires = payload.dig(:metadata, :teams_delivery_v1)
+          stage_input(frame, attachment, identity, payload[:route_token], expires_at: expires)
         end
 
         # Only the exact frame admitted by this attachment may commit.
@@ -77,6 +98,10 @@ module Legion
 
         private
 
+        def unconfirmed
+          { success: false, confirmed: false }
+        end
+
         def staged_route(attachment, frame)
           return unless attachment
 
@@ -84,16 +109,19 @@ module Legion
           route if route.is_a?(Hash) && route[:input].equal?(frame)
         end
 
-        def input_route(frame:, identity:, token:)
+        def input_route(frame:, identity:, token:, expires_at:)
           { input: frame, identity: identity, token: token.dup.freeze, channel_id: frame.channel_id,
+            tenant_id: frame.auth_context[:tenant_id]&.dup&.freeze, expires_at: expires_at,
             conversation_id: frame.metadata[:conversation_id]&.dup&.freeze,
             exchange_id: frame.metadata[:exchange_id]&.dup&.freeze,
             session_id: frame.session_continuity_id&.dup&.freeze }
         end
 
-        def stage_input(frame, attachment, identity, token)
-          staged = input_route(frame: frame, identity: identity, token: token)
-          return rejected(:duplicate) unless remember(pending: attachment.pending, key: frame.id, route: staged)
+        def stage_input(frame, attachment, identity, token, expires_at:)
+          staged = input_route(frame: frame, identity: identity, token: token, expires_at: expires_at)
+          saved = remember(pending: attachment.pending, key: frame.id, route: staged)
+          return rejected(:pending_full) if saved == :full
+          return rejected(:duplicate) unless saved
 
           # A commit replaces the staged entry, so cleanup cannot revoke it.
           begin
@@ -115,15 +143,24 @@ module Legion
           end
         end
 
-        def publish_reply(attachment, route, reservation, frame)
+        def publish_reply(attachment, route, reservation, frame, advisory_id:, applied:)
           context = { conv_id: route[:conversation_id], exchange_id: route[:exchange_id] }
           log.debug("Mesh reply publishing frame=#{frame.id} channel=#{frame.channel_id}", **context)
-          payload = frame.to_h.merge(
-            worker_id: @worker_id, route_token: route[:token], created_at: frame.created_at.iso8601(9),
-            session_continuity_id: route[:session_id], metadata: { identity: route[:identity] }
-          )
           return unpublished(:not_started, **context) unless current_session?(session: attachment.session)
 
+          unless applied.nil? && advisory_id.nil?
+            ticket = delivery_ticket(route, frame)
+            return unpublished(:invalid_delivery, **context) unless ticket
+
+            proposal = Legion::Gaia::ResponseAttribution.reserve_teams(
+              identity: route[:identity], route: route, frame: frame, ticket: ticket, advisory_id: advisory_id,
+              applied: applied, store: @store
+            )
+            return unpublished(:unmatched_advisory, **context) unless proposal
+
+            return unpublished(:stale_session, **context) unless current_session?(session: attachment.session)
+          end
+          payload = reply_payload(frame: frame, route: route, ticket: ticket)
           started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
           result = attachment.session.publish_output(frame: payload)
           return unpublished(result[:reason], **context) unless result[:success] == true
@@ -132,14 +169,47 @@ module Legion
           log.info("Mesh reply published frame=#{frame.id} duration_ms=#{elapsed.round(3)}", **context)
           { success: true, published: true, frame_id: frame.id }
         ensure
-          # A failed attempt may restore only its own outstanding route. On
-          # success retain the bounded ID history without its private token.
-          replacement = result && result[:success] == true ? :published : route
+          replacement = after_publication(result, route, ticket, proposal)
           attachment.pending.replace_pair(frame.in_reply_to, reservation, replacement)
         end
 
+        def reply_payload(frame:, route:, ticket:)
+          metadata = { identity: route[:identity] }
+          metadata[:teams_delivery_v1] = ticket[:binding] if ticket
+          frame.to_h.merge(
+            worker_id: @worker_id, route_token: route[:token], created_at: frame.created_at.iso8601(9),
+            session_continuity_id: route[:session_id], metadata: metadata
+          )
+        end
+
+        def after_publication(result, route, ticket, proposal)
+          return :published if result && result[:success] == true
+          return route unless proposal
+
+          refused = %i[no_transport not_started not_allowed untrusted_sender invalid_frame]
+          return :uncertain unless result && refused.include?(result[:reason])
+
+          released = Legion::Gaia::ResponseAttribution.release_teams(
+            identity: route[:identity], ticket: ticket, proposal: proposal, store: @store
+          )
+          released ? route : :uncertain
+        end
+
+        def delivery_ticket(route, frame)
+          return unless frame.channel_id == :teams && frame.metadata[:context_key] == 'global'
+          return unless route[:expires_at].is_a?(Integer) && route[:expires_at] > Time.now.to_i
+          return unless Legion::Gaia.private_capability?(capability: :mesh)
+
+          binding = Legion::Gaia::Router::TeamsDelivery.binding_for(
+            route: route, frame: frame, worker_id: @worker_id, token: route[:token], expires_at: route[:expires_at]
+          )
+          { id: frame.id, in_reply_to: frame.in_reply_to, worker_id: @worker_id,
+            binding: binding, expires_at: route[:expires_at] }
+        end
+
         def attach
-          Legion::Extensions::Mesh::Helpers::GaiaRouter.attach(role: :agent, receiver: self, worker_id: @worker_id)
+          Legion::Extensions::Mesh::Helpers::GaiaRouter.attach(role: :agent, receiver: self, worker_id: @worker_id,
+                                                               delivery_receipts: true)
         end
 
         def input_frame(payload)
@@ -152,6 +222,7 @@ module Legion
           return unless received_at
 
           metadata = (payload[:metadata] || {}).dup
+          metadata.delete(:teams_delivery_v1)
           return if metadata[:source_type] && !label?(metadata[:source_type])
 
           metadata[:source_type] = metadata[:source_type].to_sym if metadata[:source_type]

@@ -190,6 +190,10 @@ module Legion
           return { reason: :ambiguous } if retired || !matching.one?
 
           receipt = matching.first
+          if receipt[:teams_confirmation]
+            replies = correlation.values_at(:in_reply_to, :response_id).compact
+            return { reason: :unmatched } unless replies.uniq == [receipt[:response_id]]
+          end
           return { reason: :uncertain } if receipt[:status] == 'claimed'
           return { reason: :completed } unless receipt[:status] == 'pending'
           return { reason: :stale_dialogue } if receipt[:dialogue_scope] != observation[:dialogue_scope]

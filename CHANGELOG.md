@@ -3,6 +3,7 @@
 ## [0.13.5] - 2026-12-23
 
 ### Added
+- Link a routed personal Teams reply to the exact verified work the worker selected. Retain a bounded delivery record across worker restarts and accept a matching channel confirmation once. Publishing the reply alone earns no feedback.
 - Require an independently checkable alternative when a permitted Mesh specialist leaves and Apollo confirms sole expertise on the goal's topic. Recheck that evidence before accepting the worker's response. Requires `lex-apollo >= 0.4.56`.
 - Let a personal dream earn one learning goal from an unconfirmed observation. Retain the objective, open question and countercheck with the reviewed evidence. Offer the exact question on a later relevant turn, link the answer to an actual delivery and expose progress under `activity.learning_goal`. Acknowledgment alone cannot establish a fact.
 - Use `lex-agentic-language >= 0.1.22`, `legion-llm >= 0.16.86` and `lex-llm >= 0.8.14` for reviewed questions and linked replies.

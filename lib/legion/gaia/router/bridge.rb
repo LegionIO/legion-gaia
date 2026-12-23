@@ -87,8 +87,18 @@ module Legion
             removed = 0
             pending.each_pair do |id, value|
               break if pending.size <= limit
+              next if id == key || value.instance_of?(Object)
+
+              if value.is_a?(Hash)
+                deadline = value[:expires_at] || value[:teams]&.expires_at
+                next if deadline.is_a?(Integer) && deadline > Time.now.to_i
+              end
 
               removed += 1 if pending.delete_pair(id, value)
+            end
+            if pending.size > limit
+              pending.delete_pair(key, route)
+              return :full
             end
             log.warn("Mesh routes evicted count=#{removed} capacity=#{limit}") if removed.positive?
           end

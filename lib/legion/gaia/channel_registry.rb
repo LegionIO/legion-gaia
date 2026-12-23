@@ -43,20 +43,27 @@ module Legion
         @adapters.size
       end
 
-      def deliver(frame = nil, output_frame: frame, **)
+      def deliver(frame = nil, output_frame: frame, expected_adapter: nil, expected_reference: nil, **)
         started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
         channel = output_frame.channel_id
         context = { conv_id: output_frame.metadata[:conversation_id], exchange_id: output_frame.metadata[:exchange_id] }
         log.debug("Channel dispatch frame=#{output_frame.id} channel=#{channel}", **context)
         adapter = adapter_for(channel)
+        if expected_adapter && !adapter.equal?(expected_adapter)
+          return { delivered: false, reason: :binding_changed, channel_id: channel }
+        end
+
         unless adapter&.started?
           reason = adapter ? :adapter_stopped : :no_adapter
           log.warn("Channel dispatch rejected channel=#{channel} reason=#{reason}", **context)
           return { delivered: false, reason: reason, channel_id: channel }
         end
 
-        result = deliver_to_adapter(adapter, output_frame)
+        result = deliver_to_adapter(adapter, output_frame, expected_reference: expected_reference)
         delivery = normalize_delivery_result(result: result, channel_id: channel)
+        if expected_reference && channel.to_s == 'teams'
+          delivery = teams_confirmation(result: result, delivery: delivery)
+        end
         elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
         details = "frame=#{output_frame.id} channel=#{channel} duration_ms=#{elapsed.round(3)}"
         if delivery[:delivered]
@@ -78,7 +85,7 @@ module Legion
 
       private
 
-      def deliver_to_adapter(adapter, output_frame)
+      def deliver_to_adapter(adapter, output_frame, expected_reference: nil)
         # Proactive direct messages are an optional channel plugin capability.
         if output_frame.metadata[:proactive] && adapter.respond_to?(:deliver_proactive)
           direct = adapter.method(:deliver_proactive)
@@ -89,12 +96,7 @@ module Legion
           return direct.call(output_frame)
         end
 
-        translate = adapter.method(:translate_outbound)
-        rendered = if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: translate, name: :output_frame)
-                     translate.call(output_frame: output_frame)
-                   else
-                     translate.call(output_frame)
-                   end
+        rendered = render_reply(adapter, output_frame)
         delivery = adapter.method(:deliver)
         target = {}
         conversation_id = output_frame.metadata[:conversation_id]
@@ -104,16 +106,49 @@ module Legion
           return { error: :no_target_tenant } if tenant_id.to_s.empty?
 
           target = { conversation_id: conversation_id, tenant_id: tenant_id }
+          target[:expected_reference] = expected_reference if expected_reference
         elsif conversation_id && Legion::Gaia::ChannelAdapter.keyword_argument?(callable: delivery,
                                                                                 name: :conversation_id)
           target[:conversation_id] = conversation_id
         end
 
+        if expected_reference && !adapter.equal?(adapter_for(output_frame.channel_id))
+          return { delivered: false, reason: :binding_changed }
+        end
         if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: delivery, name: :rendered_content)
           return delivery.call(rendered_content: rendered, **target)
         end
 
         delivery.call(rendered, **target)
+      end
+
+      def render_reply(adapter, output_frame)
+        translate = adapter.method(:translate_outbound)
+        if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: translate, name: :output_frame)
+          return translate.call(output_frame: output_frame)
+        end
+
+        translate.call(output_frame)
+      end
+
+      # The Teams bot returns the created activity ID in the HTTP body.
+      # Acceptance alone cannot bind a later replyToId to this delivery.
+      def teams_confirmation(result:, delivery:)
+        return delivery unless delivery[:delivered]
+
+        if result.is_a?(Hash) && %w[200 201].include?(result[:status].to_s)
+          body = result[:result]
+          if body.is_a?(Hash) && !body[:error] && !body['error']
+            identifiers = body.slice(:id, 'id').values.uniq
+            id = identifiers.first if identifiers.one?
+            if id.is_a?(String) && id.valid_encoding? && id.bytesize.between?(1, 256) &&
+               id.strip == id && !id.match?(/[[:cntrl:]]/)
+              return delivery.merge(response_id: id)
+            end
+          end
+        end
+
+        { delivered: false, channel_id: :teams, reason: :unconfirmed_delivery }
       end
 
       # A router may consume its single-use reply only after the adapter

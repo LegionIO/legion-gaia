@@ -4,6 +4,7 @@ require 'securerandom'
 require 'legion/gaia/input_frame'
 require 'legion/gaia/output_frame'
 require 'legion/gaia/router/bridge'
+require 'legion/gaia/router/teams_delivery'
 require 'legion/gaia/router/worker_routing'
 
 module Legion
@@ -44,7 +45,14 @@ module Legion
           route = @worker_routing.resolve(identity: identity, tenant_id: tenant, discover: true)
           return unrouted(:worker_not_found, **context).merge(queued: false, frame_id: input_frame.id) unless route
 
-          payload = reserve_input(attachment, input_frame, identity, route)
+          if input_frame.channel_id.to_s == 'teams'
+            teams = Legion::Gaia::Router::TeamsDelivery.capture(
+              adapter: @channel_registry.adapter_for(:teams), frame: input_frame
+            )
+            return unrouted(:binding_changed, **context) if teams && !teams.matches?(frame: input_frame)
+          end
+          payload = reserve_input(attachment, input_frame, identity, route, teams: teams)
+          return unrouted(:pending_full, **context) if payload == :full
           return unrouted(:duplicate, **context) unless payload
 
           publish_input(attachment, payload, identity, route)
@@ -66,17 +74,24 @@ module Legion
           frame = output_frame(payload, route)
           return rejected(:invalid_frame) unless frame
 
+          requested = payload.dig(:metadata, :teams_delivery_v1)
+          if requested || route[:confirmation]
+            valid = route[:teams]&.match_reply?(route: route, frame: frame, token: token, requested: requested)
+            return rejected(:unmatched_reply) unless valid
+          end
+
           claim = Object.new
           return rejected(:unmatched_reply) unless attachment.pending.replace_pair(token, route, claim)
 
-          deliver_reply(attachment, token, route, claim, frame)
+          deliver_reply(attachment, token, route, claim, frame, requested: requested)
         end
 
         private
 
         def attach
           Legion::Extensions::Mesh::Helpers::GaiaRouter.attach(
-            role: :router, receiver: self, allowed_worker_ids: @worker_routing.allowed_worker_ids
+            role: :router, receiver: self, allowed_worker_ids: @worker_routing.allowed_worker_ids,
+            delivery_receipts: true
           )
         end
 
@@ -92,19 +107,31 @@ module Legion
           end
         end
 
-        def reserve_input(attachment, frame, identity, binding)
+        def destination_for(frame)
+          destination = frame.metadata.slice(*DESTINATION_FIELDS).merge(frame.auth_context.slice(:tenant_id, :team_id))
+          destination.transform_values { |value| value.dup.freeze }
+        end
+
+        def reserve_input(attachment, frame, identity, binding, teams:)
           worker_id = binding[:worker_id]
           token = SecureRandom.hex(32)
-          destination = frame.metadata.slice(*DESTINATION_FIELDS).merge(frame.auth_context.slice(:tenant_id, :team_id))
           route = { binding: binding, identity: identity, id: frame.id.dup.freeze, channel_id: frame.channel_id.to_sym,
                     exchange_id: frame.metadata[:exchange_id]&.dup&.freeze,
                     session_id: frame.session_continuity_id&.dup&.freeze,
-                    destination: destination.transform_values { |value| value.dup.freeze } }
+                    destination: destination_for(frame) }
+          metadata = frame.metadata.except(:teams_delivery_v1, 'teams_delivery_v1')
+          if teams
+            route.merge!(teams: teams, tenant_id: route[:destination][:tenant_id],
+                         conversation_id: route[:destination][:conversation_id])
+            metadata[:teams_delivery_v1] = teams.expires_at
+          end
           payload = frame.to_h.merge(
+            metadata: metadata,
             auth_context: frame.auth_context.slice(*AUTH_FIELDS), received_at: frame.received_at.iso8601(9),
             worker_id: worker_id, route_token: token, routed_at: Time.now.utc.iso8601(9)
           )
-          payload if remember(pending: attachment.pending, key: token, route: route)
+          saved = remember(pending: attachment.pending, key: token, route: route)
+          saved.is_a?(Hash) ? payload : saved
         end
 
         def publish_input(attachment, payload, identity, binding)
@@ -131,7 +158,7 @@ module Legion
           attachment.pending.delete(payload[:route_token]) unless success
         end
 
-        def deliver_reply(attachment, token, route, claim, frame)
+        def deliver_reply(attachment, token, route, claim, frame, requested:)
           identity = route[:identity]
           binding = route[:binding]
           context = { conv_id: route[:destination][:conversation_id], exchange_id: route[:exchange_id] }
@@ -140,6 +167,27 @@ module Legion
           return rejected(:stale_session) unless current_session?(session: attachment.session)
           return rejected(:unmatched_reply) unless @worker_routing.current?(identity: identity, binding: binding)
 
+          if route[:teams]
+            return rejected(:unmatched_reply) unless route[:teams].current?(registry: @channel_registry)
+
+            # Once a personal send starts, even a timeout is ambiguous.
+            attempted = true
+            if requested
+              return deliver_teams(attachment, route, frame, requested) do |receipt|
+                attachment.pending.replace_pair(token, claim, route.merge(confirmation: receipt).freeze)
+              end
+            end
+          end
+          result = deliver_channel(frame, context)
+        ensure
+          if attempted || result&.fetch(:delivered)
+            attachment.pending.delete_pair(token, claim)
+          else
+            attachment.pending.replace_pair(token, claim, route)
+          end
+        end
+
+        def deliver_channel(frame, context)
           delivery = @channel_registry.deliver(output_frame: frame)
           delivered = delivery[:delivered] == true && !delivery[:error] && delivery[:success] != false
           if delivered
@@ -148,12 +196,27 @@ module Legion
             log.warn("Mesh reply unconfirmed frame=#{frame.id} channel=#{frame.channel_id}", **context)
           end
           delivery.merge(success: delivered, delivered: delivered, frame_id: frame.id)
+        end
+
+        def deliver_teams(attachment, route, frame, requested)
+          receipt = route[:confirmation] || route[:teams].deliver(
+            registry: @channel_registry, frame: frame, route: route, requested: requested
+          )
+          return rejected(:unconfirmed_delivery) unless receipt
+          return rejected(:stale_session) unless current_session?(session: attachment.session)
+          return rejected(:unmatched_reply) unless route[:teams].current?(registry: @channel_registry)
+          return rejected(:unmatched_reply) if Legion::Gaia::BondRegistry.blocked?(identity: route[:identity])
+
+          binding = @worker_routing.resolve(identity: route[:identity], tenant_id: route[:tenant_id])
+          return rejected(:unmatched_reply) unless binding.equal?(route[:binding])
+
+          publishing = true
+          result = attachment.session.publish_receipt(receipt: receipt, worker_id: receipt[:worker_id])
+          confirmed = result[:success] == true
+          log.info("Mesh Teams delivery frame=#{frame.id} receipt_published=#{confirmed}")
+          { success: confirmed, delivered: true, channel_id: :teams, frame_id: frame.id, receipt_published: confirmed }
         ensure
-          if delivered
-            attachment.pending.delete_pair(token, claim)
-          else
-            attachment.pending.replace_pair(token, claim, route)
-          end
+          yield receipt if publishing && !confirmed
         end
 
         def authorized_reply?(route, payload)

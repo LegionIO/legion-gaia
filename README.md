@@ -1441,6 +1441,36 @@ Channel client -> GAIA router -> Mesh inbound -> GAIA agent
               -> Mesh outbound -> GAIA router -> channel client
 ```
 
+### Confirming a personal Teams reply
+
+When the worker offers a verified artifact for a standing goal, an authorized
+caller can return that exact item in the personal conversation. Pass the
+original input frame, offer and selected item from the same exchange.
+
+```ruby
+Legion::Gaia.respond(
+  content: item.fetch(:text), channel_id: :teams, in_reply_to: frame.id,
+  advisory_id: offer.fetch(:advisory_id),
+  applied: { adjustment_ids: [item.fetch(:id)] }
+)
+```
+
+Supplying either tracking argument requires a live worker and a personal
+route that supports confirmation. Otherwise the call declines the send.
+The worker records a pending delivery before publishing the reply. The
+router rechecks the worker, tenant, conversation and current adapter.
+After Teams confirms the send, Mesh carries the native activity ID back
+to the worker. An unexpired confirmation can arrive after that worker
+restarts. A duplicate confirmation cannot add a second delivery.
+
+A later reply to the matching activity can supply human feedback.
+Publication, transport acknowledgment and a successful send alone cannot
+establish the person's opinion. If the send result is uncertain, the router
+does not resend the message. A failed confirmation after a definite send
+can retry only the receipt. Existing replies without either tracking
+argument stay untracked. This feature does not send replies
+automatically or configure Bot Framework authentication.
+
 ## Shutdown Semantics
 
 `Legion::Gaia.shutdown` marks the runtime as quiescing before tearing down components:

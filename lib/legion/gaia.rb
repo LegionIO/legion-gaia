@@ -281,12 +281,16 @@ module Legion
       end
       private :input_rejection
 
-      def respond(content:, channel_id:, in_reply_to: nil, session_continuity_id: nil, metadata: {}, **)
+      def respond(content:, channel_id:, in_reply_to: nil, session_continuity_id: nil, metadata: {},
+                  advisory_id: nil, applied: nil, **)
         return { delivered: false, reason: :gaia_shutting_down } if shutdown_pending?
 
         bridge = @agent_bridge
         route = @input_routes&.get&.dig(in_reply_to)
         if route && route[:channel_id] == channel_id
+          if bridge && (applied || advisory_id) && !reply_destination?(route: route, metadata: metadata)
+            return { delivered: false, published: false, reason: :unmatched_reply }
+          end
           if route[:identity] && identity_lifecycle_blocked?(identity: route[:identity])
             return { delivered: false,
                      reason: :identity_blocked }
@@ -305,13 +309,29 @@ module Legion
         )
 
         log.debug('[gaia] action=respond')
+        dispatch_reply(frame: frame, bridge: bridge, advisory_id: advisory_id, applied: applied)
+      end
 
-        if bridge
+      def dispatch_reply(frame:, bridge:, advisory_id:, applied:, **)
+        if !advisory_id.nil? || !applied.nil?
+          return { success: false, delivered: false, published: false, reason: :invalid_delivery } unless bridge
+
+          with_active_operation(fallback: { published: false, reason: :not_started }) do
+            bridge.publish_output(output_frame: frame, advisory_id: advisory_id, applied: applied)
+          end
+        elsif bridge
           bridge.publish_output(output_frame: frame)
         else
           @output_router&.route(output_frame: frame) || { delivered: false, reason: :no_router }
         end
       end
+      private :dispatch_reply
+
+      def reply_destination?(route:, metadata:, **)
+        expected = route[:metadata].merge(identity: route[:identity], context_key: route[:context_key])
+        metadata.slice(*expected.keys).all? { |key, value| expected[key] == value }
+      end
+      private :reply_destination?
 
       def erase_attribution!(identity:, **)
         result = Legion::Gaia::ResponseAttribution.erase_partner!(identity: identity, store: apollo_local_store)
@@ -1297,7 +1317,8 @@ module Legion
         worker_id = Legion::Settings[:gaia][:router][:worker_id]
         return unless worker_id
 
-        @agent_bridge = Legion::Gaia::Router::AgentBridge.new(worker_id: worker_id, managed: true)
+        @agent_bridge = Legion::Gaia::Router::AgentBridge.new(worker_id: worker_id, managed: true,
+                                                              store: apollo_local_store)
         @agent_bridge.start
         log.info('Legion::Gaia agent bridge booted')
       end

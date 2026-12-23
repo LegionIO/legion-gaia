@@ -100,7 +100,7 @@ module Legion
         def journal_entry(identity:, state:)
           # Only the durable rows go to Apollo. Per-process reservations and
           # indexes are rebuilt or abandoned on restart.
-          payload = state.slice(:revision, :erased, :compacted, :receipts)
+          payload = state.slice(:revision, :erased, :compacted, :receipts, :pending_teams)
                          .merge(proposals: {}, tombstones: state[:tombstones].values)
           Legion::Gaia::TrackerPersistence.snapshot_entry(
             identity: identity, payload: payload, tags: Legion::Gaia::ResponseAttribution::TAGS
@@ -208,6 +208,7 @@ module Legion
             compacted: snapshot[:compacted] == true, tombstones: snapshot[:tombstones],
             receipts: snapshot[:receipts].to_h { |key, value| [key.to_s, value] }
           )
+          restore_teams!(state: state, snapshot: snapshot)
           compact_receipts(identity: identity, state: state, policy: policy)
           index_exposures(identity: identity, state: state)
           state[:corrections] = correction_ids(receipts: state[:receipts], limit: policy[:max_corrections])
