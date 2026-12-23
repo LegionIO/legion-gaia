@@ -140,9 +140,9 @@ module Legion
           body = result[:result]
           if body.is_a?(Hash) && !body[:error] && !body['error']
             identifiers = body.slice(:id, 'id').values.uniq
-            id = identifiers.first if identifiers.one?
-            if id.is_a?(String) && id.valid_encoding? && id.bytesize.between?(1, 256) &&
-               id.strip == id && !id.match?(/[[:cntrl:]]/)
+            id = identifiers.first
+            if identifiers.size == 1 && id.is_a?(String) && id.valid_encoding? &&
+               id.bytesize.between?(1, 256) && id.strip == id && !id.match?(/[[:cntrl:]]/)
               return delivery.merge(response_id: id)
             end
           end

@@ -13,6 +13,7 @@
 - Match a measured Mind Growth question to a relevant goal and check the original task receipts again before accepting the answer.
 
 ### Fixed
+- Decline a Teams delivery confirmation when the activity ID is missing or conflicting, including a second null or false ID.
 - Keep a bounded record of earlier attempts and human ratings usable when a goal leaves Executive’s working list. Apply smaller Self and Learning limits to whole attempts. Exclude forgotten or withdrawn evidence.
 - Rerun a local release check when its approved source changes or its first worker lost access before measuring. Replace each retained result for the same observation once. A retry cannot add a vote or revive a retired result.
 - With no notification gate configured, send a permitted frame through the ordinary delivery checks exactly once without evaluating a gate decision.

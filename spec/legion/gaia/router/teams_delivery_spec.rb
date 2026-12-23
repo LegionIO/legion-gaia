@@ -326,6 +326,17 @@ RSpec.describe Legion::Gaia::Router::TeamsDelivery do
     end
   end
 
+  [{}, { id: 'activity', 'id' => 'other' }, { id: 'activity', 'id' => nil },
+   { id: 'activity', 'id' => false }].each do |body|
+    it "declines a 201 without one unambiguous activity ID in #{body.inspect}" do
+      wire.replace(status: 201, result: body)
+      expect(Legion::Gaia.respond(**prepare_reply)).to include(published: true)
+      expect(delivery).to include(delivered: false, reason: :unconfirmed_delivery)
+      expect(sends.size).to eq(1)
+      expect(receipts).to be_empty
+    end
+  end
+
   it 'does not grant an ambiguous success or resend it' do
     wire.replace(status: 202, result: {})
     expect(Legion::Gaia.respond(**prepare_reply)).to include(published: true)
