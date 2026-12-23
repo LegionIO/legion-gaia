@@ -73,9 +73,17 @@ module Legion
               options[:thinking] = { enabled: Legion::Settings[:gaia][:learning][:conversation_thinking] }
               return [[], options]
             end
-            return [[], options] unless %w[research work].include?(request.fetch(:input)[:stage].to_s)
+            input = request.fetch(:input)
+            operation = input[:stage].to_s
+            return [[], options] unless %w[research plan work verify].include?(operation)
+
+            phase = operation == 'research' ? input[:phase] : operation
+            return [[], options] if %w[plan verify].include?(operation) && !input[:observation].is_a?(Hash)
 
             options[:conversation_id] ||= request[:conversation_id] if request[:conversation_id]
+            if %w[plan verify].include?(phase)
+              validate_exchange!(request: request, operation: operation, conversation_id: options[:conversation_id])
+            end
             if request.key?(:max_tokens)
               requested = request.fetch(:max_tokens)
               unless requested.is_a?(Integer) && requested.positive?
@@ -84,11 +92,22 @@ module Legion
 
               options[:max_tokens] = [requested, Legion::Settings[:llm][:max_output_tokens]].compact.min
             end
-            [research_history(request: request), options]
+            [research_history(request: request, phase: phase), options]
           end
           private :exchange
 
-          def research_history(request:, **)
+          def validate_exchange!(request:, operation:, conversation_id:, **)
+            id = request[:conversation_id]
+            unless id.is_a?(String) && id.match?(/\A[0-9a-f]{64}\z/) && id == conversation_id
+              raise ArgumentError, 'invalid research operation'
+            end
+            return if operation == 'research' || (request[:history].is_a?(Array) && request[:history].any?)
+
+            raise ArgumentError, 'missing research exchange'
+          end
+          private :validate_exchange!
+
+          def research_history(request:, phase:, **)
             history = request.fetch(:history, [])
             unless history.is_a?(Array) && history.size.even?
               raise ArgumentError, 'goal history must be an array of exchanges'
@@ -99,6 +118,13 @@ module Legion
               valid = turn.is_a?(Hash) && turn.keys.size == 2 && turn[:role] == role &&
                       turn[:content].is_a?(String) && turn[:content].valid_encoding? && !turn[:content].strip.empty?
               raise ArgumentError, 'invalid goal decision history' unless valid
+
+              next unless role == :user && %w[plan verify].include?(phase)
+
+              prompt = Legion::JSON.load(turn[:content])
+              unless prompt.is_a?(Hash) && prompt.values_at(:stage, :phase) == ['research', phase]
+                raise ArgumentError, 'research history belongs to another stage'
+              end
             end
           end
           private :research_history

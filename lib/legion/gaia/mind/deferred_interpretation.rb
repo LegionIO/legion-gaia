@@ -70,6 +70,8 @@ module Legion
             record_interpretation!(profile: profile, token: token, key: key, result: interpretation, mode: mode)
           end
           if result[:recorded]
+            cache_reviewed_prose(identity: identity, conversation_id: conversation_id, exchange_id: exchange_id,
+                                 input: input, details: result.delete(:reviewed_prose))
             log.info do
               "[gaia] #{context} status=recorded execution=deferred " \
                 "evidence_changes=#{result[:evidence_changes].inspect}"
@@ -83,18 +85,6 @@ module Legion
         end
 
         private
-
-        # Partnership covers edits to knowledge and preferences. Executive records
-        # each new decision, including reversals, in recent_ids. Other evidence
-        # can arrive before it earns an agenda entry, so bind its latest IDs too.
-        def interpretation_revision(state:, profile:, key:, token:, observations:,
-                                    revision: profile.partnership.revision)
-          context = profile.context
-          events = %i[choices episodes outcomes release_measurements].map { |field| context.dig(field, -1, :id) }
-          @store.digest(parts: [state[:owner], state[:generation], context[:key], context[:work_epoch],
-                                state[:history_epoch], revision, key.except(:boot), token, observations,
-                                context.dig(:agenda, :recent_ids, -1), events])
-        end
 
         def interpretation_authorized?(identity:, input:)
           return false unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
@@ -245,9 +235,10 @@ module Legion
               "signals=#{turn[:signals].size} preferences=#{turn[:preferences].size} concepts=#{turn[:concepts].size}"
           end
           evidence = profile.partner_evidence
+          forecast = key[:forecast] if mode == :current && complete
           if complete
             profile.apply_choices(turn: turn, token: token, offset: key[:signals].size,
-                                  forecast: (key[:forecast] if mode == :current))
+                                  forecast: (forecast unless forecast&.dig(:delimited)))
           end
           profile.partnership.learn(turn: turn, conversation: key[:conversation], token: token,
                                     imprint: profile.imprint)
@@ -256,7 +247,12 @@ module Legion
             return { recorded: false, reason: :stale_interpretation }
           end
 
-          { recorded: true, evidence_changes: profile.evidence_changes(previous: evidence) }
+          if Legion::Gaia::Mind::FollowUp.reviewed_prose!(profile: profile, turn: turn, token: token, pending: forecast)
+            record_domain!(context: context, turn: turn, changed: false)
+            details = turn.slice(:domain, :observed_domain, :domain_count, :routing_only, :signals, :preferences)
+          end
+          { recorded: true, evidence_changes: profile.evidence_changes(previous: evidence),
+            reviewed_prose: details }.compact
         end
       end
     end

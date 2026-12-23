@@ -42,8 +42,7 @@ module Legion
         def bootstrap_support(fact:, **)
           return [] unless @references && fact && !held?(fact[:id])
 
-          candidates = @references.call(owner: @state[:owner], scope: reference_scope,
-                                        cues: [fact[:topic], *fact[:cues]].compact.uniq)
+          candidates = @references.call(owner: @state[:owner], scope: reference_scope, cues: reference_cues(fact))
           return [] if rejected_reference?(fact: fact, candidates: candidates)
 
           candidates
@@ -159,6 +158,10 @@ module Legion
             pursuits: mark_pending(records), understanding: @context[:understanding],
             selected_pursuit: records.find { |record| record[:status] == 'active' && !paused?(record) } }
         end
+
+        # Memory resolves competing values and applies its confidence and
+        # corroboration policy. A hold takes effect before deletion is confirmed.
+        def standing_facts(**) = knowledge[:facts].reject { |row| held?(row[:id]) }
 
         def recalled(turn:, conversation:, **)
           return { recall: [], artifacts: [] } unless @context[:knowledge] && turn

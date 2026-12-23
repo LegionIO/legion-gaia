@@ -2,7 +2,6 @@
 
 require 'time'
 require 'legion/extensions/agentic/defense/epistemic_vigilance'
-require 'legion/extensions/agentic/executive/goal_management/research'
 require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/extensions/agentic/language/settings'
 require 'legion/gaia/mind/learning_goal'
@@ -153,29 +152,6 @@ module Legion
           Legion::Extensions::Agentic::Defense::EpistemicVigilance.eligible_result?(
             text: text, **{ max_bytes: bound }.compact
           )
-        end
-
-        # Only completed research linked to this verified draft is eligible.
-        # Retain the question for reflection without copying excerpts, source
-        # IDs or tool arguments back into the model.
-        def review_sources(pursuit:, **)
-          return [] unless pursuit[:verified] && pursuit[:research]&.any?
-
-          available = Legion::Extensions::Agentic::Executive::GoalManagement::Research.available_tools
-          pursuit[:research].map { |call| call.fetch(:tool) }.uniq.filter_map do |tool|
-            next unless available.include?(tool)
-
-            case tool
-            when Legion::Extensions::Agentic::Executive::KNOWLEDGE_RETRIEVE
-              "Knowledge supplied passages for #{pursuit[:objective]}. Which revision supports the draft?"
-            when Legion::Extensions::Agentic::Executive::APOLLO_QUERY
-              "Apollo supplied prior observations for #{pursuit[:objective]}. What could contradict them?"
-            when Legion::Extensions::Agentic::Executive::PLEXUS_REVIEW
-              "Plexus reviewed #{pursuit[:objective]}. Which judgment still needs independent evidence?"
-            when Legion::Extensions::Agentic::Executive::SYNAPSE_REFLECTION
-              "Synapse found related outcomes for #{pursuit[:objective]}. Has the failing operation recovered?"
-            end
-          end
         end
 
         def review_limit

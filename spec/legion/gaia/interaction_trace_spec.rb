@@ -29,10 +29,10 @@ RSpec.describe Legion::Gaia::Mind::InteractionTrace do
     allow(memory).to receive(:local_database).and_call_original
   end
 
-  it 'distinguishes accepted learning from an unavailable trace and commits the original receipt on restart' do
+  it 'distinguishes an accepted contact from its unavailable trace and commits the original receipt on restart' do
     unavailable
     result = Legion::Gaia.observe_turn(**turn)
-    expect(result).to include(observed: true, learned: true, ingested: true)
+    expect(result).to include(observed: true, learned: false, ingested: true, evidence_changes: [])
     expect(result[:interaction_trace]).to include(stored: false, durable: false, pending: true,
                                                   reason: :local_store_unavailable)
     expect(contacts).to be_empty
@@ -145,7 +145,7 @@ RSpec.describe Legion::Gaia::Mind::InteractionTrace do
       expect(Legion::Gaia.observe_turn(**turn)[:interaction_trace]).to include(pending: true)
       original = remaining.first.fetch(:event)
       rejected = Legion::Gaia.observe_turn(**turn, exchange_id: SecureRandom.uuid, event_key: SecureRandom.hex(32))
-      expect(rejected).to include(learned: true, observed: true)
+      expect(rejected).to include(learned: false, observed: true, evidence_changes: [])
       expect(rejected[:interaction_trace]).to include(stored: false, pending: false, reason: :trace_capacity)
       restore
       resumed = Legion::Gaia.observe_turn(**turn, exchange_id: SecureRandom.uuid, event_key: SecureRandom.hex(32))

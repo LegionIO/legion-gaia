@@ -159,8 +159,7 @@ module Legion
             return
           end
 
-          evidence = dream_evidence(profile: profile, report: report, agenda: agenda)
-          add_dream_feedback!(identity: identity, state: state, profile: profile, evidence: evidence)
+          evidence, = dream_evidence(identity: identity, state: state, profile: profile, report: report, agenda: agenda)
           revision = review_input(profile: profile, scope: dream[:scope], goal: goal, evidence: evidence)
           return :stale unless revision == dream[:revision]
 

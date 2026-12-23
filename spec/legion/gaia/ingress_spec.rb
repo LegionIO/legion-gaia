@@ -16,9 +16,39 @@ RSpec.describe Legion::Gaia, 'input receipts' do
 
   it 'records a neutral turn without claiming model interpretation or inventing a preference' do
     result = described_class.observe_turn(**turn)
-    expect(result).to include(status: :accepted, ingested: true, learned: true, observed: true, interpreted: false)
+    expect(result).to include(status: :accepted, ingested: true, learned: false, observed: true,
+                              interpreted: false, evidence_changes: [])
     expect(described_class.sensory_buffer.size).to eq(1)
     expect(report(project: 'north')).to include(observations: 1, concepts: [], preferences: {})
+  end
+
+  it 'reports an ineligible contact separately from a new fact, even with a durable interaction trace' do
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    expect(Legion::LLM).not_to receive(:structured)
+    request = turn.merge(content: "> Project meeting notes\n> Review the garden plan.")
+    result = described_class.observe_turn(**request)
+    expect(result).to include(status: :accepted, observed: true, learned: false, interpreted: false,
+                              interpretation_status: :ineligible, evidence_changes: [],
+                              interaction_trace: include(stored: true, durable: true))
+    expect(described_class.heartbeat.dig(:individuality, :recorded)).to be(true)
+    restart
+    expect(report(project: 'north')).to include(observations: 1, preferences: {}, concepts: [], hypotheses: [])
+    expect(described_class.observe_turn(**request)).to include(observed: false, learned: false,
+                                                               reason: :duplicate, same_turn: true,
+                                                               context_key: result[:context_key])
+  end
+
+  it 'distinguishes a completed neutral interpretation from committed preference evidence' do
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    empty = { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [] }
+    allow(Legion::LLM).to receive(:structured).and_return({ valid: true, data: empty })
+    result = described_class.observe_turn(**turn.except(:event_key))
+    expect(result).to include(observed: true, interpreted: true, learned: false, evidence_changes: [])
+    style = turn.except(:event_key).merge(exchange_id: 'style', content: 'For this repo, I prefer detailed answers.')
+    changed = described_class.observe_turn(**style)
+    expect(changed).to include(observed: true, learned: true, evidence_changes: include(:preferences))
+    expect(changed[:context_key]).to eq(result[:context_key])
+    expect(report(project: 'north')).to include(observations: 2, preferences: { 'verbosity' => 'detailed' })
   end
 
   it 'rejects missing or display-only attribution before any personal or buffer change' do
@@ -68,14 +98,14 @@ RSpec.describe Legion::Gaia, 'input receipts' do
     expect(described_class.partner_observations).to be_empty
     expect(described_class.sensory_buffer).to be_empty
     allow(active).to receive(:observe).and_call_original
-    expect(described_class.ingest(human)).to include(ingested: true, learned: true, buffer_depth: 1)
+    expect(described_class.ingest(human)).to include(ingested: true, observed: true, learned: false, buffer_depth: 1)
   end
 
   it 'accepts ambient and non-text signals without personal reinforcement or human credit' do
     ambient = Legion::Gaia::InputFrame.new(content: 'heartbeat', channel_id: :cli)
     [ambient, human.with(content_type: :binary)].each do |frame|
-      expect(described_class.ingest(input_frame: frame)).to include(ingested: true, learned: false,
-                                                                    status: :signal_only)
+      expect(described_class.ingest(input_frame: frame)).to include(ingested: true, observed: false,
+                                                                    learned: false, status: :signal_only)
     end
     expect(described_class.sensory_buffer.size).to eq(2)
     expect(Legion::Gaia::BondRegistry.entry(identity: person)).to be_nil
@@ -84,7 +114,7 @@ RSpec.describe Legion::Gaia, 'input receipts' do
   end
 
   it 'keeps a non-text signal from claiming an earlier text observation with the same exchange ID' do
-    expect(described_class.ingest(human)).to include(learned: true)
+    expect(described_class.ingest(human)).to include(observed: true, learned: false)
     described_class.sensory_buffer.drain
     attachment = human.with(id: 'attachment', content_type: :file, content: 'notes.txt')
     expect(described_class.ingest(attachment)).to include(status: :signal_only, learned: false)
@@ -98,7 +128,7 @@ RSpec.describe Legion::Gaia, 'input receipts' do
     inbound = human.with(content_type: 'text', metadata: human.metadata.merge(source_type: 'human_direct'))
     expect(described_class.ingest(inbound.with(principal_id: nil)))
       .to include(ingested: false, learned: false, reason: :unattributed_identity)
-    expect(described_class.ingest(inbound)).to include(ingested: true, learned: true)
+    expect(described_class.ingest(inbound)).to include(ingested: true, observed: true, learned: false)
     expect(described_class.ingest(human)).to include(ingested: false, learned: false, reason: :duplicate)
     expect(described_class.sensory_buffer.drain).to contain_exactly(include(source_type: :human_direct))
   end
@@ -112,7 +142,8 @@ RSpec.describe Legion::Gaia, 'input receipts' do
       raw_input: { team_id: 'team', event: { channel: 'room', user: 'reader', ts: 'event', text: 'Hello' } }
     )
     { 'teams:team:reader' => teams, 'slack:team:reader' => slack }.each do |owner, frame|
-      expect(described_class.ingest(frame)).to include(ingested: true, learned: true)
+      expect(described_class.ingest(frame)).to include(ingested: true, observed: true, learned: false,
+                                                       evidence_changes: [])
       expect(described_class.ingest(frame)).to include(ingested: false, learned: false, reason: :duplicate)
       expect(report(user: owner)).to include(observations: 1)
     end

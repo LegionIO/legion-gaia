@@ -54,6 +54,25 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
     calls.each { |call| expect(call).not_to have_key(:max_tokens) }
   end
 
+  %w[plan verify].each do |phase|
+    it "accepts a fresh #{phase} lookup and excludes earlier exchanges from another phase" do
+      prompt = { role: :user, content: Legion::JSON.dump({ stage: 'research', phase: phase }) }
+      query = request.merge(conversation_id: 'b' * 64, history: [prompt, exchange.last],
+                            input: { stage: phase, observation: { sources: [{ id: 92, content: 'Kiln log' }] } })
+      expect(described_class.ask(request: query)).to include(success: true)
+      expect(calls.first).to include(conversation_id: 'b' * 64, tools: [], tool_choice: { mode: :none }, debate: false)
+      expect(calls.first[:messages]).to eq(query[:history] + [{ role: :user,
+                                                                content: Legion::JSON.dump(query[:input]) }])
+
+      earlier = prompt.merge(content: Legion::JSON.dump({ stage: 'research', phase: 'work' }))
+      [nil, [], [earlier, exchange.last]].each do |history|
+        expect { described_class.ask(request: query.merge(history: history)) }.to raise_error(ArgumentError)
+      end
+      expect { described_class.ask(request: query, conversation_id: 'c' * 64) }.to raise_error(ArgumentError)
+      expect(calls.length).to eq(1)
+    end
+  end
+
   it 'rejects a forged role, a tool call or an unpaired decision before asking the provider' do
     invalid = [
       [exchange.first.merge(role: :system), exchange.last],

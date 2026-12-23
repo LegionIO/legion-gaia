@@ -700,11 +700,13 @@ module Legion
 
         remember_input_route(input_frame: frame, identity: identity, context_key: lesson&.dig(:scope))
         @sensory_buffer.push(signal: signal)
+        observed = lesson&.dig(:recorded) == true
+        learned = observed && Array(details[:evidence_changes]).any?
         log.debug do
           "[gaia] action=buffer_input conversation_id=#{scope[:conversation_id]} exchange_id=#{scope[:exchange_id]} " \
-            "channel=#{frame.channel_id} learned=#{!lesson.nil?} depth=#{@sensory_buffer.size}"
+            "channel=#{frame.channel_id} observed=#{observed} learned=#{learned} depth=#{@sensory_buffer.size}"
         end
-        { ingested: true, learned: !lesson.nil?, status: lesson ? :accepted : :signal_only,
+        { ingested: true, observed: observed, learned: learned, status: observed ? :accepted : :signal_only,
           buffer_depth: @sensory_buffer.size, session_id: session&.id,
           exchange_id: submitted || scope[:exchange_id], **details }.compact
       end
@@ -739,6 +741,7 @@ module Legion
         outcome = record_confirmed_outcome(input_frame: frame, identity: identity, generation: lesson[:generation],
                                            conversation_id: scope[:conversation_id], context_key: lesson[:scope])
         details = lesson.slice(:task, :interpreted, :evidence_changes, :history_scope, :history_changed, :withdrawal)
+        details[:evidence_changes] = Array(details[:evidence_changes]) | [:feedback] if trace&.dig(:feedback_recorded)
         details[:cognitive_outcome] = outcome
         if trace.is_a?(Hash) && trace.key?(:stored)
           details[:interaction_trace] = trace.slice(:stored, :durable, :pending, :reason)
@@ -1526,7 +1529,10 @@ module Legion
         end
         return claim unless claim[:claimed]
 
-        dispatch_claimed_feedback(receipt: claim.fetch(:receipt), store: store)
+        receipt = claim.fetch(:receipt)
+        effects = receipt.dig(:effects, :remaining).any?
+        result = dispatch_claimed_feedback(receipt: receipt, store: store)
+        result.merge(feedback_recorded: effects && result[:completed] == true && result[:durable] == true)
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.evaluate_calibration')
         { graded: false, reason: :calibration_failed }
@@ -1558,9 +1564,9 @@ module Legion
 
       def run_partner_deep_learning(identity_str, observation)
         trace = record_interaction_trace(observation)
-        evaluate_calibration(observation) unless observation[:clarification_answered]
+        feedback = evaluate_calibration(observation) unless observation[:clarification_answered]
         update_preference_profile(identity_str, observation)
-        trace
+        feedback&.dig(:feedback_recorded) ? trace.merge(feedback_recorded: true) : trace
       end
 
       def update_preference_profile(identity_str, observation)

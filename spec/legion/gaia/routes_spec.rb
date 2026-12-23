@@ -436,7 +436,8 @@ RSpec.describe Legion::Gaia::Routes do
                                  channel_id: 'teams', exchange_id: 'exchange-a', session_continuity_id: 'session-a' })
       ctx = build_post_route_context(body: body, env: owner_env)
       result = ctx.instance_exec(&ingest_block)
-      expect(result[:body]).to include(ingested: true, learned: true, status: 'accepted')
+      expect(result[:body]).to include(ingested: true, observed: true, learned: false,
+                                       status: 'accepted', evidence_changes: [])
       expect(result[:body][:session_id]).not_to eq('session-a')
       expect(Legion::Gaia.sensory_buffer.drain.first).to include(identity: 'human-a', channel_id: :api,
                                                                  principal_id: 'human-a',
@@ -453,9 +454,10 @@ RSpec.describe Legion::Gaia::Routes do
     end
 
     it 'distinguishes neutral and changed interpretations without changing the accepted contact flag' do
-      accepted = { ingested: true, learned: true, interpreted: true }
-      allow(Legion::Gaia).to receive(:ingest).and_return(accepted.merge(evidence_changes: []),
-                                                         accepted.merge(evidence_changes: [:concepts]))
+      accepted = { ingested: true, observed: true, interpreted: true }
+      neutral_contact = accepted.merge(status: :accepted, learned: false, evidence_changes: [])
+      changed_contact = accepted.merge(status: :accepted, learned: true, evidence_changes: [:concepts])
+      allow(Legion::Gaia).to receive(:ingest).and_return(neutral_contact, changed_contact)
       body = Legion::JSON.dump({ content: 'check', evidence_changes: ['vetoes'], interpretation_status: 'queued' })
       neutral, changed = Array.new(2) do
         ctx = build_post_route_context(body: body, env: owner_env)
@@ -463,8 +465,8 @@ RSpec.describe Legion::Gaia::Routes do
         expect(result[:status]).to eq(200)
         Legion::JSON.load(Legion::JSON.dump(result[:body]))
       end
-      expect(neutral).to include(accepted.merge(evidence_changes: []))
-      expect(changed).to include(accepted.merge(evidence_changes: ['concepts']))
+      expect(neutral).to include(accepted.merge(learned: false, evidence_changes: []))
+      expect(changed).to include(accepted.merge(learned: true, evidence_changes: ['concepts']))
       expect(neutral).not_to have_key(:interpretation_status)
     end
 
@@ -478,6 +480,21 @@ RSpec.describe Legion::Gaia::Routes do
       expect(result[:body]).to include(learned: true, interpreted: false, interpretation_status: :queued,
                                        evidence_changes: %i[preferences choices priorities vetoes concepts])
       expect(Legion::JSON.dump(result)).not_to include('private')
+    end
+
+    it 'retains the disposition for neutral contacts without granting credit to malformed receipts' do
+      accepted = { ingested: true, status: :accepted, observed: true, learned: false, evidence_changes: [] }
+      %i[ineligible queued].each do |status|
+        local = accepted.merge(interpretation_status: status)
+        receipt = described_class.ingest_receipt(result: local, frame_id: 'turn')
+        expect(receipt).to include(status: 200, type: :message_ingested, learned: false)
+        expect(described_class.ingest_data(receipt: receipt, local_result: local))
+          .to include(observed: true, learned: false, interpretation_status: status, evidence_changes: [])
+      end
+      [accepted.except(:observed), accepted.merge(observed: false), accepted.merge(learned: true),
+       accepted.merge(status: :signal_only), accepted.merge(evidence_changes: [:choices])].each do |invalid|
+        expect(described_class.ingest_receipt(result: invalid, frame_id: 'turn')).to include(status: 503)
+      end
     end
 
     it 'preserves the producer dispositions without treating a worker result as a submission status' do
@@ -517,7 +534,7 @@ RSpec.describe Legion::Gaia::Routes do
         body = Legion::JSON.dump({ content: 'Hello', conversation_id: 'thread', exchange_id: id })
         build_post_route_context(body: body, env: owner_env).instance_exec(&ingest_block)
       end
-      expect(send_turn.call('a')).to include(status: 200, body: include(ingested: true, learned: true))
+      expect(send_turn.call('a')).to include(status: 200, body: include(ingested: true, observed: true, learned: false))
       expect(send_turn.call('a')).to include(status: 409, body: include(ingested: false, reason: :duplicate))
       allow(Legion::Gaia.mind).to receive(:observe).and_raise(IOError, 'offline')
       expect(send_turn.call('b')).to include(status: 503, body: include(ingested: false, reason: :storage_unavailable))
@@ -751,6 +768,63 @@ RSpec.describe Legion::Gaia::Routes do
         expect(ctx.instance_exec(&review)).to eq(status: 503, body: { requested: false, status: :unavailable,
                                                                       reason: :unavailable, next_due_at: nil })
       end
+    end
+  end
+
+  describe 'owner research reviews' do
+    let(:path) { '/api/gaia/goals/:goal_id/review' }
+    let(:whole) { capture_route(registration: :register_mind_routes, verb: :get, path: path) }
+    let(:step) { capture_route(registration: :register_mind_routes, verb: :get, path: "#{path}/:stage") }
+    let(:params) { { goal_id: 'goal-a' } }
+
+    before do
+      allow(Legion::Gaia).to receive(:private_capability?).with(capability: :read).and_return(true)
+      expect(Legion::Gaia).not_to receive(:request_dream_review)
+      expect(Legion::Gaia).not_to receive(:record_goal_feedback)
+    end
+
+    it 'uses the verified project and one exact stage without accepting lookup authority from the client' do
+      record = { goal: { id: 'goal-a', stage: 'work', status: 'active', scope: 'project' },
+                 research_status: 'none', research_withheld: false,
+                 steps: [{ stage: 'plan', status: 'completed', turns: [] }] }
+      expect(Legion::Gaia).to receive(:goal_review)
+        .with(identity: 'human-a', project: 'north', goal_id: 'goal-a', stage: 'plan')
+        .and_return(record.merge(available: true, owner: 'other', input: 'never return this'))
+      ctx = build_route_context(gaia_up: true, env: owner_env(project: 'north'), params: params.merge(stage: 'plan'))
+      expect(ctx.instance_exec(&step)).to eq(status: 200, body: record)
+      expect(ctx.cache_options).to eq(%i[private no_store])
+    end
+
+    it 'hides unavailable, withdrawn and blocked goals without returning a stale record' do
+      expect(Legion::Gaia).to receive(:goal_review)
+        .with(identity: 'human-a', project: nil, goal_id: 'goal-a', stage: nil)
+        .and_return({ available: false, reason: :not_found, steps: ['stale'] },
+                    { available: false, reason: :contained, steps: ['stale'] })
+      [404, 409].each do |status|
+        ctx = build_route_context(gaia_up: true, params: params)
+        result = catch(:halt) { ctx.instance_exec(&whole) }
+        expect(result.first).to eq(status)
+        expect(result.last).not_to have_key(:steps)
+      end
+    end
+
+    it 'requires a current human and exact path without overrides or a request body' do
+      expect(Legion::Gaia).not_to receive(:goal_review)
+      [{}, owner_env(type: :service), owner_env(type: :worker)].each do |env|
+        ctx = build_route_context(gaia_up: true, params: params, env: env)
+        expect(catch(:halt) { ctx.instance_exec(&whole) }.first).to eq(401)
+      end
+      [{ params: params.merge(project: 'other') }, { params: params.merge(stage: 'work') },
+       { env: owner_env.merge('QUERY_STRING' => 'goal_id=other') }, { body: '{}' },
+       { params: { goal_id: '*' } }].each do |change|
+        ctx = build_route_context(gaia_up: true, params: params, **change)
+        expect(catch(:halt) { ctx.instance_exec(&whole) }.first).to eq(400)
+      end
+      ctx = build_route_context(gaia_up: true, params: params.merge(stage: 'execute'))
+      expect(catch(:halt) { ctx.instance_exec(&step) }.first).to eq(400)
+      allow(Legion::Gaia).to receive(:private_capability?).with(capability: :read).and_return(false)
+      ctx = build_route_context(gaia_up: true, params: params)
+      expect(catch(:halt) { ctx.instance_exec(&whole) }.first).to eq(409)
     end
   end
 

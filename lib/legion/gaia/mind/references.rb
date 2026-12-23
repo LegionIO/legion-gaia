@@ -170,6 +170,7 @@ module Legion
 
         def references_for(owner:, scope:, cues: nil, grants: nil)
           return [] unless Legion::Settings[:extensions][:knowledge][:enabled] == true
+          return [] if cues && Legion::Settings[:extensions][:coldstart][:enabled] != true
 
           grants ||= Legion::Extensions::Knowledge::Helpers::ApprovedSources.current(agent_id: @agent_id, scope: scope)
           revisions = Legion::Extensions::Knowledge::Helpers::ApprovedSources.current_revisions(

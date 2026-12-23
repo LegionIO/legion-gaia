@@ -126,7 +126,7 @@ RSpec.describe Legion::Gaia::Routes, 'live owner confirmations' do
     expect(Legion::LLM).not_to receive(:structured)
     expect(post(id: 'old', scope: { project: 'north' }, status: 409)).to include(reason: 'duplicate')
     allow(Legion::LLM).to receive(:started?).and_return(false)
-    expect(post(id: 'old', scope: { project: 'south' })).to include(learned: true, exchange_id: 'old')
+    expect(post(id: 'old', scope: { project: 'south' })).to include(observed: true, learned: false, exchange_id: 'old')
     expect(report[:observations]).to eq(2)
   end
 

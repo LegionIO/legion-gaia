@@ -252,14 +252,53 @@ reports trimming by Language. The purple `action=gaia_llm_call` line gives
 the actual `recent_messages` count for each model stage. Debug logging
 can include the supplied dialogue.
 
+### Standing profile and current guidance
+
+GAIA labels selected adjustments with `lifetime: :profile` or
+`lifetime: :turn`. The profile describes GAIA’s role in LegionIO,
+the person’s established preferences and a bounded selection of supported
+facts. A tentative hypothesis cannot occupy a profile slot. The selection
+uses the existing `gaia.partner_model.max_slots` and `max_candidates` limits.
+Only the selected IDs stay pinned in memory for a conversation. Each request
+resolves them against the current owner and project. A correction, hold or
+withdrawal takes effect immediately. After restart GAIA rebuilds the profile
+from committed evidence.
+
+For example, a person who usually wants detailed answers can ask for a
+brief reply this time. The temporary instruction belongs to that turn.
+The next request keeps the original preference. Current guidance can also
+include a relevant verified result or one open clarification. This selection
+uses the same accepted contact without another model call.
+
+For history, the host calls `Legion::Gaia::Advisory.turn_contexts` once
+per projection. It receives only eligible advisory, exchange and adjustment
+IDs for the current person, conversation and scope. The single-turn
+`turn_context_current?` check uses the same decision. An earlier turn
+needs a matching delivery receipt and still-authorized evidence.
+An expired offer, a superseded request or an unrelated owner cannot authorize
+it. A visible question or notice stays on the turn where it was offered.
+Checking history records no new human observation or positive feedback.
+
 ### Reading learning receipts
 
-On the hosted path, `observed: true` acknowledges the local contact.
-`interpretation_status: queued` means the model work was submitted. The
-Learning runner reports `interpreted` for a completed review that changed no
-partner evidence. A `learned` result means the commit changed preferences,
-choices, priorities, vetoes, concepts or anticipations. See `evidence_changes`
-on the contact and worker logs. A hypothesis can still need independent confirmation.
+On the hosted path, `observed: true` acknowledges a committed human contact.
+`learned: true` means that commit changed partner evidence. For example,
+a greeting can add an observation without changing a preference.
+`interpretation_status: queued` means the model work was submitted.
+`ineligible` means the contact did not qualify for that step. Both can leave
+`learned: false` on the original receipt. A literal choice can take effect
+before queued work runs.
+
+The Learning runner reports `interpreted` for a completed interpretation
+that changed no partner evidence. A later `learned` result means that
+worker committed a change to preferences, choices, priorities, vetoes,
+concepts or anticipations. See `evidence_changes` on the contact and
+worker logs. A hypothesis can still need independent confirmation.
+
+Ordinary prose can span lines or contain a colon. GAIA counts it toward
+follow-up learning only when review establishes a signal, preference or
+accepted fact on that same contact. A predicted topic alone is insufficient.
+
 GAIA rechecks boot, owner, policy, project, conversation and evidence before
 applying a result. A conflicting result is stale. Independent evidence in
 other conversations can still commit. A queue refusal, expired job or restart
@@ -445,12 +484,16 @@ an in-flight result.
 
 ### How GAIA asks LegionIO for evidence
 
-When GAIA reaches the drafting step of a self-selected goal, Executive can
-ask a question, inspect a tool result and decide whether another question
-would change the draft. For example, a musician who keeps forgetting spare
-reeds may already have a packing list. Knowledge can find that list. The
-next question can use the first answer to check an observation in Apollo.
-Plexus can challenge an assumption before the draft goes to review.
+Once a conversation supplies a supported need, Tick schedules the work.
+Executive can ask a question, inspect a tool result and decide whether
+another question would change the answer. Each stage gets a separate
+conversation with a specific reason for consulting tools.
+
+| Stage | When GAIA looks something up |
+| --- | --- |
+| Plan | A current approved reference matches the need. GAIA checks its revision again before accepting the plan. |
+| Work | A tool can help prepare the draft. For example, Knowledge can find the musician’s packing list, Apollo can check an earlier observation and Plexus can challenge an assumption. |
+| Verify | An independent check is required or Plexus disagreed or left a question open on the current draft. A fresh verifier can seek another source without inheriting earlier answers or asking Plexus to judge itself. |
 
 The running LegionIO host supplies an owner-scoped MCP session through the
 optional `research:` argument to `Legion::Gaia.boot`. The host resolves the
@@ -461,7 +504,10 @@ router with provider tools disabled. The operation ID ties those turns
 together. Human interpretation and independent review have their own input.
 
 Configure `extensions.agentic.executive.goal_management.research` to restrict
-the available tools, rounds, time and evidence volume. Without a grant, or
+the available tools, stages, rounds, time and evidence volume. The defaults
+allow up to three rounds in one stage and 36 turns across a goal’s attempts.
+Set `stages.plan`, `stages.work` or `stages.verify` to `false` to disable
+research during that stage. Without a grant, or
 with `research.enabled` set to `false`, Executive can still work from the
 existing goal. An offline worker need not load the host or the SDK.
 
@@ -473,6 +519,43 @@ verified pursuit in `research`. Look for `action=goal_research`,
 `action=tool_observation` and `action=gaia_llm_call` in the local logs. A
 technical observation alone cannot create a preference or indicate that the
 person found the work helpful.
+
+### Inspecting a goal’s research
+
+Use a pursuit ID from `legion gaia mind` to inspect all its attempts or one stage.
+
+```sh
+legion gaia review "$GOAL_ID"
+legion gaia review "$GOAL_ID" --stage work --json
+```
+
+The equivalent owner reads are `GET /api/gaia/goals/:goal_id/review` and
+`GET /api/gaia/goals/:goal_id/review/:stage`. The host binds the human and
+project. Use `plan`, `work` or `verify` as the last path segment. The routes
+accept no query parameters or request body. With route-level RBAC, grant
+`read` on `gaia/goals` for both paths. Each wildcard matches a single segment.
+
+`steps[].turns` preserves the order within each stage. Follow `attempt`
+and `round` to see the question, tool, elapsed milliseconds, result summary
+and source IDs with content digests. `provided_to` identifies the inputs that
+received the result. `current_plan` and `current_draft` mark findings used in
+the active versions. An unavailable lookup or an interrupted attempt can
+appear here even if it yielded no evidence. Reading a review makes no
+model calls and schedules no work.
+
+| Research status | What is available |
+| --- | --- |
+| `recorded` | The permitted turns. `research_withheld: true` indicates a partial history. |
+| `none` | No research was recorded for this goal. |
+| `legacy` | The verified draft has older source references but no turn history. |
+| `withheld` | No retained turn meets the current access rules. |
+| `disabled` | Current policy disables research. |
+
+After restart the same owner can inspect retained turns. Process-only approvals
+expire on shutdown. Held, withdrawn and foreign goals return HTTP 404. The
+next personal dream can consider the findings used in verified work and
+flag a dispute that still needs a different source. The original tool
+questions and source IDs remain in the owner review.
 
 ### Authorized local sources
 
@@ -631,7 +714,7 @@ works without a shared SQL server.
 
 | Input | Local result | Effect |
 |---|---|---|
-| Accepted human text | `status: :accepted, ingested: true, learned: true` | The observation committed and a signal entered the buffer. A neutral turn can yield no new preferences. `interpreted` reports whether model interpretation succeeded. |
+| Accepted human text | `status: :accepted, ingested: true, observed: true` | The observation committed and a signal entered the buffer. `learned` is true only for a change to partner evidence. `interpretation_status` reports progress separately. |
 | Ambient or non-text signal | `status: :signal_only, ingested: true, learned: false` | The buffer received a signal. The person’s observations and bond strength stay unchanged. |
 | Failed, excluded or duplicate human text | `ingested: false, learned: false` and a reason | No new signal or human observation. |
 | Confirmed router handoff | `routed: true, ingested: false` | Only the receiving worker can report a local commit. |
@@ -679,7 +762,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.5
+### Minimum companion versions for 0.13.6
 
 | Provider | Supported behavior |
 |----------|--------------------|
@@ -690,16 +773,16 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.22`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, semantic review and answer context |
 | `lex-agentic-learning 0.1.17`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.9`, `lex-agentic-homeostasis 0.1.12` | Goal selection, execution, recovery and backoff |
+| `lex-agentic-executive 0.2.10`, `lex-agentic-homeostasis 0.1.12` | Goal selection, stage research, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.14`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries, changes to conversation limits and durable containment |
-| `legion-llm 0.16.86`, `lex-llm 0.8.14` | Authenticated turn ingestion, delivered conversation context, scoped draft checks, structured inference and provider routing |
+| `legion-llm 0.16.89`, `lex-llm 0.8.14` | Authenticated turn ingestion, standing profiles, turn-specific guidance, structured inference and provider routing |
 
 PR checks install published dependencies from RubyGems. CI and the dependency
 scan use the same 23 companion revisions under `.ci-dependencies`, including
-`legion-llm 0.16.88` and `lex-llm 0.8.14`.
+`legion-llm 0.16.89` and `lex-llm 0.8.14`.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.
@@ -723,7 +806,7 @@ begin
     metadata: { conversation_id: 'review', exchange_id: 'turn-1' }
   )
   accepted = Legion::Gaia.ingest(input_frame: frame)
-  raise 'Input rejected' unless accepted[:learned]
+  raise 'Input rejected' unless accepted[:observed]
 
   tick = Legion::Gaia.heartbeat
   Legion::Gaia.respond(content: 'ack', channel_id: :cli, in_reply_to: frame.id)
@@ -1079,8 +1162,8 @@ and dream narration.
 
 ### Dream continuity
 
-After a human turn has been learned, empty heartbeats rotate across people
-and due projects. New signals always go first. Each project keeps its own
+After a human contact commits, empty heartbeats check the projects due for
+review. New signals always go first. Each project keeps its own
 clock and backoff. With learning, conversation
 understanding and idle preparation enabled, Self picks a question locally
 and Language makes one normal `Legion::LLM.chat` request. An empty cycle

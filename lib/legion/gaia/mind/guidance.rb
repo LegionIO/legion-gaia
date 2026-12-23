@@ -3,6 +3,7 @@
 require 'legion/extensions/agentic/defense/epistemic_vigilance'
 require 'legion/extensions/agentic/integration/helpers/answer_context'
 require 'legion/extensions/mesh/helpers/preference_profile'
+require 'legion/gaia/mind/standing_profile'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
@@ -23,6 +24,20 @@ module Legion
           projection(identity: identity, conversation_id: conversation_id, exchange_id: exchange_id)[:directives]
         end
 
+        # An outstanding proposal from before a later human turn cannot
+        # authorize replay. Reuse the same bounded contact cache as projection.
+        def latest_request?(identity:, conversation_id:, exchange_id:, context_key:, **)
+          key = turn_key(identity, conversation_id, exchange_id)
+          turns = @turns.get
+          current = turns[key]
+          return false unless current && current[:key] == context_key
+
+          turns.none? do |other, row|
+            other.first == key.first && row[:conversation] == current[:conversation] &&
+              row[:observations] > current[:observations]
+          end
+        end
+
         def projection(identity:, conversation_id:, exchange_id:, context_key: nil, **)
           turn = @turns.get[turn_key(identity, conversation_id, exchange_id)]
           state = @store.read(identity: identity, empty: true)
@@ -39,6 +54,7 @@ module Legion
           evidence = partner.recalled(turn: turn, conversation: turn&.dig(:conversation))
           resolved = profile.resolve_preferences(turn: turn, seeds: seeds, recall: evidence[:recall])
           preferences = resolved[:preferences]
+          standing = profile.preferences(seeds: seeds)
           items = answer_context(turn, resolved[:recall], evidence[:artifacts])
           items = [] if turn&.dig(:withdrawal)
           dialogue = state[:history_epoch] || state[:generation]
@@ -50,9 +66,25 @@ module Legion
                                      conversation_id: conversation_id, dialogue: dialogue)
           end
           items << prompt if prompt
-          { scope: profile.context[:key], dialogue_scope: dialogue, revision: partner.revision,
-            task: turn&.dig(:domain), preferences: as_slots(preferences, identity), items: items,
-            directives: directions_for(profile, turn, preferences) }
+          baseline = @standing_profile.project(store: @store, state: state, profile: profile,
+                                               conversation_id: conversation_id, standing: standing,
+                                               artifacts: evidence[:artifacts])
+          { **baseline, scope: key, dialogue_scope: dialogue, revision: partner.revision,
+                        task: turn&.dig(:domain), preferences: as_slots(preferences, identity), items: items,
+                        standing: as_slots(standing, identity), **directions_for(profile, turn, preferences, standing) }
+        end
+
+        # A standalone history lookup may have no new proposal to read.
+        # Reuse the original scope without observing another turn.
+        def replay_context(identity:, context_key:, **)
+          state = @store.read(identity: identity)
+          return unless state && state[:contexts].any? { |ctx| ctx[:key] == context_key }
+
+          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: context_key)
+          standing = profile.preferences(seeds: mesh_preferences(identity))
+          data = profile.partnership
+          @standing_profile.replay_evidence(store: @store, state: state, profile: profile, standing: standing,
+                                            facts: data.standing_facts, artifacts: data.report[:pursuits])
         end
 
         def preferences(identity:, **)
@@ -109,14 +141,18 @@ module Legion
           turn&.dig(:key) || context_key || Legion::Gaia::Mind::Experience::GLOBAL
         end
 
-        def directions_for(profile, turn, preferences)
-          directions = preferences.filter_map { |domain, preference| preference_direction(domain, preference) }
+        def directions_for(profile, turn, preferences, standing)
+          local = preferences.reject { |domain, row| standing.dig(domain, :value) == row[:value] }
+          directions = @standing_profile.directions(preferences: local, types: PREFERENCE_TYPES, lifetime: :turn)
           if turn
             decision = profile.decide(task: turn[:domain], turn: turn)
             directions.unshift(priority_direction(profile, decision)) if decision[:focus]
           end
+          baseline = @standing_profile.directions(preferences: standing, types: PREFERENCE_TYPES, lifetime: :profile)
           limit = Legion::Settings[:gaia][:learning][:context][:max_directives]
-          directions.compact.first(limit).map { |direction| direction.merge(scope: profile.context[:key]) }
+          selected = (directions.compact + baseline).first(limit)
+          { directives: selected.map { |direction| direction.merge(scope: profile.context[:key]) },
+            recommendations: baseline.first(limit).to_h { |row| [row[:domain], row[:text]] } }
         end
 
         def optional_prompt(profile:, turn:, identity:, conversation_id:, dialogue:)
@@ -191,22 +227,6 @@ module Legion
           { recorded: true, changed: result[:changed], outcome: kind }
         end
 
-        def preference_direction(domain, preference)
-          normalized = Legion::Extensions::Mesh::Helpers::PreferenceProfile.normalize_preference(
-            domain: domain, value: preference[:value]
-          )
-          return unless normalized
-
-          text = Legion::Extensions::Mesh::Helpers::PreferenceProfile::INSTRUCTION_MAP.dig(
-            normalized[:domain].to_sym, normalized[:value].to_sym
-          )
-          return unless text
-
-          preference.slice(:fact_id, :evidence_ids).merge(
-            field: 'working_preference', domain: domain, text: text, advisory_type: PREFERENCE_TYPES.fetch(domain)
-          )
-        end
-
         def priority_direction(profile, decision)
           focus = decision[:focus]
           label = Legion::Extensions::Agentic::Language::PartnerSignals::FOCI[focus]
@@ -221,7 +241,7 @@ module Legion
           pieces << "When appropriate, #{method}." if method
           pieces << 'Distinguish suggested checks from verified findings.'
           { field: 'partner_priority', task: decision[:task], focus: focus, text: pieces.join(' '),
-            scope: profile.context[:key], advisory_type: :partner_hint,
+            scope: profile.context[:key], advisory_type: :partner_hint, lifetime: :turn,
             goal_id: goal&.dig(:id), revision: goal&.dig(:revision),
             temporary: decision[:reason] == :current_request }.compact
         end

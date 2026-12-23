@@ -13,6 +13,7 @@ require 'legion/gaia/mind/experience'
 require 'legion/gaia/mind/guidance'
 require 'legion/gaia/mind/observations'
 require 'legion/gaia/mind/activity'
+require 'legion/gaia/mind/goal_review'
 require 'legion/gaia/mind/pending_tick'
 require 'legion/gaia/mind/conversation'
 require 'legion/gaia/mind/deferred_interpretation'
@@ -34,6 +35,7 @@ module Legion
       include Legion::Gaia::Mind::Guidance
       include Legion::Gaia::Mind::Observations
       include Legion::Gaia::Mind::Activity
+      include Legion::Gaia::Mind::GoalReview
       include Legion::Gaia::Mind::PendingTick
       include Legion::Gaia::Mind::Conversation
       include Legion::Gaia::Mind::DeferredInterpretation
@@ -52,12 +54,11 @@ module Legion
         @agent_id = store.agent_id
         @installation = installation
         @turns = Concurrent::AtomicReference.new({}.freeze)
+        @standing_profile = Legion::Gaia::Mind::StandingProfile.new
         @references = Concurrent::AtomicReference.new({}.freeze)
       end
 
-      def agent_id(**)
-        @agent_id
-      end
+      def agent_id(**) = @agent_id
 
       def observe(identity:, conversation_id:, exchange_id:, content:, content_type: :text, project: nil,
                   interpretation: nil, **metadata)

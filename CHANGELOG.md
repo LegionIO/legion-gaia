@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.6] - 2026-12-23
+
+### Added
+- Keep established facts and standing preferences in the conversation profile. Apply temporary guidance to its own turn and recheck earlier deliveries against the current owner, project and evidence. Requires `legion-llm >= 0.16.89` for the separate prompt sections.
+- Let the owner inspect a goal's research in full or by stage. Show each permitted question, tool, result, source citation and use of the finding. Recheck the current scope and permissions on each read, including after a restart.
+- Use a matching approved reference during planning and a fresh independent check when reviewers disagree about a draft. Keep both inside the existing scheduled Executive job. Requires `lex-agentic-executive >= 0.2.10`.
+- Give personal dreams the findings used in verified work. If a disputed result was checked against the same source, flag the need for independent evidence.
+
+### Fixed
+- Keep a reviewed task in the follow-up history when the person writes ordinary prose across lines or uses a colon. Require supporting evidence from that contact before counting it.
+- Distinguish a committed human observation from a change to partner evidence. A neutral contact can be accepted and queued for interpretation with `observed: true` and `learned: false`.
+- Open and search approved documents once per scheduled goal stage outside the SQLite writer. Recheck approval metadata during the stage and discard work when the file changes or access ends.
+
 ## [0.13.5] - 2026-12-23
 
 ### Added

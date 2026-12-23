@@ -40,6 +40,7 @@ module Legion
       # @param synapses [Array, nil] BehavioralSynapse entries; fetched from store if nil
       # @param traces   [Array, nil] episodic/semantic trace hashes from lex-agentic-memory
       # @param preferences [Array, nil] PreferenceProfile directives with :source and :content
+      # @yield [Array<Hash>] Selected episodic notes when the caller renders them on the current turn.
       # @return [Array<Hash>] at most MAX_WORKING_MEMORY_SLOTS slot hashes, sorted by score desc
       def build(identity:, synapses: nil, traces: nil, preferences: nil, conversation_id: nil, context_key: nil,
                 task: nil, **)
@@ -61,7 +62,11 @@ module Legion
         candidates.reject! { |candidate| rejected_ids.include?([candidate[:type], candidate[:source_id].to_s]) }
         candidates.each { |candidate| candidate[:advisory_type] = advisory_type_for(candidate: candidate) }
         apply_calibration_weights!(candidates: candidates, identity: identity_str)
-        select_slots(candidates: candidates)
+        selected = select_slots(candidates: candidates)
+        return selected unless block_given? && selected.any? { |row| row[:source] == :memory }
+
+        yield selected.select { |row| row[:source] == :memory }
+        select_slots(candidates: candidates.reject { |row| row[:source] == :memory })
       end
 
       def rejected_source_ids(traces:, **)

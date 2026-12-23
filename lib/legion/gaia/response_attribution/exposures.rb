@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
+require 'legion/gaia/advisory/selection'
 require 'legion/gaia/visible_growth'
 require 'legion/logging/helper'
 
@@ -18,6 +19,23 @@ module Legion
           return unless !current.loading && proposal && proposal[:selection]
 
           copy(value: proposal[:selection].merge(proposal.slice(:conversation_id, :exchange_id)))
+        end
+
+        # The current proposal supplies fresh, already-scoped evidence for
+        # all earlier messages in one inference. Only a confirmed delivery
+        # can supply adjustment IDs. This lookup never consumes a receipt.
+        def turn_contexts(identity:, conversation_id:, context_key:, current_advisory_id:, **)
+          state = @journal.get.durable_owner(identity: identity)
+          return {} unless state
+
+          scope = { identity: identity, conversation_id: conversation_id, context_key: context_key }
+          current = state[:proposals][current_advisory_id] if current_advisory_id
+          return {} if current_advisory_id && (!current || current.slice(*scope.keys) != scope)
+
+          limit = Legion::Settings[:gaia][:learning][:attribution][:max_recent_receipts]
+          rows = state[:receipts].values.last(limit)
+          approvals = Legion::Gaia::Advisory::Selection.approved_turns(receipts: rows, current: current, scope: scope)
+          copy(value: approvals)
         end
 
         # A dirty or hydrating journal cannot prove retirement. Check only
@@ -205,6 +223,8 @@ module Legion
 
         # Injection into a request never proves that the person saw a line.
         def visible_selection?(proposal:, applied:, ids:)
+          return false unless Legion::Gaia::Advisory::Selection.traces_applied?(selected: proposal[:selected], ids: ids)
+
           visible = applied.fetch(:visible_adjustment_ids, [])
           id = visible_prompt(proposal: proposal)&.dig(:adjustment_id)
           if visible == []

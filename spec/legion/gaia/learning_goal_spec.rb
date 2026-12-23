@@ -267,7 +267,14 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
     scope = { identity: person, conversation_id: 'concert', context_key: 'global' }
     prompt = project.call(advisory: advisory, plain_text: true, **scope)
     expect(prompt.dig(:visible_prompt, :text)).to eq(proposal[:question])
-    expect(prompt[:content].lines.last).to eq(proposal[:question])
+    if prompt[:turn_block]
+      expect(prompt[:turn_block].text.lines.last).to eq(proposal[:question])
+      expect(prompt[:content]).not_to include(proposal[:question])
+      expect(prompt[:replay_block]&.text.to_s).not_to include(proposal[:question])
+    else
+      # Released LLM clients predating turn blocks render a single prompt.
+      expect(prompt[:content].lines.last).to eq(proposal[:question])
+    end
     expect(prompt[:content]).not_to include(proposal[:countercheck], proposal[:objective])
     expect(project.call(advisory: advisory, **scope)&.dig(:visible_prompt)).to be_nil
     forged = advisory.fetch(:partner_context_items).map { |item| item.merge(text: '¿Qué hora es?') }

@@ -74,7 +74,8 @@ RSpec.describe Legion::Gaia::Router::TeamsDelivery do
       requests << Legion::JSON.load(Legion::JSON.dump(frame))
       requests.last[:metadata].delete(:teams_delivery_v1) unless receipt_capable
       result = Legion::Gaia.agent_bridge.ingest_from_payload(payload: requests.last, session: worker_session)
-      expect(result).to include(ingested: true, learned: true)
+      expect(result).to include(ingested: true, observed: true, status: :accepted,
+                                learned: result.fetch(:evidence_changes).any?)
       { success: true }
     end
     allow(worker_session).to receive(:publish_output) do |frame:, **|

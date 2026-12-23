@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'tempfile'
 require 'legion/extensions/agentic/learning/outcome_listener/client'
 
 RSpec.describe Legion::Gaia::Mind::Conversation do
@@ -359,6 +360,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
   end
 
   describe 'research on a self-selected goal' do
+    let(:plan_first) { true }
     let(:tool) { Legion::Extensions::Agentic::Executive::KNOWLEDGE_RETRIEVE }
     let(:server) { double('scoped server') }
     let(:technical_runner) { 'Legion::Extensions::Orquesta::Runners::Oboe' }
@@ -384,7 +386,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       Legion::Gaia.shutdown
       Legion::Gaia.boot(agent_id: agent, research: provider)
       teach
-      expect(IndividualityDemo.idle_tick[:status]).to eq(:planned)
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:planned) if plan_first
       listener = instance_double(reviewer)
       allow(reviewer).to receive(:new).and_return(listener)
       allow(listener).to receive(:technical_outcomes) do
@@ -414,6 +416,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
     def answer(input:, **)
       case input[:stage]
+      when 'plan'
+        callbacks.delete(:plan)&.call
+        examples[:plan]
       when 'research'
         return { action: 'done', question: '' } if input[:observation]
 
@@ -424,6 +429,384 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
         examples[:work].merge(body: [examples[:work][:body], content].compact.join("\n"))
       when 'verify' then examples[:verify]
       else model_result(input: input, stage: input[:candidates] ? :review : :interpret)
+      end
+    end
+
+    context 'with an approved planning source' do
+      let(:plan_first) { false }
+
+      def with_planning_file
+        Tempfile.create(['orchestra', '.md'], File.expand_path('../../../tmp', __dir__)) do |file|
+          file.write('Cañas del oboe. Consultar al luthier durante el ensayo de lunes.')
+          file.flush
+          path = File.realpath(file.path)
+          grant = Legion::Gaia.source_approval(identity: person, approved: true, path: path)
+          expect(grant).to include(approved: true)
+          policy = Legion::Settings[:extensions][:knowledge]
+          previous = policy[:approved_sources]
+          begin
+            policy[:approved_sources] = [grant]
+            yield path, grant
+          ensure
+            policy[:approved_sources] = previous
+          end
+        end
+      end
+
+      it 'opens an approved document once per admitted stage outside the writer and rechecks it after restart' do
+        with_planning_file do |path, grant|
+          query = { identity: person, goal_id: report[:selected_pursuit][:id], stage: 'plan' }
+          openings = 0
+          searches = 0
+          sources = Legion::Extensions::Knowledge::Helpers::ApprovedSources
+          allow(sources).to receive(:current).and_wrap_original do |original, **values|
+            expect(db.in_transaction?).to be(false)
+            openings += 1
+            original.call(**values)
+          end
+          matcher = Legion::Extensions::Knowledge::Helpers::LocalReference
+          allow(matcher).to receive(:matches).and_wrap_original do |original, **values|
+            expect(db.in_transaction?).to be(false)
+            searches += 1
+            original.call(**values)
+          end
+          %i[planned drafted ready].each do |stage|
+            reads = openings
+            scans = searches
+            expect(IndividualityDemo.idle_tick[:status]).to eq(stage)
+            expect([openings - reads, searches - scans]).to eq([1, 1])
+          end
+          review = Legion::Gaia.goal_review(**query)
+          expect(review.dig(:steps, 0, :turns, 0)).to include(status: 'observed', current_plan: true)
+          restart
+          expect(Legion::Gaia.goal_review(**query)).to eq(review)
+          stored = Legion::Data::Model::Local::Gaia::Mind.on(database: db).select_map(:snapshot).join
+          expect(stored + Legion::JSON.dump(history)).not_to include('luthier', path, grant[:document_id])
+        end
+      end
+
+      it 'keeps the goal active without opening its planning file when Coldstart is disabled' do
+        with_planning_file do
+          Legion::Settings.with_overlay(extensions: { coldstart: { enabled: false } }) do
+            expect(Legion::Extensions::Knowledge::Helpers::ApprovedSources).not_to receive(:current)
+            expect(IndividualityDemo.idle_tick[:status]).to eq(:planned)
+            expect(history.map { |entry| entry[:stage] }).to eq(['plan'])
+          end
+        end
+      end
+
+      it 'rechecks the operator source size limit before admitting a delayed answer' do
+        with_planning_file do |path, _grant|
+          local = Legion::Settings[:apollo][:local]
+          previous = local.fetch(:reference_max_bytes)
+          begin
+            callbacks[:plan] = -> { local[:reference_max_bytes] = File.size(path) - 1 }
+            expect(IndividualityDemo.idle_tick[:status]).to eq(:stale)
+            expect(report[:selected_pursuit][:stage]).to eq('plan')
+          ensure
+            local[:reference_max_bytes] = previous
+          end
+        end
+      end
+
+      %i[changed renewed withdrawn].each do |change|
+        it "discards an in-flight plan when approval is #{change}" do
+          with_planning_file do |path, grant|
+            query = { identity: person, goal_id: report[:selected_pursuit][:id] }
+            callbacks[:plan] = lambda do
+              case change
+              when :changed
+                stat = File.stat(path)
+                File.binwrite(path, File.binread(path).sub('lunes', 'abril'))
+                File.utime(stat.atime, stat.mtime, path)
+                expect(File.size(path)).to eq(stat.size)
+                expect(File.mtime(path)).to eq(stat.mtime)
+              when :renewed
+                replacement = Legion::Gaia.source_approval(identity: person, approved: true, path: path)
+                expect(replacement[:revision]).not_to eq(grant[:revision])
+                Legion::Settings[:extensions][:knowledge][:approved_sources] = [replacement]
+              when :withdrawn
+                Legion::Settings[:extensions][:knowledge][:approved_sources] = []
+              end
+              active = Legion::Extensions::Knowledge::Helpers::ApprovedSources
+              revisions = active.current_revisions(agent_id: agent, scope: grant.fetch(:scope))
+              expect(revisions[grant[:document_id]]).not_to eq(grant[:revision])
+            end
+            expect(IndividualityDemo.idle_tick[:status]).to eq(:stale)
+            expect(history.last[:stage]).to eq('plan')
+            expect(Legion::Gaia.goal_review(**query)).to include(
+              goal: include(stage: 'plan', verified: false), research_status: 'none'
+            )
+          end
+        end
+      end
+
+      it 'ties each planning receipt to the original grant and withholds it on revocation and reapproval' do
+        text = 'Cañas del oboe. Contrasta las instrucciones del ensayo con la lista de instrumentos.'
+        grant = { identity: person, content: text, approved: true, sha256: Digest::SHA256.hexdigest(text) }
+        base = { identity: person, goal_id: report[:selected_pursuit][:id], stage: 'plan' }
+        approval = Legion::Gaia.approve_reference(**grant)
+        expect(approval).to include(approved: true)
+        expect(IndividualityDemo.idle_tick[:status]).to eq(:planned)
+        expect(history.first[:input]).to include(phase: 'plan', purpose: 'approved_reference')
+        expect(history.last.dig(:input, :observation, :sources, 0, :content)).to eq(notes)
+        current = Legion::Gaia.goal_review(**base).fetch(:steps).fetch(0)
+        expect(current[:turns]).to match([
+                                           include(current_plan: true, status: 'observed', outcome: 'planned',
+                                                   provided_to: %w[research plan]),
+                                           include(action: 'done', status: 'done', outcome: 'planned', provided_to: [])
+                                         ])
+        expect(Legion::Gaia.revoke_reference!(identity: person,
+                                              document_id: approval[:document_id])[:revoked]).to be(true)
+        expect(Legion::Gaia.goal_review(**base)).to include(research_status: 'withheld', research_withheld: true)
+        expect(Legion::Gaia.approve_reference(**grant)).to include(approved: true)
+        expect(Legion::Gaia.goal_review(**base).dig(:steps, 0, :turns)).to eq([])
+        expect(operations.size).to eq(1)
+      end
+    end
+
+    context 'with a second opinion on the draft' do
+      let(:plexus) { Legion::Extensions::Agentic::Executive::PLEXUS_REVIEW }
+      let(:assessment) { 'disagreement' }
+      let(:other) { { id: 92, content: notes } }
+      let(:follow_up) { '¿Qué dice el inventario del ensayo?' }
+
+      before do
+        research = Legion::Extensions::Agentic::Executive::GoalManagement::Research
+        allow(research).to receive(:available_tools) { [tool, plexus] }
+        allow(server).to receive(:handle_json) do |body|
+          expect(db.in_transaction?).to be(false)
+          packet = Legion::JSON.load(body)
+          result = if packet[:method] == 'tools/list'
+                     { tools: [{ name: tool }, { name: plexus }] }
+                   else
+                     observed = lookup(params: packet.fetch(:params))
+                     { content: [{ type: 'text', text: Legion::JSON.dump(observed) }] }
+                   end
+          Legion::JSON.dump({ jsonrpc: '2.0', id: packet[:id], result: result })
+        end
+        expect(IndividualityDemo.idle_tick[:status]).to eq(:drafted)
+        expect(IndividualityDemo.idle_tick[:status]).to eq(:ready)
+      end
+
+      def lookup(params:, **)
+        if params[:name] == plexus
+          transcript = [{ producer: 'first', content: 'El color basta para reconocer la caja.' },
+                        { producer: 'second', content: 'También hay que comprobar la fecha.' }]
+          return { success: true, status: 'completed', session_id: 'duet', turns: 2, outcome: assessment,
+                   transcript: transcript }
+        end
+
+        source = params.dig(:arguments, :question) == follow_up ? other : { id: 91, content: notes }
+        { success: true, sources: [source] }
+      end
+
+      def answer(input:, **)
+        return examples[:work] if input[:stage] == 'work'
+        return super unless input[:stage] == 'research'
+        return { action: tool, question: follow_up } if input[:purpose] == 'independent_check'
+        return super unless input[:phase] == 'work' && input.dig(:observation, :tool) == tool
+
+        { action: plexus, question: '¿Es fiable el dato?' }
+      end
+
+      def findings
+        Legion::Gaia.mind.dream_context(identity: person, context_key: 'global').fetch(:evidence)
+      end
+
+      it 'uses a fresh verifier on disagreement and remembers the need for a different source after restart' do
+        verification = history.select { |entry| entry[:conversation] == operations.last }
+        expect(operations.uniq.size).to eq(2)
+        expect(verification.map { |entry| entry[:stage] }).to eq(%w[research research verify])
+        expect(verification.first[:input]).to include(purpose: 'independent_check', available: [tool])
+        expect(verification.first[:messages].length).to eq(1)
+        expect(Legion::JSON.dump(verification)).not_to include('El color basta', '¿Es fiable', 'technical_question')
+        expect(verification.last.dig(:input, :observation, :sources, 0, :id)).to eq(92)
+        expect(report[:pursuits].first[:outcome]).to be_nil
+        restart
+        expect(findings[:tool_observations]).to include('During drafting, Plexus reported disagreement after 2 turns.')
+        expect(findings[:next_checks]).to include(include('different source', 'cañas del oboe'))
+        expect(Legion::JSON.dump(findings)).not_to include(notes, 'duet', follow_up)
+        limits = { agentic: { language: { narrator: { dream_item_limit: 1 } } } }
+        Legion::Settings.with_overlay(extensions: limits) do
+          expect(findings[:tool_observations].size).to eq(1)
+          expect(Legion::JSON.dump(findings)).not_to include('Plexus', 'different source')
+        end
+      end
+
+      context 'when the follow-up has a distinct source' do
+        let(:other) { { id: 92, content: 'Ayer se comprobó el inventario en el almacén.' } }
+
+        it 'retains both stage findings without asking for a second lookup again' do
+          expect(findings[:tool_observations]).to include(include('During verification', 'Knowledge'))
+          expect(Legion::JSON.dump(findings)).not_to include('different source')
+        end
+      end
+
+      context 'when reviewers agree' do
+        let(:assessment) { 'agreement' }
+
+        it 'does not trigger another research session' do
+          expect(operations.size).to eq(1)
+          expect(history.last[:messages].length).to eq(1)
+          expect(Legion::JSON.dump(findings)).not_to include('different source')
+        end
+      end
+
+      context 'when reviewers then agree about a different question' do
+        def answer(input:, **)
+          return super unless input[:phase] == 'work' && input.dig(:observation, :tool) == plexus
+
+          { action: plexus, question: '¿Cuándo terminó el ensayo?' }
+        end
+
+        def lookup(params:, **)
+          result = super
+          return result unless params.dig(:arguments, :question) == '¿Cuándo terminó el ensayo?'
+
+          result.merge(outcome: 'agreement', session_id: 'encore')
+        end
+
+        it 'retains the first dispute as an independent check on the same draft' do
+          expect(operations.uniq.size).to eq(2)
+          expect(history.map { |entry| entry.dig(:input, :purpose) }.compact).to eq(['independent_check'])
+          expect(findings[:tool_observations]).to include(include('disagreement'), include('reported agreement'))
+        end
+      end
+    end
+
+    it 'shows the owner each accepted exchange at its real stage without exposing the unverified draft' do
+      id = report[:selected_pursuit][:id]
+      base = { identity: person, goal_id: id }
+      pending = Legion::Gaia.goal_review(**base)
+      expect(pending).to include(available: true, research_status: 'none', research_withheld: false)
+      expect(pending.fetch(:steps).map { |step| step[:status] }).to eq(%w[completed current pending])
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:drafted)
+      expect(report[:selected_pursuit]).not_to have_key(:research_turns)
+      view = Legion::Gaia.goal_review(**base)
+      expect(view[:goal]).to include(id: id, stage: 'verify', scope: 'standing', verified: false)
+      expect(view[:steps].map { |step| step[:status] }).to eq(%w[completed completed current])
+      work = view[:steps].fetch(1)
+      expect(Legion::Gaia.goal_review(**base, stage: 'work')).to eq(view.merge(steps: [work]))
+      expect(work[:turns].size).to eq(2)
+      expect(work[:turns].first).to include(
+        stage: 'work', attempt: 1, round: 1, action: 'tool', tool: tool, question: '¿Dónde están las cañas?',
+        status: 'observed', summary: 'Knowledge found 1 matching passage.', current_draft: true,
+        sources: [{ id: 91, digest: Digest::SHA256.hexdigest(notes) }], provided_to: %w[research work],
+        outcome: 'drafted', duration_ms: be >= 0
+      )
+      expect(work[:turns].last).to include(stage: 'work', attempt: 1, round: 2, action: 'done', sources: [],
+                                           provided_to: [], outcome: 'drafted')
+      expect(Legion::JSON.dump(view)).not_to include(notes, operations.first, 'attempt_id', 'query_key', 'artifact')
+      expect(Legion::Gaia.goal_review(**base, project: 'somewhere')).to eq(available: false, reason: :not_found)
+      expect(Legion::Gaia.goal_review(identity: 'someone', goal_id: id)).to eq(available: false, reason: :not_found)
+      expect(Legion::Gaia.goal_review(**base, stage: 'all')).to eq(available: false, reason: :invalid_stage)
+      restart
+      expect(Legion::Gaia.goal_review(**base)).to eq(view)
+      expect(history.size).to eq(3)
+      expect(operations.size).to eq(1)
+    end
+
+    it 'keeps older draft citations accessible without manufacturing research turns' do
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:drafted)
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:ready)
+      goal = report[:pursuits].first
+      query = { identity: person, goal_id: goal.fetch(:id), stage: 'work' }
+      store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+      owner = store.owner_key(identity: person)
+      row = Legion::Data::Model::Local::Gaia::Mind.on(database: db).where(owner_key: owner)
+      snapshot = Legion::JSON.load(row.get(:snapshot))
+      # Earlier versions retained the citations but no turn-by-turn journal.
+      snapshot.dig(:contexts, 0, :pursuit, :goals, 0).delete(:research_turns)
+      row.update(snapshot: Legion::JSON.dump(snapshot))
+      restart
+
+      legacy = Legion::Gaia.goal_review(**query)
+      expect(legacy).to include(research_status: 'legacy', research_withheld: false)
+      expect(legacy[:steps]).to eq([{ stage: 'work', status: 'completed', turns: [], references: goal[:research] }])
+      preview = Legion::Gaia.mind.dream_context(identity: person, context_key: 'global')
+      expect(preview.dig(:evidence, :tool_observations)).to eq(['Knowledge supplied 1 cited source during drafting.'])
+      settings = { agentic: { executive: { goal_management: { research: { tools: { knowledge: false } } } } } }
+      Legion::Settings.with_overlay(extensions: settings) do
+        restricted = Legion::Gaia.goal_review(**query)
+        expect(restricted).to include(research_status: 'withheld', research_withheld: true)
+        expect(restricted[:steps].first).not_to have_key(:references)
+      end
+    end
+
+    it 'withholds held research and permanently retires the old review when a correction changes the need' do
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:drafted)
+      goal = report[:selected_pursuit]
+      base = { identity: person, goal_id: goal[:id] }
+      turns[:withdraw][:interpretation][:concepts].reject! { |row| row[:kind] == 'goal' }
+      say(name: :withdraw)
+      expect(Legion::Gaia.goal_review(**base)).to eq(available: false, reason: :not_found)
+      restart
+      expect(Legion::Gaia.goal_review(**base)).to eq(available: false, reason: :not_found)
+      evidence = { identity: person, concept_id: goal[:need_id] }
+      retained = Legion::Gaia.record_concept_feedback(**evidence, outcome: 'kept', evidence_id: 'retain')
+      expect(retained[:recorded]).to be(true)
+      expect(Legion::Gaia.goal_review(**base)[:research_status]).to eq('recorded')
+      revised = Legion::Gaia.record_concept_feedback(
+        **evidence, outcome: 'corrected', evidence_id: 'replace',
+                    replacement: 'Una lista para comparar partituras del ensayo.'
+      )
+      expect(revised[:recorded]).to be(true)
+      restart
+      expect(Legion::Gaia.goal_review(**base)).to eq(available: false, reason: :not_found)
+      expect(report[:pursuits].first[:id]).not_to eq(goal[:id])
+    end
+
+    it 'filters the review and the approved personal journal together when permission changes' do
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:drafted)
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:ready)
+      goal = report[:pursuits].first
+      base = { identity: person, goal_id: goal[:id] }
+      stored = Legion::Gaia.goal_review(**base)
+      expect(stored[:steps].map { |row| row[:status] }).to eq(['completed'] * 3)
+      allow(Legion::LLM).to receive(:chat).and_return(narration(text: 'Revisé las fuentes disponibles.'))
+      Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
+      expect(Legion::Gaia.heartbeat.dig(:results, :dream_narration)).to include(success: true)
+      expect(Legion::Gaia.dream_history(identity: person)[:entries].size).to eq(1)
+      [{ enabled: false }, { stages: { work: false } }, { tools: { knowledge: false } }].each do |policy|
+        settings = { agentic: { executive: { goal_management: { research: policy } } } }
+        Legion::Settings.with_overlay(extensions: settings) do
+          view = Legion::Gaia.goal_review(**base)
+          expect(view[:research_withheld]).to be(true)
+          expect(Legion::JSON.dump(view)).not_to include(tool, '¿Dónde están las cañas?')
+          expect(Legion::Gaia.dream_history(identity: person)[:entries]).to be_empty
+          preview = Legion::Gaia.mind.dream_context(identity: person, context_key: 'global')
+          expect(preview[:evidence]).not_to have_key(:tool_observations)
+          expect(preview[:prior_narrations]).to eq([])
+        end
+      end
+      expect(Legion::Gaia.goal_review(**base)).to eq(stored)
+      expect(Legion::Gaia.dream_history(identity: person)[:entries].size).to eq(1)
+      removed = Legion::Gaia.record_goal_feedback(**base, outcome: 'forgotten', evidence_id: 'remove', confirm: true)
+      expect(removed).to include(recorded: true)
+      restart
+      expect(Legion::Gaia.goal_review(**base)).to eq(available: false, reason: :not_found)
+      expect(Legion::Gaia.dream_history(identity: person)[:entries]).to be_empty
+    end
+
+    it 'still withdraws a source from prior narratives when the person has already rated that draft' do
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:drafted)
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:ready)
+      goal = report[:pursuits].first
+      allow(Legion::LLM).to receive(:chat).and_return(narration(text: 'Conté un resultado de Knowledge.'))
+      Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
+      expect(Legion::Gaia.heartbeat.dig(:results, :dream_narration)).to include(success: true)
+      feedback = Legion::Gaia.record_goal_feedback(identity: person, goal_id: goal[:id],
+                                                   outcome: 'helpful', evidence_id: 'benefit')
+      expect(feedback).to include(recorded: true)
+      restart
+      expect(Legion::Gaia.dream_history(identity: person)[:entries].size).to eq(1)
+      settings = { agentic: { executive: { goal_management: { research: { enabled: false } } } } }
+      Legion::Settings.with_overlay(extensions: settings) do
+        expect(Legion::Gaia.dream_history(identity: person)[:entries]).to be_empty
+        preview = Legion::Gaia.mind.dream_context(identity: person, context_key: 'global')
+        expect(preview[:prior_narrations]).to be_empty
+        expect(preview[:evidence][:outcomes]).to include(include('helpful'))
       end
     end
 
@@ -452,7 +835,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       end
       Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
       expect(Legion::Gaia.heartbeat.dig(:results, :dream_narration)).to include(success: true)
-      expect(prompts.first.dig(:current, :tool_observations)).to contain_exactly(include('Knowledge'))
+      expect(prompts.first.dig(:current, :tool_observations))
+        .to eq(['During drafting, Knowledge found 1 matching passage.'])
       expect(Legion::JSON.dump(prompts)).not_to include(notes, decision[:research].first[:id])
       expect(report[:observations]).to eq(2)
       say(name: :leaving)
@@ -471,6 +855,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(history.first.dig(:input, :goal, :technical_question)).to include("#{technical_runner}#ensayo")
       expect(report[:pursuits].first).not_to have_key(:research)
       expect(report[:selected_pursuit]).to include(stage: 'work')
+      review = Legion::Gaia.goal_review(identity: person, goal_id: report[:selected_pursuit][:id])
+      expect(review.fetch(:steps).flat_map { |step| step[:turns] }).to be_empty
     end
 
     it 'ignores an unrelated failure on a runner with an identically named function' do
@@ -640,7 +1026,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
     it 'commits one contact without calling the model, then interprets the same evidence once' do
       first = Legion::Gaia.observe_turn(**http_turn)
-      expect(first).to include(observed: true, learned: true, interpreted: false, interpretation_status: :queued)
+      expect(first).to include(observed: true, learned: false, evidence_changes: [], interpreted: false,
+                               interpretation_status: :queued)
       expect(first).not_to have_key(:interpretation_key)
       expect(first).not_to have_key(:interpretation_revision)
       expect(report).to include(observations: 1, concepts: [], hypotheses: [])

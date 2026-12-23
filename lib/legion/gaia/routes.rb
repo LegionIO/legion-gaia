@@ -9,6 +9,7 @@
 
 require 'digest/sha2'
 require 'legion/json'
+require 'legion/extensions/agentic/executive/goal_management/helpers/pursuit_request'
 require 'legion/gaia/correction'
 require 'legion/logging/helper'
 require 'legion/extensions/agentic/memory/partner_knowledge'
@@ -23,9 +24,9 @@ module Legion
       CONCEPT_ID = /\A[0-9a-f]{64}\z/
       REFERENCE = /\A[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}\z/
       CORRELATION_FIELDS = %i[conversation_id exchange_id advisory_id in_reply_to response_exchange_id].freeze
-      LOCAL_RECEIPT_FIELDS = %i[ingested buffer_depth session_id exchange_id cognitive_outcome learned task
+      LOCAL_RECEIPT_FIELDS = %i[ingested observed buffer_depth session_id exchange_id cognitive_outcome learned task
                                 interpreted history_changed withdrawal interaction_trace].freeze
-      EVIDENCE_FAMILIES = %i[preferences choices priorities vetoes concepts anticipations].freeze
+      EVIDENCE_FAMILIES = %i[preferences choices priorities vetoes concepts anticipations feedback].freeze
       INTERPRETATION_STATUSES = %i[ineligible unavailable invalid cancelled full rejected queued].freeze
       INGEST_FAILURE_CODES = {
         unauthorized: 403, unauthorized_identity: 403, unattributed_identity: 403,
@@ -94,7 +95,7 @@ module Legion
 
         if result[:ingested] == true && !result[:routed] && result.fetch(:success, true) == true
           signal_only = result[:status] == :signal_only
-          return rejected_receipt(reason: :not_recorded) unless result[:learned] == !signal_only
+          return rejected_receipt(reason: :not_recorded) unless committed_input?(result)
 
           { status: 200, type: signal_only ? :signal_only : :message_ingested, frame_id: frame_id,
             ingested: true, learned: result[:learned] }
@@ -111,9 +112,8 @@ module Legion
           details = (local_result || receipt).slice(*LOCAL_RECEIPT_FIELDS)
           if local_result && receipt[:type] == :message_ingested
             changes = local_result[:evidence_changes]
-            if changes.is_a?(Array)
-              families = EVIDENCE_FAMILIES & changes
-              details[:evidence_changes] = families if changes.empty? || families.any?
+            if changes.is_a?(Array) && (changes.empty? || EVIDENCE_FAMILIES.intersect?(changes))
+              details[:evidence_changes] = EVIDENCE_FAMILIES & changes
             end
             status = local_result[:interpretation_status]
             details[:interpretation_status] = status if INTERPRETATION_STATUSES.include?(status)
@@ -159,6 +159,11 @@ module Legion
         when 'kept', 'retry' then (body.keys - %i[outcome evidence_id]).empty?
         else true
         end
+      end
+
+      def goal_review_path?(goal_id:, stage:, **)
+        stages = Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::PursuitRequest::STAGES
+        valid_reference?(value: goal_id) && (stage.nil? || stages.include?(stage))
       end
 
       # Only the path supplies the concept ID. The owner comes from verified
@@ -240,6 +245,15 @@ module Legion
 
       private
 
+      def committed_input?(result)
+        return result[:learned] == false && !result[:observed] if result[:status] == :signal_only
+        return result[:learned] == true unless result.key?(:observed)
+
+        changes = result[:evidence_changes]
+        result[:status] == :accepted && result[:observed] == true && changes.is_a?(Array) &&
+          result[:learned] == changes.any?
+      end
+
       def outcome_receipt(outcome)
         receipt = outcome.slice(:recorded, :status, :reason)
         %i[prediction intention].each do |kind|
@@ -257,13 +271,9 @@ module Legion
           reason: reason, ingested: false, routed: false }
       end
 
-      def valid_reference?(value:)
-        value.is_a?(String) && REFERENCE.match?(value)
-      end
+      def valid_reference?(value:) = value.is_a?(String) && REFERENCE.match?(value)
 
-      def valid_correlation?(value:)
-        value.is_a?(String) && !value.strip.empty? && value.bytesize <= 256
-      end
+      def valid_correlation?(value:) = value.is_a?(String) && !value.strip.empty? && value.bytesize <= 256
     end
 
     module OwnerRoutes
@@ -367,6 +377,28 @@ module Legion
         end
       end
 
+      def register_goal_review_routes(app:, **)
+        base = '/api/gaia/goals/:goal_id/review'
+        [base, "#{base}/:stage"].each do |path|
+          keys = path == base ? %w[goal_id] : %w[goal_id stage]
+          register_owner_route(app: app, verb: :get, path: path) do |identity, project|
+            id = params[:goal_id]
+            stage = params[:stage]
+            unless request.env['QUERY_STRING'].to_s.empty? && request.body&.read(1).to_s.empty? &&
+                   params.keys.map(&:to_s).sort == keys &&
+                   Legion::Gaia::Routes.goal_review_path?(goal_id: id, stage: stage)
+              halt 400, json_error('invalid_request', 'use a goal ID and optionally plan, work or verify')
+            end
+
+            report = Legion::Gaia.goal_review(identity: identity, project: project, goal_id: id, stage: stage)
+            halt 404, json_error('not_found', 'unavailable goal') if report[:reason] == :not_found
+            halt 409, json_error('unavailable', 'goal review unavailable') unless report[:available]
+
+            json_response(report.slice(:goal, :research_status, :research_withheld, :steps))
+          end
+        end
+      end
+
       def register_concept_feedback_route(app:, **)
         routes = { post: '/api/gaia/concepts/:concept_id/feedback', delete: '/api/gaia/concepts/:concept_id' }
         routes.each do |verb, path|
@@ -406,6 +438,7 @@ module Legion
         register_mind_route(app: app)
         register_dream_route(app: app)
         register_concepts_route(app: app)
+        register_goal_review_routes(app: app)
         register_detail_route(app: app)
         register_concept_feedback_route(app: app)
         register_goal_feedback_route(app: app)
@@ -640,7 +673,7 @@ module Legion
       class << self
         private :register_helpers, :register_endpoints,
                 :register_owner_route, :register_mind_route, :register_dream_route,
-                :register_goal_feedback_route, :register_mind_routes,
+                :register_goal_feedback_route, :register_goal_review_routes, :register_mind_routes,
                 :register_concepts_route, :register_detail_route, :register_concept_feedback_route,
                 :register_status_route, :register_ticks_route, :register_channels_route,
                 :register_buffer_route, :register_sessions_route, :register_teams_webhook_route,

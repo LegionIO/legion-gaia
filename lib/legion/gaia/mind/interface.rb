@@ -55,22 +55,25 @@ module Legion
           frame = Legion::Gaia::InputFrame.new(content: content, channel_id: channel_id,
                                                principal_id: identity, metadata: context)
           result = ingest(input_frame: frame, previous_response: previous_response, &)
-          observed = result[:ingested] == true && result[:learned] == true
+          observed = result[:ingested] == true && result[:observed] == true
           if observed || (result[:reason] == :duplicate && result[:same_turn] == true)
             result[:context_key] =
               project.nil? ? Legion::Gaia::Mind::Experience::GLOBAL : store.digest(parts: ['project', project])
           end
-          log.info("action=observe_turn observed=#{observed} status=#{result[:status]} reason=#{result[:reason]} " \
-                   "evidence_changes=#{result[:evidence_changes].inspect}",
+          log.info("action=observe_turn observed=#{observed} learned=#{result[:learned]} reason=#{result[:reason]} " \
+                   "interpretation=#{result[:interpretation_status]} evidence_changes=#{result[:evidence_changes]}",
                    conv_id: conversation_id, exchange_id: exchange_id, channel: channel_id, task: result[:task])
           result.merge(observed: observed)
         end
 
         def mind_report(identity:, project: nil, conversation_id: nil, **)
           with_mind(identity, { available: false }) do |active|
-            active.report(identity: identity, project: project, conversation_id: conversation_id,
-                          runtime: method(:activity_runtime))
+            active.report(identity:, project:, conversation_id:, runtime: method(:activity_runtime))
           end
+        end
+
+        def goal_review(identity:, goal_id:, **)
+          with_mind(identity, { available: false }) { |active| active.goal_review(identity:, goal_id:, **) }
         end
 
         def mind_imprint(identity:, **)
@@ -151,9 +154,7 @@ module Legion
 
         private
 
-        def confirmed_forget?(evidence)
-          evidence[:outcome].to_s == 'forgotten' && evidence[:confirm] == true
-        end
+        def confirmed_forget?(evidence) = evidence[:outcome].to_s == 'forgotten' && evidence[:confirm] == true
 
         def with_mind(identity, fallback, capability = :read, allow_paused: false)
           with_active_operation(fallback: fallback.merge(reason: :unavailable)) do

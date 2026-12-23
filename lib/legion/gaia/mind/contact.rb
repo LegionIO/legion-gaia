@@ -58,8 +58,10 @@ module Legion
           parsed = combine(typed: parsed, insights: insights, project_context: !project.nil?)
           parsed[:preferences].reject! { |pref| pref[:scope] == 'project' && project.nil? }
           limits = Legion::Settings[:extensions][:agentic][:language][:partner]
-          size = [limits[:max_signal_bytes], limits[:max_input_bytes]].min
-          parsed[:routing_only] = !content.is_a?(String) || content.bytesize > size || content.match?(/[\r\n:`]/)
+          size = limits.values_at(:max_signal_bytes, :max_input_bytes).min
+          ordinary = content.is_a?(String) && content.bytesize <= size && !content.include?('`')
+          parsed[:delimited] = ordinary && content.match?(/[\r\n:]/)
+          parsed[:routing_only] = !ordinary || parsed[:delimited]
           separate_reaction!(turn: parsed, metadata: metadata)
           log.debug do
             "[gaia] action=parse_turn task=#{parsed[:domain]} interpreted=#{!insights.nil?} " \
@@ -103,6 +105,34 @@ module Legion
           key = ::Ractor.make_shareable(key, copy: true)
           key = key.merge(boot: Legion::Gaia.memory_snapshot_scope&.fetch(:generation)).freeze if @installation
           { interpretation_key: key, interpretation_revision: revision.freeze }
+        end
+
+        # Partnership covers edits to knowledge and preferences. Executive records
+        # each new decision, including reversals, in recent_ids. Other evidence
+        # can arrive before it earns an agenda entry, so bind its latest IDs too.
+        def interpretation_revision(state:, profile:, key:, token:, observations:,
+                                    revision: profile.partnership.revision)
+          context = profile.context
+          events = %i[choices episodes outcomes release_measurements].map { |field| context.dig(field, -1, :id) }
+          @store.digest(parts: [state[:owner], state[:generation], context[:key], context[:work_epoch],
+                                state[:history_epoch], revision, key.except(:boot), token, observations,
+                                context.dig(:agenda, :recent_ids, -1), events])
+        end
+
+        # An asynchronous result can refine only the original, still retained
+        # contact. Never recreate a forgotten turn or add a second observation.
+        def cache_reviewed_prose(identity:, conversation_id:, exchange_id:, input:, details:)
+          return unless details
+
+          key = turn_key(identity, conversation_id, exchange_id)
+          @turns.update do |current|
+            row = current[key]
+            next current unless row && row[:delimited]
+            next current unless row.values_at(:generation, :key, :input_id) ==
+                                input.values_at(:generation, :scope, :event_id)
+
+            current.merge(key => ::Ractor.make_shareable(row.merge(details), copy: true)).freeze
+          end
         end
 
         # Old direct project input used the unqualified exchange as its
@@ -181,7 +211,7 @@ module Legion
           record_contact!(identity: identity, state: state, profile: profile, token: token, metadata: metadata,
                           imprint: imprint)
           learn_conversation(profile, turn, token, conversation, interpretation, delivered)
-          status[:withdrawal] = turn[:hold_capacity] ? :hold_capacity : :pending if turn[:withdrawal]
+          review_contact!(status: status, profile: profile, turn: turn, token: token, interpretation: interpretation)
           answered = profile.partnership.onboard!(identity: identity, turn: turn, token: token,
                                                   conversation: conversation, previous: previous,
                                                   imprint: imprint, reply: metadata[:in_reply_to])
@@ -200,6 +230,14 @@ module Legion
                        generation: state[:generation], event_id: token,
                        interpreted: interpretation&.dig(:status) == :interpreted,
                        target_domains: turn[:preferences].map { |preference| preference[:domain] })
+        end
+
+        def review_contact!(status:, profile:, turn:, token:, interpretation:)
+          status[:withdrawal] = turn[:hold_capacity] ? :hold_capacity : :pending if turn[:withdrawal]
+          return unless turn[:delimited] && interpretation&.dig(:status) == :interpreted
+
+          Legion::Gaia::Mind::FollowUp.reviewed_prose!(profile: profile, turn: turn, token: token,
+                                                       pending: profile.pending_forecast)
         end
 
         def record_contact!(identity:, state:, profile:, token:, metadata:, imprint:)

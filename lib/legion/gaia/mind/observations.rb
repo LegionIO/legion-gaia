@@ -32,8 +32,8 @@ module Legion
           agenda = dream_agenda(profile: profile, goal: plan[:selected])
           review, = dream_review(profile: profile, goal: plan[:selected], owner: state[:owner], evidence: agenda,
                                  pursue: pursue)
-          evidence = dream_evidence(profile: profile, report: report, agenda: agenda)
-          feedback = add_dream_feedback!(identity: identity, state: state, profile: profile, evidence: evidence)
+          evidence, feedback, access = dream_evidence(identity: identity, state: state, profile: profile,
+                                                      report: report, agenda: agenda)
           if !plan[:selected] && evidence.key?(:hypotheses)
             inquiry = partner.dream_inquiry(report: report)
             evidence[:hypotheses] = [inquiry[:cue]] if inquiry
@@ -46,6 +46,7 @@ module Legion
           # A new rating changes the review input, never the owner of the journal.
           parts = [partner.scope, state[:history_epoch], plan[:vetoes], evidence.fetch(:preferences, []), review]
           parts << :withheld if feedback == :withheld || review_held?(context: profile.context)
+          parts << access if access
           scope = @store.digest(parts: parts)
           revision = review_input(profile: profile, scope: scope, goal: plan[:selected], evidence: evidence)
           prior = scheduled_projects(state: state).find { |row| row[:context_key] == context_key }
@@ -125,15 +126,17 @@ module Legion
 
         # Keep the approved agenda separate from the pursuit's criteria and
         # steps. Both preview and commit must build the same combined input.
-        def dream_evidence(profile:, report:, agenda:, **)
+        def dream_evidence(identity:, state:, profile:, report:, agenda:, **)
           evidence = agenda.transform_values(&:dup)
           facts = report[:concepts].reject { |row| row[:forget_pending] || row[:paused] }
-          add_dream_observations!(facts: facts, report: report, evidence: evidence)
+          pursuit = add_dream_observations!(facts: facts, report: report, evidence: evidence)
           hypotheses = report[:hypotheses].filter_map { |row| profile.partnership.dream_hypothesis(row: row) }
           evidence[:hypotheses] = hypotheses unless hypotheses.empty?
           preferences = profile.preferences.map { |domain, row| "#{domain} preference is #{row[:value]}" }
           evidence[:preferences] = preferences unless preferences.empty?
-          evidence
+          feedback = add_dream_feedback!(identity: identity, state: state, profile: profile, evidence: evidence)
+          access = dream_research_access(profile: profile, report: report, pursuit: pursuit, evidence: evidence)
+          [evidence, feedback, access]
         end
 
         def add_dream_observations!(facts:, report:, evidence:, **)
@@ -149,15 +152,16 @@ module Legion
           evidence[:observations] = ordered.map do |row|
             "#{row[:topic]} (#{row[:source]} #{row[:kind]}) #{row[:value]}"
           end
-          add_dream_progress!(pursuit: pursuit, evidence: evidence) if need
+          return unless need
+
+          add_dream_progress!(pursuit: pursuit, evidence: evidence)
+          pursuit
         end
 
         def add_dream_progress!(pursuit:, evidence:, **)
           if pursuit[:status] == 'ready'
             evidence[:outcomes] ||= []
             evidence[:outcomes] << "Reviewed and awaiting feedback on #{pursuit[:objective]}"
-            sources = review_sources(pursuit: pursuit)
-            evidence[:tool_observations] = sources if sources.any?
           else
             evidence[:open_goals] ||= []
             evidence[:open_goals].unshift("#{pursuit[:objective]} (#{pursuit[:stage]})")

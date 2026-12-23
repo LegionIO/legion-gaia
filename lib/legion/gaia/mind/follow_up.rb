@@ -20,9 +20,30 @@ module Legion
 
         def initialize(context:, agenda:, **)
           @agenda = agenda
-          @forecaster = Legion::Gaia::RunnerHost.new(runner_module: Legion::Extensions::Agentic::Learning::Runners::Forecast)
+          @forecaster = Legion::Gaia::RunnerHost.new(
+            runner_module: Legion::Extensions::Agentic::Learning::Runners::Forecast
+          )
           @threads = context[:threads] ||= []
           @episodes = context[:episodes] ||= []
+        end
+
+        # Literal routing excludes delimiters. A reviewed signal or a fact
+        # accepted by Memory on this exact event can establish a topic.
+        # An unsupported domain prediction alone cannot start a forecast.
+        def self.reviewed_prose!(profile:, turn:, token:, pending:, **)
+          return unless pending&.dig(:delimited)
+          return if turn[:withdrawal] || turn[:clarification] || turn[:reaction]
+
+          unless turn[:signals].any? || turn[:preferences].any?
+            return if Array(turn[:concepts]).empty?
+            return unless profile.partnership.standing_facts.any? { |row| row[:evidence_ids].include?(token) }
+          end
+
+          turn.merge!(routing_only: false, observed_domain: turn[:domain])
+          tracker = new(context: profile.context, agenda: profile.agenda)
+          tracker.complete(turn: turn, token: token, pending: pending.merge(may_start: true))
+          tracker.log.debug { "action=accept_reviewed_prose event_id=#{token} task=#{turn[:domain]}" }
+          turn
         end
 
         def observe(turn:, conversation:, token:, awaiting_review: false, received_at: nil, **)
@@ -33,9 +54,12 @@ module Legion
           # Judge both ends of the window by arrival, regardless of review latency.
           now = received_at.is_a?(Time) ? received_at.to_i : Time.now.to_i
           prior = consume_thread(conversation: conversation, now: now, limit: window[:max_threads])
+          horizon = limits[:horizon_seconds]
+          if turn[:delimited]
+            return { prior: prior, conversation: conversation, at: now, horizon: horizon, delimited: true }
+          end
           return if turn[:reaction] || turn[:preferences].any?
 
-          horizon = limits[:horizon_seconds]
           # Until review decides whether this turn answers an open question,
           # a third turn must not grade it as a new task.
           awaiting = awaiting_review && turn[:signals].empty?

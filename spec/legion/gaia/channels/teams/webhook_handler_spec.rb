@@ -28,6 +28,13 @@ RSpec.describe Legion::Gaia::Channels::Teams::WebhookHandler do
 
       let(:person) { 'teams:tid-1:oid-1' }
 
+      it 'accepts a verified neutral message while keeping it distinct from signal-only input' do
+        body = Legion::JSON.dump(message_activity.merge('text' => 'Hello'))
+        receipt = handler.handle(request_body: body, auth_header: 'Bearer verified-token')
+        expect(receipt).to include(status: 200, type: :message_ingested, ingested: true, learned: false)
+        expect(report).to include(observations: 1, preferences: {})
+      end
+
       it 'correlates a native reply once without treating its new activity ID as the old response' do
         2.times { submit(text: 'The rollback check helped.', thread: 'conv-1') }
         submit(text: 'Can we ship?', id: 'decision', thread: 'conv-1')

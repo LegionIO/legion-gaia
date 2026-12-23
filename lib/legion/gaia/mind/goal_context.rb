@@ -28,14 +28,21 @@ module Legion
           # WorkCycle keeps the exact leased request. Only an admitted worker
           # reads these sources, outside the owner's reservation and commit.
           def work_requirements(store:, claim:, research:, **)
-            return {} unless claim[:operation_id] && %w[work verify].include?(claim.dig(:step, :stage))
+            return {} unless claim[:operation_id]
 
             input = claim.dig(:request, :input)
             return {} unless input.is_a?(Hash) && input[:need].is_a?(Hash)
+            return {} unless input[:stage] == claim.dig(:step, :stage)
+
+            if input[:stage] == 'plan'
+              return research && claim[:next_action] == :review_reference ? { research_need: :approved_reference } : {}
+            end
+            return {} unless %w[work verify].include?(input[:stage])
 
             requirements = departure_check(requester: store.agent_id, capability: input[:approach],
                                            topic: input[:need][:topic])
-            return requirements unless research && input[:stage] == 'work'
+            return requirements unless research
+            return verification_research(claim: claim, requirements: requirements) if input[:stage] == 'verify'
 
             check = technical_question(need: input[:need])
             return requirements unless check
@@ -66,6 +73,13 @@ module Legion
           end
 
           private
+
+          def verification_research(claim:, requirements:, **)
+            issue = claim[:research_issue]
+            return requirements unless issue || requirements[:verification] || claim.dig(:step, :independent_review)
+
+            requirements.merge(research_need: :independent_check)
+          end
 
           def departure_check(requester:, capability:, topic:, **)
             return {} unless Legion::Gaia.private_capability?(capability: :mesh, additional: [:pursue])

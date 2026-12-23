@@ -27,6 +27,30 @@ module Legion
           result.merge(next_action: action)
         end
 
+        # One owner snapshot, one Executive review. Only a plan with an
+        # original reference grant requires a fresh binding check.
+        def reviewed_goals(goal_ids:, **)
+          return [] unless @context[:pursuit] && goal_ids.any?
+
+          initiative.goal_reviews(goal_ids: goal_ids) do |goal:|
+            current = goal_context.plan(goal: goal)
+            current[:revision] if current && current[:next_action] == :review_reference
+          end
+        end
+
+        # Bind only the current need's admitted evidence. A later retraction
+        # or correction cannot transfer these matches to a different subject.
+        def reference_matches(**)
+          current = report
+          need = current.dig(:selected_pursuit, :need_id)
+          fact = current[:concepts].find { |row| row[:id] == need }
+          return unless fact
+
+          query = @store.digest(parts: [@state[:owner], reference_scope, reference_cues(fact)])
+          matches = bootstrap_support(fact: fact).map { |item| item.slice(:document_id, :id).freeze }
+          { query: query, matches: matches.freeze }
+        end
+
         def record_feedback(goal_id:, outcome:, token:, **)
           if outcome == 'kept' && @context[:pursuit]
             goal = initiative.goals.find { |entry| entry[:id] == goal_id }
@@ -72,7 +96,8 @@ module Legion
             "[gaia] action=reserve_initiative scope=#{@context[:key]} goal_id=#{claim[:step][:goal_id]} " \
               "stage=#{claim[:step][:stage]} next_action=#{plan[:next_action]} expires_at=#{claim[:expires_at]}"
           end
-          claim.merge(context_revision: revision)
+          claim.merge(context_revision: revision, next_action: plan.fetch(:next_action),
+                      research_issue: open_research_issue(step: claim[:step], plan: plan))
         end
 
         def current?(claim:, now: Time.now.to_i, **)
@@ -97,6 +122,8 @@ module Legion
         end
 
         private
+
+        def reference_cues(fact) = [fact[:topic], *fact[:cues]].compact.uniq
 
         # A person can assess an earlier attempt after reviewing a later one.
         def rated_attempts(history:, **)
@@ -137,7 +164,27 @@ module Legion
         def current_context?(claim:)
           return false unless claim.is_a?(Hash) && claim[:step].is_a?(Hash) && claim[:context_revision]
 
-          goal_plan(goal_id: claim[:step][:goal_id])&.fetch(:revision) == claim[:context_revision]
+          plan = goal_plan(goal_id: claim[:step][:goal_id])
+          plan && plan[:revision] == claim[:context_revision] && plan[:next_action] == claim[:next_action] &&
+            open_research_issue(step: claim[:step], plan: plan) == claim[:research_issue]
+        end
+
+        # A review can reopen one disputed question only for the draft that
+        # actually received the cited assessment. The verifier gets a fresh turn.
+        def open_research_issue(step:, plan:, **)
+          return unless step[:stage] == 'verify'
+
+          revision = plan[:revision] if plan[:next_action] == :review_reference
+          goal = initiative.goal_review(goal_id: step[:goal_id], reference_revision: revision)
+          return unless goal && goal[:research_status] == 'recorded'
+
+          tool = Legion::Extensions::Agentic::Executive::PLEXUS_REVIEW
+          assessment = goal.fetch(:research_turns).reverse.find do |turn|
+            turn[:stage] == 'work' && turn[:outcome] == 'drafted' && turn[:tool] == tool &&
+              turn[:status] == 'observed' && turn[:provided_to].include?('work') && turn[:current_draft] &&
+              %w[disagreement unresolved].include?(turn[:assessment])
+          end
+          assessment&.slice(:id, :assessment)
         end
 
         def initiative

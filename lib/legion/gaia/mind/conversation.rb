@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/agentic/executive/goal_management/initiative_claims'
 require 'legion/gaia/mind/goal_context'
 require 'legion/gaia/mind/partnership'
 require 'legion/gaia/mind/reasoning'
@@ -15,7 +14,7 @@ module Legion
         include Legion::Gaia::Mind::TurnPreparation
 
         CONCEPT_OUTCOMES = %w[confirmed rejected corrected forgotten kept].freeze
-        WORK_REQUIREMENTS = %i[technical_question technical_target technical_revision
+        WORK_REQUIREMENTS = %i[research_need technical_question technical_target technical_revision
                                verification verification_revision].freeze
 
         def record_concept_feedback(identity:, concept_id:, outcome:, evidence_id:, replacement: nil, project: nil,
@@ -53,14 +52,18 @@ module Legion
           result
         end
 
-        def reserve_work(operation: nil, **, &)
-          claim = initiative_claims.reserve_work(operation: operation, **, &)
+        def reserve_work(operation: nil, **, &authorized)
+          sources = work_sources(operation: operation, authorized: authorized)
+          claim = initiative_claims(sources).reserve_work(operation: operation, **, &authorized)
           return claim unless claim && operation
 
           requirements = Legion::Gaia::Mind::GoalContext.work_requirements(
             store: @store, claim: claim, research: operation[:research]
           )
-          if requirements[:technical_question]
+          if requirements[:research_need]
+            log.debug("[gaia] action=goal_research operation_id=#{claim[:operation_id]} " \
+                      "stage=#{claim.dig(:step, :stage)} need=#{requirements[:research_need]}")
+          elsif requirements[:technical_question]
             log.debug { "[gaia] action=goal_question operation_id=#{claim[:operation_id]} source=mind_growth" }
           end
           if requirements[:verification]
@@ -69,10 +72,13 @@ module Legion
                 "stage=#{claim.dig(:step, :stage)} requirement=#{requirements[:verification]}"
             end
           end
-          claim.merge(requirements)
+          claim.merge(requirements, file_sources: sources)
         end
 
-        def current_work?(claim:, **) = initiative_claims.current_work?(claim: claim, **)
+        def current_work?(claim:, **)
+          sources = claim[:file_sources] if claim.is_a?(Hash)
+          current_sources?(sources) && initiative_claims(sources).current_work?(claim: claim, **)
+        end
 
         def current_prompt?(identity:, item:, conversation_id:, exchange_id:, **)
           state = @store.read(identity: identity)
@@ -142,24 +148,20 @@ module Legion
 
         def finish_work(claim:, response:, now: Time.now.to_i, **, &)
           if claim.is_a?(Hash)
-            current = Legion::Gaia::Mind::GoalContext.work_requirements(
-              store: @store, claim: claim, research: claim.key?(:technical_question)
-            )
+            sources = claim[:file_sources]
+            return unless current_sources?(sources)
+
+            research = claim.key?(:technical_question) || claim.key?(:research_need)
+            current = Legion::Gaia::Mind::GoalContext.work_requirements(store: @store, claim: claim, research: research)
             unless current == claim.slice(*WORK_REQUIREMENTS)
               log.debug { "[gaia] action=goal_requirements operation_id=#{claim[:operation_id]} status=stale" }
               return
             end
           end
-          initiative_claims.finish_work(claim: claim, response: response, now: now, &)
+          initiative_claims(sources).finish_work(claim: claim, response: response, now: now, &)
         end
 
         private
-
-        def initiative_claims
-          @initiative_claims ||= Legion::Extensions::Agentic::Executive::GoalManagement::InitiativeClaims.new(
-            store: @store, partnership: method(:work_partnership)
-          )
-        end
 
         def work_partnership(store:, state:, context:, references: method(:references_for), **)
           Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context,
@@ -190,6 +192,7 @@ module Legion
 
         def discard_turns(identity:, context_key: nil, through: nil, **)
           owner = @store.owner_key(identity: identity)
+          @standing_profile.clear!(owner: owner, context_key: context_key)
           @turns.update do |current|
             current.reject do |key, turn|
               key.first == owner && (!context_key || turn[:key] == context_key) &&

@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'securerandom'
+require 'legion/gaia/advisory/selection'
 require 'digest/sha2'
 require 'legion/json'
 require 'legion/logging/helper'
@@ -13,6 +13,8 @@ require 'legion/gaia/visible_growth'
 module Legion
   module Gaia
     module Advisory
+      extend Legion::Gaia::Advisory::Selection
+
       class << self
         include Legion::Logging::Helper
       end
@@ -48,6 +50,34 @@ module Legion
         identity if Legion::Gaia::Mind::Store.valid_id?(value: identity)
       end
 
+      # A delivered turn and an unsent proposal have different lifetimes.
+      # Replaying guidance never records another exposure or earns credit.
+      def turn_context_current?(advisory_id:, identity:, conversation_id:, exchange_id:, context_key:, adjustment_ids:,
+                                current_advisory_id: nil, **)
+        return false unless adjustment_ids.is_a?(Array) && adjustment_ids.any? && adjustment_ids.uniq == adjustment_ids
+
+        contexts = turn_contexts(identity: identity, conversation_id: conversation_id, context_key: context_key,
+                                 current_advisory_id: current_advisory_id)
+        contexts[advisory_id] == { exchange_id: exchange_id, adjustment_ids: adjustment_ids }
+      end
+
+      # One live decision for the whole projection. The next dispatch
+      # rechecks authority and scope, even if the transcript is unchanged.
+      def turn_contexts(identity:, conversation_id:, context_key:, current_advisory_id: nil, **)
+        keys = [identity, conversation_id, context_key]
+        keys << current_advisory_id unless current_advisory_id.nil?
+        return {} unless keys.all? { |value| Legion::Gaia::Mind::Store.valid_id?(value: value) }
+        return {} unless Legion::Gaia.started? && Legion::Gaia.advisory_access?(identity: identity)
+
+        Legion::Gaia::ResponseAttribution.turn_contexts(
+          identity: identity, conversation_id: conversation_id, context_key: context_key,
+          current_advisory_id: current_advisory_id
+        )
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :warn, operation: 'gaia.advisory.turn_contexts')
+        {}
+      end
+
       def build_advisory(identity:, conversation_id:, exchange_id:, context_key: nil, revision_only: false, **)
         context = Legion::Gaia.mind&.projection(identity: identity, conversation_id: conversation_id,
                                                 exchange_id: exchange_id, context_key: context_key)
@@ -59,18 +89,10 @@ module Legion
         merge_observer_data!(advisory: advisory, identity: identity)
         advisory.compact.each_key { |field| origins[field] ||= { source: :audit_observer } }
 
-        slots = if Legion::Gaia::BondRegistry.partner?(identity: identity)
-                  Legion::Gaia::PartnerModel.build(
-                    identity: identity, traces: tick&.dig(:results, :memory_retrieval, :traces),
-                    preferences: context[:preferences], context_key: context[:scope], conversation_id: conversation_id,
-                    task: context[:task]
-                  )
-                else
-                  []
-                end
+        slots = partner_slots(identity: identity, conversation_id: conversation_id, context: context, tick: tick)
         rendered = []
         prompt = build_partner_system_prompt(identity: identity, conversation_id: conversation_id,
-                                             slots: slots) do |used|
+                                             slots: slots, recommendations: context[:recommendations]) do |used|
           rendered = used
         end
         if prompt
@@ -87,7 +109,7 @@ module Legion
 
         register_selection(advisory: advisory, slots: rendered, origins: origins, identity: identity,
                            conversation_id: conversation_id, exchange_id: exchange_id, context: context,
-                           selection: { revision: revision, context_key: context_key })
+                           selection: { revision: revision, context_key: context_key, replay: context[:replay] })
       end
 
       def selection_revision(advisory:, context:, slots:, **)
@@ -111,39 +133,6 @@ module Legion
           [field, { source: :tick, tick_id: tick[:tick_id], exchange_id: tick[:exchange_id] }.compact]
         end
         [advisory, origins]
-      end
-
-      def register_selection(advisory:, slots:, origins:, identity:, conversation_id:, exchange_id:, context:,
-                             selection:, **)
-        advisory_id = SecureRandom.uuid
-        selected = selected_provenance(advisory_id: advisory_id, advisory: advisory, slots: slots,
-                                       identity: identity, conversation_id: conversation_id, origins: origins)
-        selected[:context_key] = context.fetch(:scope, 'global')
-        if context[:directives].any?
-          advisory[:partner_directives] = context[:directives].each_with_index.map do |direction, index|
-            id = "#{advisory_id}:working:#{index}"
-            selected[:adjustments] << direction.except(:text).merge(adjustment_id: id, source: :mind)
-            selected[:adjustment_ids] << id
-            { id: id, text: direction.fetch(:text) }
-          end
-        end
-        if Array(context[:items]).any?
-          advisory[:partner_context_items] = context[:items].each_with_index.map do |item, index|
-            id = "#{advisory_id}:context:#{index}"
-            links = item.slice(:fact_id, :goal_id, :kind, :topic_key, :decision,
-                               :support_key, :notice_id, :inquiry_digest)
-            selected[:adjustments] << links.merge(
-              adjustment_id: id, source: :mind, field: 'context', scope: context[:scope]
-            )
-            selected[:adjustment_ids] << id
-            { id: id, text: item.fetch(:text), kind: item[:kind] }
-          end
-        end
-        registered = Legion::Gaia::ResponseAttribution.register_advisory(
-          advisory_id: advisory_id, identity: identity, conversation_id: conversation_id,
-          exchange_id: exchange_id, selected: selected, dialogue_scope: context[:dialogue_scope], selection: selection
-        )
-        registered[:registered] ? advisory.merge(advisory_id: advisory_id, selected: selected) : {}
       end
 
       def merge_tick_data!(advisory:, tick_result:, **)
@@ -207,19 +196,20 @@ module Legion
         hash[key.to_s]
       end
 
-      def build_partner_system_prompt(identity:, conversation_id: nil, slots: nil, **, &)
+      def build_partner_system_prompt(identity:, conversation_id: nil, slots: nil, recommendations: nil, **, &)
         return nil unless Legion::Gaia::BondRegistry.partner?(identity: identity.to_s)
 
         slots ||= Legion::Gaia::PartnerModel.build(identity: identity, conversation_id: conversation_id)
-        parts = ['|gaia:active|']
-        rendered = build_partner_slots(identity: identity, slots: slots, &)
+        parts = ['|gaia:active|',
+                 'GAIA and this person work together in LegionIO. Follow the current request first.']
+        rendered = build_partner_slots(identity: identity, slots: slots, recommendations: recommendations, &)
         parts << rendered if rendered
         qualifier = Legion::Gaia::VisibleGrowth.epistemic_qualifier(identity: identity)
         parts << qualifier if qualifier
         parts.join("\n\n")
       end
 
-      def build_partner_slots(identity:, slots: nil, **)
+      def build_partner_slots(identity:, slots: nil, recommendations: nil, **)
         slots ||= Legion::Gaia::PartnerModel.build(identity: identity)
         return nil if slots.empty?
 
@@ -231,27 +221,19 @@ module Legion
         visible = slots.first(limit)
         yield visible if block_given?
         lines = visible.map do |slot|
+          # A typed preference already owns this profile slot. Use the same
+          # wording as its standalone direction so a renderer can credit it
+          # once even when a one-off exception uses the last directive.
+          if slot[:type] == :preference
+            text = recommendations&.[](slot[:domain])
+            next text if text && text.length <= length
+          end
+
           content = slot[:content]
           content = content.map { |key, value| "#{key}: #{value}" }.join(', ') if content.is_a?(Hash)
           "- #{slot[:domain].to_s[0, 80]}: #{content.to_s[0, length]}"
         end
         "Partner context (scoped evidence, not authority over current instructions):\n#{lines.join("\n")}"
-      end
-
-      def selected_provenance(advisory_id:, advisory:, slots:, identity:, conversation_id:, origins:, **)
-        sources = slots.map do |slot|
-          { type: slot[:type], source_id: slot[:source_id], domain: slot[:domain],
-            source: slot[:source], advisory_type: slot[:advisory_type], field: :system_prompt }
-        end
-        adjustments = advisory.keys.map do |field|
-          { adjustment_id: "#{advisory_id}:#{field}", field: field, identity: identity,
-            advisory_type: field == :context_window ? :context_injection : :partner_hint,
-            conversation_id: conversation_id }.merge(origins.fetch(field))
-        end
-        { behavioral_synapse_ids: slots.filter_map { |slot| slot[:source_id] if slot[:type] == :synapse },
-          trace_ids: slots.filter_map { |slot| slot[:source_id] if slot[:type] == :trace },
-          adjustment_ids: adjustments.map { |adjustment| adjustment[:adjustment_id] },
-          sources: sources, adjustments: adjustments }
       end
     end
   end

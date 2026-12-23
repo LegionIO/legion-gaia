@@ -53,6 +53,14 @@ RSpec.describe Legion::Gaia::Channels::Slack::WebhookHandler do
     result.fetch(:data)
   end
 
+  it 'accepts a signed neutral message without reporting a new preference or leaking owner details' do
+    status, result = post(payload: envelope.merge(event: event.merge(text: 'Hello')))
+    expect(status).to eq(200)
+    expect(result.fetch(:data)).to include(status: 'accepted', ingested: true, learned: false)
+    expect(result.fetch(:data).keys).to contain_exactly(:status, :frame_id, :ingested, :learned)
+    expect(report(user: owner)).to include(observations: 1, preferences: {})
+  end
+
   it 'learns one signed raw-body IM under the native owner and never sends an automatic reply' do
     expect(adapter).not_to receive(:deliver)
     expect(adapter).not_to receive(:deliver_proactive)

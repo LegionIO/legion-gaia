@@ -43,7 +43,7 @@ RSpec.describe 'Prepared work and explicitly requested replies' do
       metadata: { source_type: :human_direct, tenant_id: 'workspace', conversation_id: room,
                   exchange_id: exchange, project: project }.compact
     )
-    expect(Legion::Gaia.ingest(input_frame: frame)).to include(ingested: true, learned: true)
+    expect(Legion::Gaia.ingest(input_frame: frame)).to include(ingested: true, observed: true, learned: false)
   end
 
   def reply(id:, text: 'reply', **)

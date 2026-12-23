@@ -7,6 +7,7 @@ require 'legion/extensions/agentic/executive/helpers/goal_routes'
 require 'legion/extensions/agentic/executive/settings'
 require 'legion/extensions/agentic/homeostasis/core/helpers/regulator'
 require 'legion/extensions/tick/helpers/heartbeat'
+require 'legion/gaia/mind/partnership'
 require 'legion/logging/helper'
 
 module Legion
@@ -150,8 +151,9 @@ module Legion
           context.delete(:goal_retry_revision)
           context[:goal_operation] = record
           revision = Legion::Gaia::Mind::GoalJobs.revision(store: @mind_store, state: state, context: context)
-          state.slice(:owner, :generation).merge(key: context.fetch(:key), id: record[:id], kind: kind,
-                                                 revision: revision)
+          partner = Legion::Gaia::Mind::Partnership.new(store: @mind_store, state:, context:) if kind == 'initiative'
+          state.slice(:owner, :generation).merge(key: context.fetch(:key), id: record[:id], kind:, revision:,
+                                                 reference_scope: partner&.reference_scope)
         end
 
         def pending_kind(context, due_by, defer_preparation)
@@ -202,7 +204,7 @@ module Legion
           eligible = lambda do |state:, context:|
             goal_ready?(wake) && current_goal_evidence?(wake, state, context)
           end
-          wake.slice(:owner, :generation, :id, :kind, :key).merge(eligible: eligible).freeze
+          wake.slice(:owner, :generation, :id, :kind, :key, :reference_scope).merge(eligible: eligible).freeze
         end
 
         def current_goal_evidence?(wake, state, context)
