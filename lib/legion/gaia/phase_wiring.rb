@@ -4,6 +4,7 @@ require 'digest/sha2'
 require 'securerandom'
 require 'legion/apollo/helpers/gaia_state'
 require 'legion/extensions/agentic/affect/emotion/helpers/valence'
+require 'legion/extensions/agentic/defense/epistemic_vigilance'
 require 'legion/extensions/agentic/memory/trace/storage'
 require 'legion/extensions/agentic/self/reflection/helpers/constants'
 require 'legion/extensions/agentic/self/tick_metrics'
@@ -334,9 +335,13 @@ module Legion
       def private_input?(input:, **)
         return false unless input.is_a?(Hash)
         return true if Legion::Apollo::Helpers::GaiaState.restricted?(payload: input)
-        return true if Legion::Apollo::Helpers::GaiaState.reserved_tags?(tags: input[:domain])
 
-        [input, input[:metadata], input[:context]].grep(Hash).any? do |layer|
+        layers = [input, input[:metadata], input[:context]].grep(Hash)
+        layers << input[:metadata][:context] if input[:metadata].is_a?(Hash) && input[:metadata][:context].is_a?(Hash)
+        layers.any? do |layer|
+          domains = Array(layer[:domain]) + Array(layer[:domain_tags])
+          next true if Legion::Apollo::Helpers::GaiaState.reserved_tags?(tags: domains)
+
           layer[:identity] || layer[:principal_id] || layer[:source_type].to_s == 'human_direct' ||
             layer[:private] || layer[:incognito] || %w[private local team].include?(layer[:access_scope].to_s.downcase)
         end
@@ -1565,12 +1570,49 @@ module Legion
       end
 
       def extract_agenda(agenda:, **)
-        return unless agenda.is_a?(Hash) && agenda[:agenda].is_a?(Array) && agenda[:agenda].any?
+        return unless agenda.is_a?(Hash) && agenda[:agenda].is_a?(Array)
+        return unless meaningful_result?(result: agenda)
+        return unless agenda[:status].nil? || agenda[:status].to_s == 'completed'
+        return if private_input?(input: agenda) || agenda[:agenda].any? { |row| private_input?(input: row) }
 
         limit = Legion::Settings[:gaia][:knowledge][:promotion_agenda_limit]
-        items = agenda[:agenda].first(limit).map { |a| a.is_a?(Hash) ? (a[:question] || a[:topic]) : a.to_s }
-        "Agenda: #{items.compact.join('; ')}" if items.compact.any?
+        items = agenda[:agenda].lazy.filter_map do |row|
+          text = agenda_text(item: row, source: agenda[:source])
+          next unless text.is_a?(String) && text.valid_encoding? && !text.strip.empty?
+
+          text.strip if Legion::Extensions::Agentic::Defense::EpistemicVigilance.eligible_text?(text: text)
+        end.take(limit).to_a
+        "Agenda: #{items.join('; ')}" if items.any?
       end
+
+      def agenda_text(item:, source:, **)
+        return item unless item.is_a?(Hash)
+        return unless item[:status].nil? || item[:status].to_s == 'completed'
+        return if item[:success] == false || item[:error] || item[:meaningful] == false
+        return item[:question] || item[:topic] unless item.key?(:summary) && source.to_s == 'curiosity'
+
+        curiosity_summary(item: item)
+      end
+      private_class_method :agenda_text
+
+      # The Learning runner and its JSON round trip both carry the original
+      # wonder's domain. Never infer public provenance from summary text.
+      def curiosity_summary(item:, **)
+        return unless item[:source].to_s == 'curiosity' && item[:type].to_s == 'curious'
+        return unless item[:weight].is_a?(Numeric) && item.except(:type, :source, :weight, :summary, :metadata).empty?
+
+        metadata = item[:metadata]
+        return unless metadata.is_a?(Hash) && metadata.except(:wonder_id, :domain, :gap_type).empty?
+        return unless Legion::Gaia::Mind::Store.valid_id?(value: metadata[:wonder_id])
+        return unless metadata.values_at(:domain, :gap_type).all? do |value|
+          (value.is_a?(Symbol) || value.is_a?(String)) && value.to_s.valid_encoding? && !value.to_s.strip.empty?
+        end
+
+        return if %w[private local team].include?(metadata[:domain].to_s.strip.downcase)
+
+        item[:summary]
+      end
+      private_class_method :curiosity_summary
 
       def collect_valences(prior_results:, **)
         return [] unless prior_results.is_a?(Hash)

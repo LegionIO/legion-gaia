@@ -156,6 +156,68 @@ RSpec.describe Legion::Gaia, 'evidence for active decisions' do
     expect(ask.call(unavailable, 'f' * 64)).to include(gaps_detected: 0, active_count: 0)
   end
 
+  describe 'promoting a public curiosity agenda' do
+    let(:wiring) { Legion::Gaia::PhaseWiring }
+    let(:question) { '¿Qué prueba confirma el orden de despliegue?' }
+    let(:runner) { described_class.registry.runner_instances_for(identity: nil).fetch(:Curiosity_Curiosity) }
+    let(:agenda) do
+      runner.generate_wonder(question: question, domain: :releases)
+      handlers = described_class.registry.phase_handlers_for(identity: nil)
+      handlers.fetch(:agenda_formation).call(state: {}, signals: [], prior_results: {})
+    end
+
+    def promotion(result:, **context)
+      wiring::PHASE_ARGS.fetch(:knowledge_promotion).call(prior_results: { agenda_formation: result }, **context)
+    end
+
+    it 'passes only the actual summary to the Apollo mapping before and after serialization' do
+      expect(agenda).to include(status: :completed, meaningful: true, source: :curiosity)
+      [agenda, Legion::JSON.load(Legion::JSON.dump(agenda))].each do |result|
+        expect(promotion(result: result)).to eq(content: "Dream cycle synthesis: Agenda: #{question}",
+                                                content_type: :observation, tags: %w[dream_cycle promoted],
+                                                source_agent: 'gaia', source_channel: 'dream_cycle')
+      end
+      Legion::Settings.with_overlay(gaia: { knowledge: { promotion_agenda_limit: 0 } }) do
+        expect(promotion(result: agenda)).to include(skip: true)
+      end
+    end
+
+    it 'does not promote noncompleted phases, malformed rows or unrecognized summary sources' do
+      [:failed, 'failed', :partial, :skipped, :deferred, :unavailable, :no_result, :unknown].each do |status|
+        expect(promotion(result: agenda.merge(status: status))).to include(skip: true)
+      end
+      [{ success: false }, { error: 'failure' }, { meaningful: false }, { source: :other }].each do |override|
+        expect(promotion(result: agenda.merge(override))).to include(skip: true)
+      end
+      item = agenda.fetch(:agenda).first
+      malformed = [nil, {}, [], 3, '  '].map { |text| item.merge(summary: text) }
+      malformed.push(item.merge(status: :failed), item.merge(source: :other), { question: { data: 23 } }, 23)
+      malformed << item.merge(metadata: item[:metadata].merge(context: { private: true }))
+      malformed << item.merge(metadata: item[:metadata].merge(domain_tags: [:partner]))
+      malformed << item.merge(metadata: { domain: :general })
+      malformed << item.merge(metadata: item[:metadata].except(:domain))
+      malformed << item.merge(metadata: item[:metadata].merge(domain: :private))
+      malformed.each do |row|
+        expect(promotion(result: agenda.merge(agenda: [row]))).to include(skip: true)
+      end
+    end
+
+    it 'withholds mixed partner agendas and protected signals before narration and promotion' do
+      first = agenda.fetch(:agenda).first
+      sensitive = first.merge(metadata: first[:metadata].merge(domain: :partner))
+      combined = agenda.merge(agenda: [first, sensitive])
+      expect(promotion(result: combined)).to include(reason: :private_promotion_unsupported)
+      state = { prior_results: { agenda_formation: combined } }
+      expect(wiring::PHASE_ARGS.fetch(:dream_narration).call(**state)).to include(reason: :private_generation)
+      [{ identity: person }, { signals: [{ metadata: { domain: :partner } }] },
+       { signals: [{ metadata: { context: { private: true } } }] },
+       { signals: [{ metadata: { domain_tags: [:partner] } }] },
+       { signals: [{ context: { domain: 'owner:reader' } }] }].each do |context|
+        expect(promotion(result: agenda, **context)).to include(reason: :private_promotion_unsupported)
+      end
+    end
+  end
+
   it 'rejects a failed, malformed or absent valence and ignores unsupported arousal' do
     wiring = Legion::Gaia::PhaseWiring
     sample = { urgency: 1.0, novelty: 1.0, importance: 1.0, familiarity: 0.0 }

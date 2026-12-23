@@ -11,6 +11,7 @@
 - Match a measured Mind Growth question to a relevant goal and check the original task receipts again before accepting the answer.
 
 ### Fixed
+- Use the screened question summary from a completed public Curiosity agenda when promoting a dream. Check nested domain tags before narration and promotion, and skip malformed or unsuccessful agenda entries.
 - Keep a delivered question answerable when a later review replaces its narration. Clear an expired delivery on the next accepted contact so it cannot block later questions.
 - Distinguish an intentionally repeated narration and an ineligible interpretation from model failures for tracked tasks. Direct calls retain their existing deferred status.
 - Consider tentative statements for questions about scope even when they fall below the threshold for corroborating an inference. Memory still decides when a statement is established. The existing Social policy governs clarification.

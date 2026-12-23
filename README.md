@@ -978,6 +978,9 @@ term must have. `concept_page_size` sets the default page size from 1 to 100.
 A request can supply its own limit within the endpoint's bounds.
 For public dream summaries, `promotion_agenda_limit` allows 0–3 items and
 `promotion_reflection_length` allows 0–500 characters. Zero omits that section.
+GAIA can promote a completed Curiosity agenda even when no reflection is
+available. It sends the screened questions as an observation to Apollo.
+An owner-bound signal or reserved domain keeps the cycle out of public promotion.
 
 `gaia.partner_model.max_candidates` limits the entries evaluated from each
 source. Corrections can still veto a rejected source outside the ranking window.
