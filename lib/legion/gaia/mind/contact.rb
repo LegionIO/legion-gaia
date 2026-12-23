@@ -157,8 +157,11 @@ module Legion
             end
 
             turn = parse_turn(content, content_type, metadata, project, interpretation&.dig(:turn))
-            accept_turn(identity: identity, state: state, profile: profile, token: token, turn: turn, content: content,
-                        conversation: conversation, interpretation: interpretation, metadata: metadata)
+            evidence = profile.partner_evidence
+            receipt = accept_turn(identity: identity, state: state, profile: profile, token: token, turn: turn,
+                                  content: content, conversation: conversation, interpretation: interpretation,
+                                  metadata: metadata)
+            receipt.merge(evidence_changes: profile.evidence_changes(previous: evidence))
           end
           [result, turn]
         end

@@ -514,7 +514,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       service = Legion::Gaia::Mind::Reasoning
       logger = instance_double(Legion::Logging::TaggedLogger)
       allow(service).to receive(:log).and_return(logger)
-      %i[debug info warn].each do |level|
+      %i[debug info warn unknown].each do |level|
         allow(logger).to receive(level) do |message = nil, **fields, &block|
           events << [level, message || block.call, fields]
         end
@@ -524,11 +524,24 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
         expect(Legion::Gaia.observe_turn(**http_turn)).to include(interpretation_status: :queued)
         expect(jobs.first.call).to include(status: :learned)
       end
-      expect(events.map(&:first)).to eq(%i[debug info debug info])
+      expect(events.map(&:first)).to eq(%i[debug unknown info debug unknown info])
       expect(events.map(&:last)).to all(include(conv_id: 'live-thread', exchange_id: 'live-turn'))
       expect(events[0][1]).to include('stage=interpretation', 'thinking=true', 'input_bytes=', http_turn[:content])
-      expect(events[2][1]).to include('stage=review', 'schema_bytes=')
-      expect(events[3][1]).to include('status=ok', 'duration_ms=')
+      expect(events[1][1]).to include('action=gaia_llm_call source=legion-gaia operation=interpretation api=structured',
+                                      "input_bytes=#{Legion::JSON.dump(requests.first).bytesize}", 'thinking=true')
+      expect(events[3][1]).to include('stage=review', 'schema_bytes=')
+      expect(events[4][1]).to include('action=gaia_llm_call source=legion-gaia operation=review api=structured',
+                                      "configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]}")
+      expect(events[5][1]).to include('status=ok', 'duration_ms=')
+    end
+
+    it 'does not announce a model call when there is no request or the service is stopped' do
+      service = Legion::Gaia::Mind::Reasoning
+      expect(service.log).not_to receive(:unknown)
+      expect(service.ask(request: nil)).to include(reason: :unavailable)
+      allow(Legion::LLM).to receive(:started?).and_return(false)
+      expect(service.ask(request: { input: {} })).to include(reason: :unavailable)
+      expect(requests).to be_empty
     end
 
     it 'retains the contact on queue pressure without falling back to a blocking call' do
@@ -536,6 +549,41 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(Legion::Gaia.observe_turn(**http_turn)).to include(observed: true, interpretation_status: :full)
       expect(requests).to be_empty
       expect(report[:observations]).to eq(1)
+    end
+
+    it 'can wait for interpretation and review of a hosted turn without also queuing it' do
+      expect(Legion::Settings[:gaia][:learning][:wait_for_interpretation]).to be(false)
+      Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: true,
+                                                        conversation_thinking: true } }) do
+        expect(Legion::Gaia.observe_turn(**http_turn)).to include(observed: true, interpreted: true,
+                                                                  evidence_changes: include(:concepts))
+        expect(requests.size).to eq(2)
+        expect(jobs).to be_empty
+        expect(report[:observations]).to eq(1)
+        expect(report[:hypotheses]).to contain_exactly(hash_including(topic: 'cañas del oboe'))
+      end
+    end
+
+    it 'counts a successful empty interpretation without claiming new partner evidence' do
+      turn = http_turn.merge(content: 'What day of the week is tomorrow?')
+      expect(Legion::Gaia.observe_turn(**turn)).to include(interpretation_status: :queued, evidence_changes: [])
+      expect(jobs.fetch(0).call).to eq(success: true, status: :interpreted)
+      expect(requests.size).to eq(1)
+      expect(Legion::Gaia.observe_turn(**turn)).to include(reason: :duplicate)
+      expect(jobs.size).to eq(1)
+      restart
+      expect(report).to include(observations: 1, concepts: [], hypotheses: [],
+                                understanding: include(interpreted: 1, fallback: 0))
+    end
+
+    it 'does not interpret or submit when understanding is disabled, even if waiting is on' do
+      Legion::Settings.with_overlay(gaia: { learning: { understand_conversations: false,
+                                                        wait_for_interpretation: true } }) do
+        expect(Legion::Gaia.observe_turn(**http_turn)).to include(observed: true, interpreted: false)
+        expect(requests).to be_empty
+        expect(jobs).to be_empty
+        expect(Legion::Gaia.heartbeat).to include(exchange_id: 'live-turn')
+      end
     end
 
     it 'records a screened turn once without dispatching a job that has no model input' do

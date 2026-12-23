@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/agentic/learning/outcome_listener/helpers/initiative_attempts'
 require 'legion/extensions/agentic/self/initiative'
 require 'legion/extensions/coldstart/helpers/imprint'
 require 'legion/extensions/knowledge/helpers/local_reference'
 require 'legion/extensions/mesh/helpers/registry'
+require 'legion/extensions/mind_growth/runners/analyzer'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
@@ -31,10 +33,25 @@ module Legion
           stage = Legion::Extensions::Coldstart::Helpers::Imprint.initiative_context(imprint: imprint)
           ranked = rank_needs(needs: needs)
           ranked = ranked.map { |need| order_methods(need: need, stage: stage[:calibration_state]) } if history.empty?
-          Legion::Extensions::Agentic::Self.choose_initiative(
+          decision = Legion::Extensions::Agentic::Self.choose_initiative(
             agent_id: agent_id, identity: identity, generation: generation,
             needs: ranked, history: history, imprint: imprint
           )
+          return decision unless decision[:status] == :chosen
+
+          need = ranked.find { |row| row[:id] == decision[:need_id] }
+          revision = Legion::Extensions::MindGrowth::Runners::Analyzer.recommend_revision(
+            need: need, decision: decision
+          )
+          candidate = revision[:candidate]
+          return decision unless candidate
+          return decision unless supported_revision?(decision: decision, candidate: candidate, history: history)
+
+          log.info do
+            "[gaia] action=revise_approach need_id=#{decision[:need_id]} from=#{decision[:approach]} " \
+              "to=#{candidate[:approach]} reason=revised_after_feedback"
+          end
+          decision.merge(approach: candidate[:approach], reason: :revised_after_feedback)
         end
 
         # Rebuild the local choice on every read. Only a digest accompanies
@@ -82,6 +99,24 @@ module Legion
         end
 
         private
+
+        # A blocked draft leaves an attempt but no grade in Self's scores.
+        # Check both approaches against Learning's scoped execution history.
+        def supported_revision?(decision:, candidate:, history:, **)
+          attempts = Legion::Extensions::Agentic::Learning::OutcomeListener::Helpers::InitiativeAttempts.replay(
+            scope: decision[:scope], history: history, agent_id: @store.agent_id, identity: @owner, generation: @scope
+          )
+          local = attempts.select { |row| row[:domain] == decision[:domain] }
+          return false if local.any? { |row| row[:approach] == candidate[:approach] }
+
+          source = local.select { |row| row[:approach] == decision[:approach] }
+          receipts = source.flat_map do |row|
+            return false unless row.dig(:check, :success) == true && row.dig(:benefit, :success) == false
+
+            [row[:check][:id], row[:benefit][:id]]
+          end
+          receipts.sort == candidate[:outcome_ids].sort
+        end
 
         def rank_needs(needs:)
           return needs if needs.size < 2

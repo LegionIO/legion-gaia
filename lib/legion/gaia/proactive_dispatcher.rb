@@ -356,10 +356,17 @@ module Legion
         return unless llm_connected?
 
         trigger = intent[:trigger]
-        return unless trigger.is_a?(Hash) && trigger[:reason]
+        reason = trigger.is_a?(Hash) ? trigger[:reason] : nil
+        return unless reason
 
         started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
-        prompt = build_prompt(trigger[:reason], trigger[:content])
+        prompt = build_prompt(reason, trigger[:content])
+        channel, conversation, exchange = intent.values_at(:channel_id, :conversation_id, :exchange_id)
+        context = { channel: channel, reason: reason, conv_id: conversation, exchange_id: exchange }.compact
+        marker = 'action=gaia_llm_call source=legion-gaia operation=proactive_reply api=chat ' \
+                 "input_bytes=#{prompt.bytesize} channel=#{channel} reason=#{reason}"
+        marker << " conversation_id=#{conversation}" if conversation
+        log.unknown(marker, **context)
         result = llm_chat(message: prompt, tools: [], tool_choice: { mode: :none }, debate: false,
                           caller: { requested_by: { type: :service, identity: 'gaia:reply' } })
         return unless result.is_a?(Legion::LLM::Inference::Response) && result.tools == []
@@ -371,7 +378,7 @@ module Legion
 
         elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
         log.info("Proactive reply composed duration_ms=#{elapsed.round(3)}",
-                 conv_id: intent[:conversation_id], exchange_id: intent[:exchange_id])
+                 conv_id: conversation, exchange_id: exchange)
         text
       rescue IOError, SystemCallError, Timeout::Error, Legion::LLM::ProviderError, Legion::LLM::ProviderDown,
              Legion::LLM::RoutingUnavailable, Legion::LLM::RateLimitError, Legion::LLM::ContextOverflow,

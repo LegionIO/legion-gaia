@@ -25,7 +25,8 @@ module Legion
           mode = if !view.fetch(:reader).eligible?
                    :ineligible
                  elsif frame.channel_id.to_s == 'api' && frame.metadata[:event_key] && !frame.metadata[:in_reply_to] &&
-                       !view[:immediate] && learning_hosted?
+                       !view[:immediate] && !Legion::Settings[:gaia][:learning][:wait_for_interpretation] &&
+                       learning_hosted?
                    :learning_job
                  else
                    :inline
@@ -84,9 +85,12 @@ module Legion
 
             applied = active.apply_interpretation(**subject, input: input, interpretation: result)
             log.info("[gaia] action=apply_interpretation conversation_id=#{subject[:conversation_id]} " \
-                     "exchange_id=#{subject[:exchange_id]} recorded=#{applied[:recorded]} reason=#{applied[:reason]}",
+                     "exchange_id=#{subject[:exchange_id]} recorded=#{applied[:recorded]} reason=#{applied[:reason]} " \
+                     "evidence_changes=#{applied[:evidence_changes].inspect}",
                      conv_id: subject[:conversation_id], exchange_id: subject[:exchange_id])
-            applied[:recorded] ? { success: true, status: :learned } : stale
+            next stale unless applied[:recorded]
+
+            { success: true, status: applied.fetch(:evidence_changes).empty? ? :interpreted : :learned }
           end
         end
 

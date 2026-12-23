@@ -36,6 +36,23 @@ module Legion
           @context
         end
 
+        # Preferences and choices are edited in place. The Memory and Executive
+        # reducers replace their snapshots. Ignore contact counts, replay markers
+        # and mentions of an existing fact when reporting what this turn taught us.
+        def partner_evidence(**)
+          {
+            preferences: @context[:preferences].dup,
+            choices: @context[:choices].dup,
+            priorities: Array(@context.dig(:agenda, :goals)),
+            vetoes: Array(@context.dig(:agenda, :vetoes)),
+            concepts: Array(@context.dig(:knowledge, :entries))
+          }
+        end
+
+        def evidence_changes(previous:, **)
+          partner_evidence.filter_map { |field, value| field if value != previous.fetch(field) }
+        end
+
         def accept(turn:, token:, conversation:, **)
           @state[:observations] += 1
           follow_up.observe(turn: turn, conversation: conversation, token: token)

@@ -3,6 +3,9 @@
 ## [0.13.4] - 2026-12-22
 
 ### Added
+- Emit `action=gaia_llm_call` at the native unknown log level immediately before each structured and proactive model request.
+- Distinguish a recorded contact and an empty interpretation from an actual change in preferences, choices, priorities, vetoes or concepts.
+- Let operators wait for interpretation and review on eligible API turns with `gaia.learning.wait_for_interpretation`. The default remains asynchronous. Disabling conversation understanding takes precedence.
 - Run eligible API interpretations, independent reviews and recorded feedback through Learning jobs. Retain one local contact and apply reviewed evidence once. Check the existing relationship, policy and project again after inference.
 - Correlate each turn with its worker, model calls, job outcomes and delivery receipts. Log scoped cognition, references, dreams, goals, recovery and storage through the framework logger. Debug output includes the structured input.
 - Set `gaia.learning.conversation_thinking` to request optional model thinking for interpretation and review. It defaults to false and leaves the human answer and autonomous planning settings unchanged.
@@ -18,6 +21,8 @@
 - Compare approved local release fixtures and contracts with independent observations. Apply each verified result once and remove its influence when supporting approvals expire or change.
 
 ### Fixed
+- Reconsider technically successful work after repeated, uniformly unhelpful human grades. Require a complete scoped record and a viable, untried alternative. Keep the original evidence and score.
+- Report why a turn could not be prepared for interpretation, with its size and active budget where applicable.
 - Record the contact once when Language declines interpretation. Report the decision before dispatch so an empty job cannot appear as a failed model call.
 - Limit the work needed to preview long inputs in cognition logs. Skip preview formatting when the log level is disabled.
 - Report SQLite writer acquisition separately from total transaction time. Record each feedback stage acknowledgement with its original correlation and elapsed time.

@@ -196,6 +196,11 @@ any independent review to the LegionIO job engine. The client can receive
 its answer or tool call while the Learning worker is still running.
 A stored style preference alone does not force an inline call.
 
+Set `gaia.learning.wait_for_interpretation` to `true` to interpret eligible
+API turns and complete any review before the answer is prepared. It defaults
+to `false`. Disabling `gaia.learning.understand_conversations` takes precedence
+over this setting. Neither option disables recording an accepted contact.
+
 A linked answer, clarification or request involving prior evidence can change
 which context is safe to use immediately. These calls still run inline.
 Standalone clients and direct ingestion keep their synchronous contract.
@@ -206,7 +211,10 @@ thinking for interpretation and review only and defaults to `false`.
 
 On the hosted path, `observed: true` acknowledges the local contact.
 `interpretation_status: queued` means the model work was submitted. The
-Learning runner reports `learned` only after the additional evidence commits.
+Learning runner reports `interpreted` for a completed review that changed no
+partner evidence. A `learned` result means the commit changed preferences,
+choices, priorities, vetoes or concepts. See `evidence_changes` on the contact
+and worker logs. A hypothesis can still need independent confirmation.
 GAIA rechecks boot, owner, policy, project, conversation and evidence before
 applying a result. A conflicting result is stale. Independent evidence in
 other conversations can still commit. A queue refusal, expired job or restart
@@ -219,6 +227,11 @@ A disabled or full hosted queue never falls back to calling the provider on
 the request thread.
 
 Use the original conversation ID to follow a request through the local log.
+Look for `action=gaia_llm_call` immediately before each model call. The
+framework writes these as `ANY` in text logs and colors them purple in a
+color-enabled terminal. Each marker names the caller, operation, API and input
+size. A second marker for review means Language requested an independent check.
+The configured output ceiling is separate from the provider's final token usage.
 At debug level, `action=interpret_turn` reports the execution path.
 `action=structured_request` shows the stage, input and byte counts.
 `action=structured_response` includes elapsed time, model and output size.
@@ -280,6 +293,14 @@ live Mesh capability can favor another available method. Configure the requester
 remote node, remote agent and capability in `extensions.mesh.goal_providers`.
 The list is empty by default. Checking it sends no work to a peer. A reviewed
 preference still takes precedence.
+
+Technical checks and human ratings answer different questions. A checklist
+can pass every check and still be unhelpful. When that keeps happening on
+related topics, Mind Growth can recommend an untried alternative using
+Synapse's benefit estimates. GAIA verifies the original attempt, check and
+rating history before changing the approach. A missing grade, direct feedback
+on this topic or an explicit preference prevents this revision. Look for
+`action=revise_approach` and the goal's `revised_after_feedback` reason.
 
 GAIA can reconsider an unresolved need when a relevant approval or policy
 changes. It checks eligibility again at restoration and when that project is
@@ -588,6 +609,7 @@ gaia:
     enabled: true
     prepare_on_idle: true
     understand_conversations: true
+    wait_for_interpretation: false
     conversation_thinking: false
     pursue_goals: true
     ask_for_confirmation: true

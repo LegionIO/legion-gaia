@@ -62,7 +62,8 @@ module Legion
             result[:context_key] =
               project.nil? ? Legion::Gaia::Mind::Experience::GLOBAL : store.digest(parts: ['project', project])
           end
-          log.info("action=observe_turn observed=#{observed} status=#{result[:status]} reason=#{result[:reason]}",
+          log.info("action=observe_turn observed=#{observed} status=#{result[:status]} reason=#{result[:reason]} " \
+                   "evidence_changes=#{result[:evidence_changes].inspect}",
                    conv_id: conversation_id, exchange_id: exchange_id, channel: channel_id, task: result[:task])
           result.merge(observed: observed)
         end

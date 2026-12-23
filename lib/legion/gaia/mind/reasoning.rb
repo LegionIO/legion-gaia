@@ -26,6 +26,8 @@ module Legion
 
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
             input = request.fetch(:input)
+            system = request.fetch(:system)
+            schema = request.fetch(:schema)
             operation = stage || input[:stage] || :goal
             context = "stage=#{operation} conversation_id=#{conversation_id} exchange_id=#{exchange_id}"
             options = { conversation_id: conversation_id }.compact
@@ -33,21 +35,37 @@ module Legion
             message = Legion::JSON.dump(input)
             log.debug(conv_id: conversation_id, exchange_id: exchange_id) do
               "action=structured_request #{context} input_bytes=#{message.bytesize} " \
-                "system_bytes=#{request.fetch(:system).bytesize} " \
-                "schema_bytes=#{Legion::JSON.dump(request.fetch(:schema)).bytesize} " \
+                "system_bytes=#{system.bytesize} schema_bytes=#{Legion::JSON.dump(schema).bytesize} " \
                 "thinking=#{options.dig(:thinking, :enabled)} input=#{message}"
             end
 
             # A service request uses normal routing and audit without starting
             # another human conversation or asking GAIA to advise itself.
             client = "legion-gaia/#{Legion::Gaia::VERSION}"
+            log.unknown(conv_id: conversation_id, exchange_id: exchange_id) do
+              "action=gaia_llm_call source=legion-gaia operation=#{operation} api=structured " \
+                "input_bytes=#{message.bytesize} system_bytes=#{system.bytesize} " \
+                "configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]} " \
+                "thinking=#{stage ? options[:thinking][:enabled] : :default}"
+            end
             result = Legion::LLM.structured(
               messages: [{ role: :user, content: message }],
-              system: request.fetch(:system), schema: request.fetch(:schema),
+              system: system, schema: schema,
               tools: [], tool_choice: { mode: :none }, debate: false, **options,
               caller: { class: name, client: client, user_agent: client,
                         requested_by: { identity: 'gaia:mind', type: :service, credential: :internal } }
             )
+            structured_result(result: result, started: started, context: context, conversation_id: conversation_id,
+                              exchange_id: exchange_id)
+          rescue Legion::LLM::Errors::InvalidRequest, Legion::LLM::Errors::InvalidRoutingContext,
+                 Legion::LLM::Errors::CapabilityUnsupported
+            raise
+          rescue IOError, SystemCallError, Timeout::Error, Legion::JSON::ParseError, Legion::LLM::LLMError => e
+            handle_exception(e, level: :warn, operation: 'gaia.mind.reason')
+            { success: false, reason: e.is_a?(Timeout::Error) ? :timeout : :provider_error }
+          end
+
+          def structured_result(result:, started:, context:, conversation_id:, exchange_id:, **)
             elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
             unless valid_output?(result)
               log.warn("action=structured_response #{context} status=invalid_output duration_ms=#{elapsed}",
@@ -59,13 +77,8 @@ module Legion
                      "model=#{result[:model]} output_bytes=#{result[:raw]&.bytesize}",
                      conv_id: conversation_id, exchange_id: exchange_id, duration_ms: elapsed)
             { success: true, data: result[:data] }
-          rescue Legion::LLM::Errors::InvalidRequest, Legion::LLM::Errors::InvalidRoutingContext,
-                 Legion::LLM::Errors::CapabilityUnsupported
-            raise
-          rescue IOError, SystemCallError, Timeout::Error, Legion::JSON::ParseError, Legion::LLM::LLMError => e
-            handle_exception(e, level: :warn, operation: 'gaia.mind.reason')
-            { success: false, reason: e.is_a?(Timeout::Error) ? :timeout : :provider_error }
           end
+          private :structured_result
 
           def valid_output?(result)
             result.is_a?(Hash) && result[:valid] == true && result[:data].is_a?(Hash)

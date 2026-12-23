@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/executive/goal_management/initiative_claims'
-require 'legion/extensions/agentic/language/settings'
 require 'legion/gaia/mind/partnership'
 require 'legion/gaia/mind/reasoning'
+require 'legion/gaia/mind/turn_preparation'
 require 'legion/logging/helper'
 
 module Legion
@@ -11,45 +11,9 @@ module Legion
     class Mind
       module Conversation
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::TurnPreparation
 
         CONCEPT_OUTCOMES = %w[confirmed rejected corrected forgotten kept].freeze
-
-        def prepare_turn(frame:, identity:, conversation:, exchange:, previous_response: nil, **)
-          params = frame.metadata
-          return unless valid_turn?(identity, conversation, exchange, params[:project])
-          return unless valid_event_key?(params[:event_key])
-
-          return unless readable_turn?(frame.content)
-          return if @store.observed?(identity: identity, event: ['input', conversation, exchange],
-                                     replay_key: params[:event_key])
-          return if legacy_input(identity: identity, conversation: conversation, project: params[:project],
-                                 submitted: params[:submitted_exchange_id])
-
-          recover_exposures(identity: identity)
-          state = @store.read(identity: identity, empty: true)
-          return unless state
-
-          profile = experience(state, params[:project])
-          partner = profile&.partnership
-          return unless partner
-
-          thread = partner.thread(conversation_id: conversation)
-          clarification = linked_question(identity: identity, profile: profile, thread: thread,
-                                          conversation: conversation, state: state, params: params)
-          prior = if clarification
-                    [clarification.delete(:prior)]
-                  else
-                    partner.prior(conversation: thread, content: frame.content)
-                  end
-          reader = Legion::Extensions::Agentic::Language::PartnerInsights.new(
-            content: frame.content, prior: prior, domain: params[:domain], content_type: frame.content_type,
-            previous_response: params[:in_reply_to] && previous_response, source_type: :human_direct,
-            project_context: !params[:project].nil?, clarification: clarification
-          )
-          # A linked correction or withdrawal must be resolved before offering
-          # the affected context in this reply.
-          { reader: reader, revision: partner.revision, conversation: thread, immediate: !prior.empty? }
-        end
 
         def record_concept_feedback(identity:, concept_id:, outcome:, evidence_id:, replacement: nil, project: nil,
                                     confirm: false, **)
@@ -154,18 +118,6 @@ module Legion
 
         private
 
-        def linked_question(identity:, profile:, thread:, conversation:, state:, params:)
-          question = profile.partnership.clarification_context(conversation: thread, reply: params[:in_reply_to])
-          return unless question
-
-          linked = Legion::Gaia::ResponseAttribution.question_delivered?(
-            identity: identity, response_id: params[:in_reply_to], context_key: profile.context[:key],
-            dialogue_scope: state[:history_epoch] || state[:generation], conversation_id: conversation,
-            advisory_id: params[:advisory_id], exchange_id: params[:response_exchange_id], fact_id: question[:fact_id]
-          )
-          question if linked
-        end
-
         def initiative_claims
           @initiative_claims ||= Legion::Extensions::Agentic::Executive::GoalManagement::InitiativeClaims.new(
             store: @store, partnership: method(:work_partnership)
@@ -206,12 +158,6 @@ module Legion
                 (!through || turn[:observations] <= through)
             end.freeze
           end
-        end
-
-        def readable_turn?(content)
-          language = Legion::Settings[:extensions][:agentic][:language][:partner]
-          Legion::Extensions::Agentic::Language.validate_partner!(partner: language)
-          content.is_a?(String) && content.valid_encoding? && content.bytesize <= language[:max_input_bytes]
         end
 
         def stale_view?(view, partner, thread)

@@ -718,7 +718,7 @@ module Legion
         signal.merge!(domain: lesson[:task], context_key: lesson[:scope])
         outcome = record_confirmed_outcome(input_frame: frame, identity: identity, generation: lesson[:generation],
                                            conversation_id: scope[:conversation_id], context_key: lesson[:scope])
-        details = lesson.slice(:task, :interpreted, :history_scope, :history_changed, :withdrawal)
+        details = lesson.slice(:task, :interpreted, :evidence_changes, :history_scope, :history_changed, :withdrawal)
         details[:cognitive_outcome] = outcome
         if trace.is_a?(Hash) && trace.key?(:stored)
           details[:interaction_trace] = trace.slice(:stored, :durable, :pending, :reason)

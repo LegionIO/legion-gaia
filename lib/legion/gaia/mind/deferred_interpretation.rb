@@ -69,7 +69,10 @@ module Legion
             learn_interpretation(profile: profile, token: token, key: key, insights: interpretation[:turn], mode: mode)
           end
           if result[:recorded]
-            log.info("[gaia] #{context} status=recorded execution=deferred")
+            log.info do
+              "[gaia] #{context} status=recorded execution=deferred " \
+                "evidence_changes=#{result[:evidence_changes].inspect}"
+            end
           elsif result[:reason] == :duplicate
             log.debug { "[gaia] #{context} status=duplicate" }
           else
@@ -239,6 +242,7 @@ module Legion
             "[gaia] action=stage_interpretation mode=#{mode} event_id=#{token} scope=#{context[:key]} " \
               "signals=#{turn[:signals].size} preferences=#{turn[:preferences].size} concepts=#{turn[:concepts].size}"
           end
+          evidence = profile.partner_evidence
           profile.apply_choices(turn: turn, token: token, offset: key[:signals].size)
           profile.partnership.learn(turn: turn, conversation: key[:conversation], token: token,
                                     imprint: profile.imprint)
@@ -250,11 +254,8 @@ module Legion
           summary = context.fetch(:understanding)
           summary[:fallback] -= 1
           summary[:interpreted] += 1
-          if context[:last_inputs].last[:id] == token
-            summary[:status] = 'interpreted'
-            summary[:reason] = nil
-          end
-          { recorded: true }
+          summary.merge!(status: 'interpreted', reason: nil) if context[:last_inputs].last[:id] == token
+          { recorded: true, evidence_changes: profile.evidence_changes(previous: evidence) }
         end
       end
     end

@@ -127,6 +127,55 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
 
     after { Legion::Gaia::BondRegistry.reset! }
 
+    it 'marks exactly one chat attempt with the actual prompt bytes and reply correlation before calling' do
+      request = intent.merge(exchange_id: 'turn-1', trigger: { reason: :insight, content: 'Café 雪' })
+      marker = nil
+      expect(dispatcher.log).to receive(:unknown).once.ordered do |message, **fields|
+        marker = message
+        expect(fields).to include(conv_id: 'room', exchange_id: 'turn-1', channel: :teams, reason: :insight)
+      end
+      expect(Legion::LLM).to receive(:chat).once.ordered do |message:, **|
+        expect(message.bytesize).to be > message.length
+        expect(marker).to start_with('action=gaia_llm_call source=legion-gaia operation=proactive_reply ' \
+                                     "api=chat input_bytes=#{message.bytesize} ")
+        expect(marker).to include('channel=teams', 'reason=insight', 'conversation_id=room')
+        expect(marker).not_to include(request[:trigger][:content])
+        response
+      end
+      expect(dispatcher.dispatch_with_gate(intent: request)).to include(dispatched: true, content: 'Hello!')
+    end
+
+    it 'marks the attempted call even when the reply is incomplete and omits an absent exchange' do
+      expect(dispatcher.log).to receive(:unknown).once do |message, **fields|
+        expect(message).to include('action=gaia_llm_call', 'conversation_id=room')
+        expect(message).not_to include('exchange_id=')
+        expect(fields).not_to have_key(:exchange_id)
+      end
+      allow(Legion::LLM).to receive(:chat).and_return(response.with(stop: { reason: :max_tokens }))
+      expect(dispatcher.dispatch_with_gate(intent: intent)).to include(dispatched: false, reason: :no_content)
+      expect(adapter).not_to have_received(:deliver)
+    end
+
+    it 'does not mark a request without a trigger reason' do
+      expect(dispatcher.log).not_to receive(:unknown)
+      expect(dispatcher.dispatch_with_gate(intent: intent.merge(trigger: {}))).to include(reason: :no_content)
+      expect(Legion::LLM).not_to have_received(:chat)
+    end
+
+    it 'does not mark a reply withheld by the notification gate' do
+      allow(gate).to receive(:evaluate).and_return(:withheld)
+      expect(dispatcher.log).not_to receive(:unknown)
+      expect(dispatcher.dispatch_with_gate(intent: intent)).to include(reason: :withheld)
+      expect(Legion::LLM).not_to have_received(:chat)
+    end
+
+    it 'marks queued composition once and does not mark the later delivery' do
+      expect(dispatcher.log).to receive(:unknown).once
+      expect(dispatcher.queue_intent(intent: intent)).to include(queued: true)
+      expect(dispatcher.process_pending).to contain_exactly(include(delivered: true, content: 'Hello!'))
+      expect(Legion::LLM).to have_received(:chat).once
+    end
+
     it 'delivers when allowed and charges exactly one confirmed reply' do
       result = dispatcher.dispatch_with_gate(intent: intent)
       expect(result).to include(dispatched: true, channel_id: :teams, delivery_id: 'native-1')
@@ -140,6 +189,7 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
     end
 
     it 'keeps completed message text unchanged and skips generation' do
+      expect(dispatcher.log).not_to receive(:unknown)
       text = "  The requested check finished.\n"
       expect(dispatcher.dispatch_with_gate(intent: intent.merge(content: text))).to include(content: text)
       expect(adapter).to have_received(:deliver).with(hash_including(rendered_content: text))
@@ -147,6 +197,7 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
     end
 
     it 'blocks before generation when the personal limit is reached' do
+      expect(dispatcher.log).not_to receive(:unknown)
       3.times do |index|
         dispatcher.record_dispatch!(identity: 'owner', channel_id: :teams, delivery_id: "receipt-#{index}")
       end
@@ -175,6 +226,7 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
     end
 
     it 'never sends the local prompt when the model runtime is stopped' do
+      expect(dispatcher.log).not_to receive(:unknown)
       allow(Legion::LLM).to receive(:started?).and_return(false)
       expect(dispatcher.dispatch_with_gate(intent: intent)).to include(reason: :no_content)
       expect(Legion::LLM).not_to have_received(:chat)
@@ -226,6 +278,7 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
     end
 
     it 'refuses a blocked owner before rendering or generation' do
+      expect(dispatcher.log).not_to receive(:unknown)
       Legion::Gaia::BondRegistry.record_bond_state!(identity: 'owner', state: :revoked)
       expect(dispatcher.dispatch_with_gate(intent: intent)).to include(dispatched: false)
       expect(Legion::LLM).not_to have_received(:chat)
