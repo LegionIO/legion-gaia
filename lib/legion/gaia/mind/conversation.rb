@@ -15,6 +15,8 @@ module Legion
         include Legion::Gaia::Mind::TurnPreparation
 
         CONCEPT_OUTCOMES = %w[confirmed rejected corrected forgotten kept].freeze
+        WORK_REQUIREMENTS = %i[technical_question technical_target technical_revision
+                               verification verification_revision].freeze
 
         def record_concept_feedback(identity:, concept_id:, outcome:, evidence_id:, replacement: nil, project: nil,
                                     confirm: false, **)
@@ -53,16 +55,21 @@ module Legion
 
         def reserve_work(operation: nil, **, &)
           claim = initiative_claims.reserve_work(operation: operation, **, &)
-          return claim unless operation&.dig(:research) && claim&.dig(:step, :stage) == 'work'
+          return claim unless claim && operation
 
-          # The local outcome read happens after the lease transaction closes.
-          check = technical_check(claim: claim)
-          return claim unless check
-
-          log.debug { "[gaia] action=goal_question operation_id=#{claim[:operation_id]} source=mind_growth" }
-          target = check.fetch(:receipts).slice(:runner_class, :function)
-          claim.merge(technical_question: check.fetch(:question), technical_target: target,
-                      technical_revision: @store.digest(parts: check))
+          requirements = Legion::Gaia::Mind::GoalContext.work_requirements(
+            store: @store, claim: claim, research: operation[:research]
+          )
+          if requirements[:technical_question]
+            log.debug { "[gaia] action=goal_question operation_id=#{claim[:operation_id]} source=mind_growth" }
+          end
+          if requirements[:verification]
+            log.info do
+              "[gaia] action=goal_verification operation_id=#{claim[:operation_id]} source=apollo " \
+                "stage=#{claim.dig(:step, :stage)} requirement=#{requirements[:verification]}"
+            end
+          end
+          claim.merge(requirements)
         end
 
         def current_work?(claim:, **) = initiative_claims.current_work?(claim: claim, **)
@@ -134,12 +141,12 @@ module Legion
         end
 
         def finish_work(claim:, response:, now: Time.now.to_i, **, &)
-          if claim.is_a?(Hash) && claim.key?(:technical_question)
-            check = technical_check(claim: claim)
-            unless check && check[:question] == claim[:technical_question] &&
-                   check[:receipts].slice(:runner_class, :function) == claim[:technical_target] &&
-                   @store.digest(parts: check) == claim[:technical_revision]
-              log.debug { "[gaia] action=goal_question operation_id=#{claim[:operation_id]} status=stale" }
+          if claim.is_a?(Hash)
+            current = Legion::Gaia::Mind::GoalContext.work_requirements(
+              store: @store, claim: claim, research: claim.key?(:technical_question)
+            )
+            unless current == claim.slice(*WORK_REQUIREMENTS)
+              log.debug { "[gaia] action=goal_requirements operation_id=#{claim[:operation_id]} status=stale" }
               return
             end
           end
@@ -147,13 +154,6 @@ module Legion
         end
 
         private
-
-        def technical_check(claim:, **)
-          need = claim.dig(:request, :input, :need)
-          return unless need && claim[:operation_id]
-
-          Legion::Gaia::Mind::GoalContext.technical_question(need: need)
-        end
 
         def initiative_claims
           @initiative_claims ||= Legion::Extensions::Agentic::Executive::GoalManagement::InitiativeClaims.new(

@@ -378,6 +378,23 @@ remote node, remote agent and capability in `extensions.mesh.goal_providers`.
 The list is empty by default. Checking it sends no work to a peer. A reviewed
 preference still takes precedence.
 
+If the only approved specialist for a chosen approach leaves, the scheduled
+worker checks whether Apollo knows another expert on that exact topic.
+For a confirmed loss, the draft must include an independent way to check
+the result. The reviewer must quote that passage separately. For example,
+the rehearsal checklist could ask the musician to compare the packed
+equipment against a second inventory. That suggestion earns no credit for
+actually doing the check.
+
+Only a recent Mesh departure and matching shared expertise qualify.
+A missed heartbeat, unrelated topic or missing data connection leaves
+the ordinary review in place. A rejoin or changed assessment before
+commit invalidates the pending answer. These checks use the existing
+draft and review calls and do not change the person's preferences.
+Once a draft requires the separate citation, that requirement follows
+the draft through retries and restarts even after the departure expires.
+It does not carry over to another draft.
+
 Technical checks and human ratings answer different questions. A checklist
 can pass every check and still be unhelpful. When that keeps happening on
 related topics, Mind Growth can recommend an untried alternative using
@@ -646,7 +663,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | Provider | Supported behavior |
 |----------|--------------------|
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
-| `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions and passage selection |
+| `legion-apollo 0.5.15`, `lex-apollo 0.4.56`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions, passage selection and sole-expert checks |
 | `lex-agentic-memory 0.2.8`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
@@ -660,7 +677,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `legion-llm 0.16.86`, `lex-llm 0.8.14` | Authenticated turn ingestion, delivered conversation context, scoped draft checks, structured inference and provider routing |
 
 PR checks install published dependencies from RubyGems. CI and the dependency
-scan use the same 22 companion revisions under `.ci-dependencies`, including
+scan use the same 23 companion revisions under `.ci-dependencies`, including
 `legion-llm 0.16.88` and `lex-llm 0.8.14`.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.

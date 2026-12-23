@@ -4,6 +4,8 @@ require 'legion/extensions/agentic/attention/helpers/references'
 require 'legion/extensions/agentic/executive/goal_management/helpers/pursuit'
 require 'legion/extensions/agentic/learning/outcome_listener/helpers/initiative_attempts'
 require 'legion/extensions/agentic/self/initiative'
+require 'legion/extensions/apollo/helpers/reference_evidence'
+require 'legion/extensions/apollo/runners/expertise'
 require 'legion/extensions/coldstart/helpers/imprint'
 require 'legion/extensions/knowledge/helpers/local_reference'
 require 'legion/extensions/mesh/helpers/registry'
@@ -22,6 +24,26 @@ module Legion
 
         class << self
           include Legion::Logging::Helper
+
+          # WorkCycle keeps the exact leased request. Only an admitted worker
+          # reads these sources, outside the owner's reservation and commit.
+          def work_requirements(store:, claim:, research:, **)
+            return {} unless claim[:operation_id] && %w[work verify].include?(claim.dig(:step, :stage))
+
+            input = claim.dig(:request, :input)
+            return {} unless input.is_a?(Hash) && input[:need].is_a?(Hash)
+
+            requirements = departure_check(requester: store.agent_id, capability: input[:approach],
+                                           topic: input[:need][:topic])
+            return requirements unless research && input[:stage] == 'work'
+
+            check = technical_question(need: input[:need])
+            return requirements unless check
+
+            target = check.fetch(:receipts).slice(:runner_class, :function)
+            requirements.merge(technical_question: check.fetch(:question), technical_target: target,
+                               technical_revision: store.digest(parts: check))
+          end
 
           # A failing capability may inform an existing task. The aggregate
           # cannot establish that this person used it or wanted a new goal.
@@ -44,6 +66,23 @@ module Legion
           end
 
           private
+
+          def departure_check(requester:, capability:, topic:, **)
+            return {} unless Legion::Gaia.private_capability?(capability: :mesh, additional: [:pursue])
+
+            registry = Legion::Extensions::Mesh::Helpers::Registry.instance
+            lookup = { requester: requester, capability: capability }
+            transition = registry.goal_departure(**lookup)
+            return {} unless transition
+
+            digest = Legion::Extensions::Apollo::Helpers::ReferenceEvidence.topic_digest(topic: topic)
+            risk = Legion::Extensions::Apollo::Runners::Expertise.departure_risk(
+              transition: transition, topic_digest: digest, **lookup, &registry.method(:goal_departure)
+            )
+            return {} unless risk == { transition_id: transition.fetch(:transition_id), action: :verify_alternative }
+
+            { verification: risk[:action], verification_revision: risk[:transition_id] }
+          end
 
           # Match an operation and its owner separately. A common verb such
           # as "retrieve" by itself cannot select a different extension's work.

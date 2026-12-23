@@ -1451,6 +1451,116 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(Legion::JSON.dump(requests)).not_to include('Private cabinet', grant[:document_id])
   end
 
+  context 'when a permitted specialist leaves during a goal' do
+    let(:registry) { Legion::Extensions::Mesh::Helpers::Registry.new }
+    let(:rule) do
+      { requester: agent, node: 'remote', agent_id: 'rehearsal-specialist', capability: 'diagnostic_questions' }
+    end
+    let(:peer) do
+      rule.slice(:agent_id, :node).merge(generation: 1, status: 'online', capabilities: [rule[:capability]])
+    end
+    let(:other_check) { '☐ ¿Se ha comparado el inventario con una segunda lista de material antes de salir?' }
+    let(:sole_expert) { { present: true } }
+    let(:lookups) { [] }
+
+    around do |example|
+      config = { client_name: 'local', enabled: true, goal_providers: [rule] }
+      Legion::Settings.with_overlay(extensions: { mesh: config }) { example.run }
+    end
+
+    before do
+      allow(Legion::Extensions::Mesh::Helpers::Registry).to receive(:instance).and_return(registry)
+      allow(Legion::Extensions::Apollo::Runners::Expertise).to receive(:departure_risk) do |transition:, topic_digest:,
+                                                                                           **query, &lookup|
+        expect(db.in_transaction?).to be(false)
+        expect(query).to eq(rule.slice(:requester, :capability))
+        expect(topic_digest).to eq(Digest::SHA256.hexdigest('cañas del oboe'))
+        expect(lookup.call(**query)).to eq(transition)
+        lookups << transition.fetch(:transition_id)
+        { action: :verify_alternative, transition_id: transition[:transition_id] } if sole_expert[:present]
+      end
+      expect(registry.merge_peer(peer: peer, seen_at: Time.now.utc)).to be(true)
+      expect(teach).to include(approach: rule[:capability])
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :planned)
+      registry.unregister_agent(rule[:agent_id])
+      expect(lookups).to be_empty
+    end
+
+    it 'adds a cited alternative on the existing draft and review without creating a personal preference' do
+      examples[:work][:body] += "\n#{other_check}"
+      examples[:verify][:alternative_quotes] = [other_check]
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :drafted)
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :ready)
+      expect(lookups.size).to eq(4)
+      expect(lookups.uniq.size).to eq(1)
+      steps = requests.select { |row| row.key?(:stage) }
+      expect(steps.map { |row| row[:stage] }).to eq(%w[plan work verify])
+      expect(steps.map { |row| row[:verification] }).to eq([nil, 'verify_alternative', 'verify_alternative'])
+      expect(Legion::JSON.dump([requests, report])).not_to include(rule[:agent_id], lookups.first)
+      expect(report[:observations]).to eq(2)
+      expect(report[:preferences]).to be_empty
+      expect(report[:pursuits].first[:artifact][:evidence_ids]).to eq(report[:concepts].first[:evidence_ids])
+      expect(registry.messages).to be_empty
+      restart
+      say(name: :leaving)
+      expect(items(name: :leaving).map { |item| item[:text] }.join).to include(other_check)
+    end
+
+    it 'preserves the ordinary review when Apollo has no matching sole expert' do
+      sole_expert[:present] = false
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :drafted)
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :ready)
+      expect(requests).not_to include(hash_including(verification: 'verify_alternative'))
+      expected = examples[:work].merge(evidence_ids: report[:concepts].first[:evidence_ids])
+      expect(report[:pursuits].first[:artifact]).to eq(expected)
+    end
+
+    it 'declines a favorable review that cites an alternative absent from the draft' do
+      examples[:verify][:alternative_quotes] = [other_check]
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :drafted)
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :retry)
+      expect(report[:selected_pursuit]).to include(stage: 'verify', verified: false)
+      expect(report[:pursuits].first).not_to have_key(:artifact)
+    end
+
+    it 'still requires a quotation for the same draft when a restart clears the departure' do
+      examples[:work][:body] += "\n#{other_check}"
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :drafted)
+      expect(lookups.size).to eq(2)
+      service = Legion::Extensions::Mesh::Helpers::Registry
+      allow(service).to receive(:instance).and_return(service.new)
+      restart
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :retry)
+      expect(requests.last).to include(stage: 'verify', verification: 'verify_alternative')
+      expect(lookups.size).to eq(2)
+      expect(report[:pursuits].first).not_to have_key(:artifact)
+
+      store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+      due = store.read(identity: person).dig(:contexts, 0, :work_due)
+      allow(Time).to receive(:now).and_return(Time.at(due + 1))
+      examples[:verify][:alternative_quotes] = [other_check]
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :ready)
+      expect(report[:pursuits].first[:artifact][:body]).to include(other_check)
+    end
+
+    it 'rejects the in-flight draft on rejoin' do
+      callbacks[:work] = -> { registry.merge_peer(peer: peer.merge(generation: 2), seen_at: Time.now.utc) }
+      expect(IndividualityDemo.idle_tick[:initiative]).to be_nil
+      expect(requests.last[:verification]).to eq('verify_alternative')
+      expect(report[:selected_pursuit]).to include(stage: 'work', verified: false)
+    end
+
+    [true, false].each do |initial|
+      it "withholds the draft when the sole expert assessment changes from #{initial} before commit" do
+        sole_expert[:present] = initial
+        callbacks[:work] = -> { sole_expert[:present] = !initial }
+        expect(IndividualityDemo.idle_tick[:initiative]).to be_nil
+        expect(report[:selected_pursuit]).to include(stage: 'work', verified: false)
+        expect(report[:pursuits].first).not_to have_key(:artifact)
+      end
+    end
+  end
+
   context 'when the owner opted in to occasional clarification' do
     around do |example|
       Legion::Settings.with_overlay(gaia: { learning: { ask_for_confirmation: true } }) { example.run }
