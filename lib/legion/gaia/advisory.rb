@@ -130,7 +130,8 @@ module Legion
         if Array(context[:items]).any?
           advisory[:partner_context_items] = context[:items].each_with_index.map do |item, index|
             id = "#{advisory_id}:context:#{index}"
-            links = item.slice(:fact_id, :goal_id, :kind, :topic_key, :decision, :support_key, :notice_id)
+            links = item.slice(:fact_id, :goal_id, :kind, :topic_key, :decision,
+                               :support_key, :notice_id, :inquiry_digest)
             selected[:adjustments] << links.merge(
               adjustment_id: id, source: :mind, field: 'context', scope: context[:scope]
             )

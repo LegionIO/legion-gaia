@@ -68,7 +68,7 @@ module Legion
             proposal = nil
             event = nil
           end
-          receipt = dream_receipt(dream: dream, entry: entry, proposal: proposal)
+          receipt = dream_receipt(dream: dream, entry: entry, proposal: proposal, profile: profile)
           result = @store.update(identity: identity, event: event) do |live, _|
             target = live[:contexts].find { |row| row[:key] == context_key }
             valid = current_review?(live: live, state: state, profile: profile, target: target, grants: revisions)
@@ -78,13 +78,7 @@ module Legion
           end
 
           if result[:recorded]
-            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(1)
-            log.info do
-              goal = " goal_id=#{proposal[:goal_id]}" if proposal
-              "[gaia] action=commit_review scope=#{context_key} source=#{receipt[:source]} " \
-                "disposition=#{receipt[:disposition]} categories=#{receipt[:fingerprints].size} " \
-                "elapsed_ms=#{elapsed_ms}#{goal}"
-            end
+            log_review(context_key: context_key, receipt: receipt, proposal: proposal, started: started)
           else
             log.debug do
               "[gaia] action=commit_review scope=#{context_key} status=skipped reason=#{result[:reason] || :stale}"
@@ -94,6 +88,16 @@ module Legion
         end
 
         private
+
+        def log_review(context_key:, receipt:, proposal:, started:, **)
+          elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(1)
+          log.info do
+            goal = " goal_id=#{proposal[:goal_id]}" if proposal
+            "[gaia] action=commit_review scope=#{context_key} source=#{receipt[:source]} " \
+              "disposition=#{receipt[:disposition]} categories=#{receipt[:fingerprints].size} " \
+              "learning_goal=#{receipt[:inquiry] ? 'prepared' : 'unchanged'} elapsed_ms=#{elapsed_ms}#{goal}"
+          end
+        end
 
         def current_review?(live:, state:, profile:, target:, grants:, **)
           target == profile.context && live[:history_epoch] == state[:history_epoch] &&
@@ -146,11 +150,18 @@ module Legion
           end
         end
 
-        def dream_receipt(dream:, entry:, proposal:)
+        def dream_receipt(dream:, entry:, proposal:, profile:, **)
           receipt = dream.slice(:scope, :revision).merge(fingerprints: entry[:fingerprints],
                                                          source: entry[:source].to_s,
                                                          disposition: proposal ? 'proposed' : 'reviewed')
           receipt[:narrative] = entry[:narrative] if eligible_narration?(text: entry[:narrative])
+          if dream[:inquiry] && receipt[:narrative] && entry[:inquiry]
+            receipt[:inquiry] = profile.partnership.reviewed_inquiry(
+              target: dream[:inquiry], receipt: receipt, proposal: entry[:inquiry]
+            )
+          end
+          return receipt if dream[:inquiry] && !receipt[:inquiry]
+
           if dream[:settled]
             expected = dream[:evidence].transform_values { |items| @store.digest(parts: items) }
             receipt[:settled] = dream[:settled] if expected == entry[:fingerprints]
@@ -168,7 +179,8 @@ module Legion
           row[:settled] = receipt[:settled] if receipt[:settled]
           entry = receipt.slice(*Legion::Gaia::Mind::DreamReview::REVIEW_FIELDS)
           entry[:at] = clock[:last_dream_completed_at]
-          reviews = append_review!(context: context, entry: entry, narrative: receipt[:narrative])
+          reviews = append_review!(context: context, entry: entry, narrative: receipt[:narrative],
+                                   inquiry: receipt[:inquiry])
           if proposal
             return { recorded: false } unless reviews.last == entry
 
@@ -190,46 +202,6 @@ module Legion
           pending = context.slice(:pending_release_check, :pending_removals, :suspended_removals, :question, :work_due)
           cutoff = goal&.slice(:id, :revision, :evidence_ids, :deadline)
           @store.digest(parts: [scope, profile.partnership.revision, cutoff, evidence, pending])
-        end
-
-        def dream_preview(profile:, plan:, report:, prior:, preview:, generation:, **)
-          if settled_review?(profile: profile, plan: plan, report: report)
-            if prior&.dig(:settled) == preview[:revision]
-              return preview.slice(:identity, :scope).merge(evidence: {}, unchanged: true)
-            end
-
-            preview[:settled] = preview[:revision]
-          end
-          history = review_history(context: profile.context, scope: preview[:scope])
-          preview[:prior_fingerprints] = history.last&.fetch(:fingerprints) || {}
-          preview[:prior_narrations] = previous_narrations(context: profile.context, history: history)
-          cue = source_cue(goal: plan[:selected], schedule: prior, generation: generation)
-          preview[:memory_cue] = cue if cue
-          preview
-        end
-
-        # Only direct agenda observations carry an input token and signal
-        # index. A forecast, a technical result or a journal cannot supply one.
-        def source_cue(goal:, schedule:, generation:, **)
-          return unless goal && goal[:status] == 'active' && schedule&.dig(:conversation)
-
-          ids = goal[:evidence_ids].filter_map { |id| id[/\A([a-f0-9]{64})\.\d+\z/, 1] }.uniq
-          return if ids.empty?
-
-          { conversation: schedule[:conversation], generation: generation, events: ids }
-        end
-
-        def review_held?(context:, **)
-          context[:pending_removals]&.any? || context[:suspended_removals]&.any?
-        end
-
-        def settled_review?(profile:, plan:, report:, **)
-          context = profile.context
-          return false if context[:pending] || context[:pending_release_check] || context[:question]
-          return false if review_held?(context: context) || report[:hypotheses].any?
-          return false if plan[:goals].any? { |goal| Legion::Gaia::Mind::Agenda::OPEN.include?(goal[:status]) }
-
-          report[:pursuits].none? { |goal| %w[active ready].include?(goal[:status]) }
         end
 
         def dream_review(profile:, goal:, owner:, evidence:, pursue:, **)

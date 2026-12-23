@@ -262,6 +262,7 @@ module Legion
 
           results = dream_selection(reflection: prior[:dream_reflection])
           evidence = dream[:evidence]
+          inquiry = evidence[:hypotheses].first if dream[:inquiry] && evidence[:hypotheses]&.one?
         else
           results = prior.slice(:agenda_formation, :contradiction_resolution, :dream_reflection)
           summaries = memory_traces(result: prior[:memory_audit]).filter_map do |trace|
@@ -277,7 +278,9 @@ module Legion
         return { skip: true, reason: :no_dream_content } if current.empty?
         return { dream_results: { evidence: current }, enhance: context[:identity].nil? } if phase == :dream_reflection
 
-        { tick_results: results.slice(:dream_reflection), cognitive_state: { source: :dream, evidence: current },
+        state = { source: :dream, evidence: current }
+        state[:inquiry] = inquiry if inquiry
+        { tick_results: results.slice(:dream_reflection), cognitive_state: state,
           dream_scope: dream&.dig(:scope) }
       end
 

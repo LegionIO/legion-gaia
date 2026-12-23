@@ -325,6 +325,35 @@ interest in a topic. It cannot confirm an unseen claim or authorize new work.
 Set `gaia.learning.ask_for_confirmation` or `gaia.learning.show_milestones`
 to `false` to suppress the respective items. Restart preserves that choice.
 
+### Learning from uncertainty
+
+When several observations need confirmation, GAIA considers the strongest
+eligible one first. Ties favor the most recent observation. Unrelated or
+conflicting material cannot supply the evidence for that question.
+GAIA can use the same narration call to state what she needs to learn,
+form an open question in the partner's language and name a result that
+would change her mind. The owner sees this under `activity.learning_goal`
+in `GET /api/gaia/mind` and in `legionio ai gaia mind`.
+
+For example, a musician mentions that nobody checked for spare reeds
+before rehearsal. GAIA may want to learn whether that check is useful
+every time or only in some venues. She can ask how the musician prepares
+for rehearsal when that subject next comes up. An answer about dinner
+gets no such question.
+
+| Status | What GAIA does next |
+| --- | --- |
+| `prepared` | Wait for a relevant human turn. Recheck the same evidence, project, social policy and current question limits. |
+| `asked` | Wait for a reply to the exact delivered question. A skipped line or interrupted response gets no credit. |
+| `awaiting_evidence` | Look for an independent observation or a correction before changing the partner model. |
+
+The goal carries a `concept_id` and an evidence count. A dream or an
+affirmative alone cannot establish a preference or start an Executive task.
+The question survives restart with the review that earned it. A correction,
+withdrawal or change of supporting evidence invalidates it. Set
+`extensions.agentic.language.narrator.dream_inquiry_bytes` to limit each
+field, or to zero to disable this part of a review.
+
 ### Choosing a goal and its next step
 
 When two needs have equal priority, an approved local reference can break the tie.
@@ -590,21 +619,21 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 |----------|--------------------|
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions and passage selection |
-| `lex-agentic-memory 0.2.7`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
+| `lex-agentic-memory 0.2.8`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.18`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual interpretation, semantic review and answer context |
+| `lex-agentic-language 0.1.20`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, semantic review and answer context |
 | `lex-agentic-learning 0.1.17`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.9`, `lex-agentic-homeostasis 0.1.12` | Goal selection, execution, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.14`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries, changes to conversation limits and durable containment |
-| `legion-llm 0.16.85`, `lex-llm 0.8.12` | Authenticated turn ingestion, delivered conversation context, scoped draft checks, structured inference and provider routing |
+| `legion-llm 0.16.86`, `lex-llm 0.8.14` | Authenticated turn ingestion, delivered conversation context, scoped draft checks, structured inference and provider routing |
 
 PR checks install published dependencies from RubyGems. CI and the dependency
-scan use the same 21 companion revisions under `.ci-dependencies`, including
-`legion-llm 0.16.85`.
+scan use the same 22 companion revisions under `.ci-dependencies`, including
+`legion-llm 0.16.86` and `lex-llm 0.8.14`.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.

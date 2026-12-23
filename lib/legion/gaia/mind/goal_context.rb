@@ -133,14 +133,18 @@ module Legion
           )
           options = facts.flat_map { |fact| approaches.fetch(fact[:kind]) }.uniq.sort
           available = options.select { |method| available?(method: method) }
-          evidence = facts.map do |fact|
-            [fact[:id], fact[:confidence], fact[:evidence_ids].sort, matching_revisions(fact: fact)]
-          end
+          evidence = facts.map { |fact| eligibility_evidence(fact: fact) }
           @store.digest(parts: [@scope, reference_scope, evidence.sort_by(&:first), available, policy,
                                 agentic[:self][:initiative], Legion::Settings[:gaia][:learning][:ask_for_confirmation]])
         end
 
         private
+
+        def eligibility_evidence(fact:, **)
+          parts = [fact[:id], fact[:confidence], fact[:evidence_ids].sort, matching_revisions(fact: fact)]
+          parts << fact[:support_ids].sort if fact.key?(:support_ids)
+          parts
+        end
 
         # A blocked draft leaves an attempt but no grade in Self's scores.
         # Check both approaches against Learning's scoped execution history.

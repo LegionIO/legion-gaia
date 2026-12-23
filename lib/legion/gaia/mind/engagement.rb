@@ -2,6 +2,7 @@
 
 require 'legion/extensions/agentic/social/initiative'
 require 'legion/gaia/mind/clarification'
+require 'legion/gaia/mind/learning_goal'
 require 'legion/gaia/mind/withdrawal'
 require 'legion/logging/helper'
 
@@ -13,6 +14,7 @@ module Legion
       module Engagement
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::Clarification
+        include Legion::Gaia::Mind::LearningGoal
         include Legion::Gaia::Mind::Withdrawal
 
         OFFLINE = %w[unavailable provider_error provider_missing disabled busy timeout invalid_output invalid_request

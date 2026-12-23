@@ -30,12 +30,13 @@ module Legion
 
           decision = choice[:supported] ? 'reference' : 'hypothesis'
           { kind: 'clarification', fact_id: choice[:id], topic_key: choice[:domain], decision: decision,
-            support_key: choice[:support_key], text: question_text(candidate: choice) }.compact
+            support_key: choice[:support_key] }.compact.merge(question_content(candidate: choice))
         end
 
         def clarification_context(conversation:, reply:, **)
           question = @context[:question]
-          return unless matching_question?(question: question, conversation: conversation, reply: reply)
+          match = matched_question(question: question, conversation: conversation, reply: reply)
+          return unless match
 
           language = Legion::Settings[:extensions][:agentic][:language][:partner]
           attention = Legion::Settings[:extensions][:agentic][:attention][:references]
@@ -47,7 +48,7 @@ module Legion
           # The delivered subject is the only antecedent in this request.
           fact = find_concept(question[:fact_id])
           prior = fact.slice(:id, :kind, :scope, :topic, :value, :source, :cues).merge(same_thread: true)
-          question.slice(:fact_id, :decision).merge(delivered: true, prior: prior)
+          question.slice(:fact_id, :decision).merge(delivered: true, prior: prior, **match)
         end
 
         def record_question!(item:, conversation:, reply:, **)
@@ -55,8 +56,12 @@ module Legion
 
           row = find_concept(item[:fact_id])
           contact(row, 'asked')
+          # Keep the existing reply digest for generic offers. A reviewed
+          # inquiry can only match a response to that exact question.
+          parts = [@scope, reply]
+          parts << item[:inquiry_digest] if item[:inquiry_digest]
           @context[:question] = item.slice(:fact_id, :topic_key, :decision, :support_key).merge(
-            conversation: conversation, reply: @store.digest(parts: [@scope, reply]),
+            conversation: conversation, reply: @store.digest(parts: parts),
             dialogue_scope: @state[:history_epoch] || @state[:generation]
           )
           { recorded: true }
@@ -173,19 +178,26 @@ module Legion
         def current_subject?(item:)
           row = find_concept(item[:fact_id])
           return false unless row && !held?(row[:id]) && topic_digest(row) == item[:topic_key]
+
+          if item[:inquiry_digest]
+            return false unless item[:decision] == 'hypothesis'
+
+            return inquiry_question(row: row)&.fetch(:inquiry_digest) == item[:inquiry_digest]
+          end
           return row[:reason] == 'needs_confirmation' if item[:decision] == 'hypothesis'
           return false unless item[:decision] == 'reference' && !row[:reason] && item[:support_key]
 
           support_key(fact: row) == item[:support_key]
         end
 
-        def matching_question?(question:, conversation:, reply:)
-          return false unless question && questions_enabled? && question[:conversation] == conversation
-          return false unless Legion::Gaia::Mind::Store.valid_id?(value: reply)
-          return false unless question[:reply] == @store.digest(parts: [@scope, reply])
-          return false unless question[:dialogue_scope] == (@state[:history_epoch] || @state[:generation])
+        def matched_question(question:, conversation:, reply:, **)
+          return unless question && questions_enabled? && question[:conversation] == conversation
+          return unless Legion::Gaia::Mind::Store.valid_id?(value: reply)
+          return unless question[:dialogue_scope] == (@state[:history_epoch] || @state[:generation])
+          return unless current_subject?(item: question)
+          return {} if question[:reply] == @store.digest(parts: [@scope, reply])
 
-          current_subject?(item: question)
+          inquiry_reply(question: question, reply: reply)
         end
 
         def answer_question!(turn:, conversation:, reply:)
@@ -197,7 +209,7 @@ module Legion
             @context.delete(:question)
             return
           end
-          return unless matching_question?(question: question, conversation: conversation, reply: reply)
+          return unless matched_question(question: question, conversation: conversation, reply: reply)
 
           answer = turn[:clarification]
           return unless %w[confirmed declined dismissed withdrawn].include?(answer)
@@ -217,8 +229,8 @@ module Legion
           if question[:decision] == 'reference'
             @context[:reference_choice] = question.slice(:fact_id, :support_key).merge(use_reference: accepted)
           else
-            # The generic line did not display a proposed fact or its value.
-            # Only independent human evidence can corroborate that fact.
+            # An answer to a question shows interest. Only independent human
+            # evidence can corroborate a tentative interpretation.
             @context[:clarification_interest] = { fact_id: question[:fact_id], interested: accepted }
           end
         end

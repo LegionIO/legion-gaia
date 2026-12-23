@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
 require 'legion/gaia/visible_growth'
 require 'legion/logging/helper'
 
@@ -17,6 +18,23 @@ module Legion
           return unless !current.loading && proposal && proposal[:selection]
 
           copy(value: proposal[:selection].merge(proposal.slice(:conversation_id, :exchange_id)))
+        end
+
+        # Only the exact wording on a live proposal can leave the host. The
+        # executor separately rechecks authorization and evidence freshness.
+        def inquiry_selected?(identity:, conversation_id:, context_key:, advisory_id:, selection:, text:, **)
+          snapshot = @journal.get
+          return false if snapshot.loading || !text.is_a?(String) || !text.valid_encoding?
+
+          proposal = snapshot.owners.dig(identity.to_s, :proposals, advisory_id)
+          return false unless proposal&.dig(:dialogue_scope) && proposal.dig(:selection, :revision)
+          return false unless proposal.dig(:selection, :agent_id) == Legion::Gaia.agent_id
+          return false unless proposal[:context_key] == context_key && proposal[:conversation_id] == conversation_id
+
+          prompt = visible_prompt(proposal: proposal)
+          return false unless prompt && prompt == selection && prompt[:kind] == 'clarification'
+
+          prompt[:decision] == 'hypothesis' && prompt[:inquiry_digest] == Digest::SHA256.hexdigest(text)
         end
 
         # Scope, dialogue and live prompt eligibility are checked separately.

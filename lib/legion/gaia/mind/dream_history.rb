@@ -40,6 +40,48 @@ module Legion
 
         private
 
+        def dream_preview(profile:, plan:, report:, prior:, preview:, generation:, **)
+          target = preview[:inquiry]
+          goal = target || profile.partnership.learning_goal(report: report)
+          if settled_review?(profile: profile, plan: plan, report: report, inquiry: goal)
+            if !target && prior&.dig(:settled) == preview[:revision]
+              return preview.slice(:identity, :scope).merge(evidence: {}, unchanged: true)
+            end
+
+            preview[:settled] = preview[:revision]
+          end
+          history = review_history(context: profile.context, scope: preview[:scope])
+          preview[:prior_fingerprints] = history.last&.fetch(:fingerprints) || {}
+          preview[:prior_narrations] = previous_narrations(context: profile.context, history: history)
+          cue = source_cue(goal: plan[:selected], schedule: prior, generation: generation)
+          preview[:memory_cue] = cue if cue
+          preview
+        end
+
+        # Only direct agenda observations carry an input token and signal
+        # index. A forecast, a technical result or a journal cannot supply one.
+        def source_cue(goal:, schedule:, generation:, **)
+          return unless goal && goal[:status] == 'active' && schedule&.dig(:conversation)
+
+          ids = goal[:evidence_ids].filter_map { |id| id[/\A([a-f0-9]{64})\.\d+\z/, 1] }.uniq
+          return if ids.empty?
+
+          { conversation: schedule[:conversation], generation: generation, events: ids }
+        end
+
+        def review_held?(context:, **)
+          context[:pending_removals]&.any? || context[:suspended_removals]&.any?
+        end
+
+        def settled_review?(profile:, plan:, report:, inquiry: nil, **)
+          context = profile.context
+          return false if context[:pending] || context[:pending_release_check] || context[:question]
+          return false if review_held?(context: context) || (!inquiry && report[:hypotheses].any?)
+          return false if plan[:goals].any? { |goal| Legion::Gaia::Mind::Agenda::OPEN.include?(goal[:status]) }
+
+          report[:pursuits].none? { |goal| %w[active ready].include?(goal[:status]) }
+        end
+
         def eligible_narration?(text:, **)
           return false unless text.is_a?(String) && text.valid_encoding? && text.match?(/\p{L}/)
 
@@ -99,7 +141,7 @@ module Legion
           texts.last(history.length)
         end
 
-        def append_review!(context:, entry:, narrative:, **)
+        def append_review!(context:, entry:, narrative:, inquiry: nil, **)
           count = review_limit
           return [] if count.zero?
 
@@ -108,8 +150,12 @@ module Legion
           entries = (history << entry).last(count)
           context[:dream_reviews] = entries
           if narrative
+            inquiry ||= context.dig(:dream_narrations, :inquiry) unless texts.empty?
             texts = (texts << narrative).last(count)
             context[:dream_narrations] = { texts: texts, digest: @store.digest(parts: [entries, texts]) }
+            if inquiry.is_a?(Hash) && entries.any? { |record| record[:revision] == inquiry[:review] }
+              context[:dream_narrations][:inquiry] = inquiry
+            end
           else
             context.delete(:dream_narrations)
           end

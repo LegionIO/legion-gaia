@@ -12,7 +12,7 @@ module Legion
   module Gaia
     class Mind
       # Read one current project without advancing Tick or claiming work.
-      # Show dispositions, times, counts and recognized decision labels only.
+      # A screened learning question remains separate from tasks and facts.
       module Activity
         include Legion::Logging::Helper
 
@@ -28,10 +28,12 @@ module Legion
           if schedule && !held && live[:reason] && (context[:dream_reviews] || schedule[:settled])
             view = dream_context(identity: identity, context_key: key, pursue: live[:pursue])
           end
+          learning = profile.partnership.learning_goal(report: report) unless held || live[:disabled]
           {
             dream: dream_activity(context: context, schedule: schedule, view: view, live: live),
-            work: work_activity(context: context, state: state, report: report, live: live)
-          }
+            work: work_activity(context: context, state: state, report: report, live: live),
+            learning_goal: learning
+          }.compact
         end
 
         def dream_activity(context:, schedule:, view:, live:)

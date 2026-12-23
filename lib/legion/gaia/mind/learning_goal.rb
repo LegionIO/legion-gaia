@@ -1,0 +1,173 @@
+# frozen_string_literal: true
+
+require 'digest/sha2'
+require 'legion/extensions/agentic/language/helpers/dream'
+require 'legion/extensions/agentic/memory/settings'
+require 'legion/logging/helper'
+
+module Legion
+  module Gaia
+    class Mind
+      # Learn whether one tentative observation holds. A question is an
+      # experiment, never corroboration or permission to start a pursuit.
+      module LearningGoal
+        include Legion::Logging::Helper
+
+        def dream_hypothesis(row:, **)
+          return if row[:forget_pending] || row[:paused]
+
+          "#{row[:topic]} (unconfirmed #{row[:kind]}) #{row[:value]}"
+        end
+
+        # The source token stays with the host. Language receives the same
+        # tentative observation that was already admitted to the dream.
+        def dream_inquiry(report:, **)
+          policy = Legion::Extensions::Agentic::Language.settings[:narrator]
+          return unless policy.values_at(:max_journal_size, :dream_history_limit,
+                                         :dream_inquiry_bytes).all?(&:positive?)
+          return if @context[:pending] || @context[:work_due] || @context[:pending_release_check]
+          return if @context[:question] || withdrawal_pending? || !questions_enabled?
+
+          # Memory returns newest first. Keep that order for tied confidence
+          # and never lend the winning question to another interpretation.
+          eligible = report[:hypotheses].select do |item|
+            inquiry_candidate?(row: item, report: report) && !asked_about?(row: item)
+          end
+          row = eligible.max_by { |item| item[:confidence] }
+          return unless row
+
+          target = inquiry_revision(row: row) unless current_inquiry(row: row)
+          { fact_id: row[:id], cue: dream_hypothesis(row: row), target: target }
+        end
+
+        def learning_goal(report:, **)
+          return unless stored_inquiry?
+
+          row = inquiry_subject(report: report)
+          return unless row
+
+          inquiry = current_inquiry(row: row)
+          return unless inquiry
+
+          if @context.dig(:question, :fact_id) == row[:id]
+            status = :asked
+            action = :await_reply
+          elsif @context.dig(:clarification_interest, :fact_id) == row[:id]
+            return unless @context.dig(:clarification_interest, :interested)
+
+            status = :awaiting_evidence
+            action = :check_independent_observation
+          else
+            return if asked_about?(row: row) || @context[:question]
+
+            status = :prepared
+            action = :ask_on_relevant_turn
+          end
+          inquiry.merge(concept_id: row[:id], evidence_count: row[:evidence_ids].size,
+                        method: :clarification, status: status, next_action: action)
+        end
+
+        # Recheck the current Memory review and the exact category receipt.
+        # A mechanical fallback or a truncated hypothesis cannot earn a goal.
+        def reviewed_inquiry(target:, receipt:, proposal:, **)
+          return unless receipt[:source] == 'llm' && valid_inquiry?(inquiry: proposal)
+
+          current = dream_inquiry(report: report)
+          return unless target && current && target == current[:target]
+
+          cue = current[:cue]
+          return unless cue && receipt.dig(:fingerprints, :hypotheses) == @store.digest(parts: [cue])
+
+          { body: proposal, review: receipt[:revision], fact_id: current[:fact_id],
+            digest: @store.digest(parts: [target, receipt[:revision], proposal]) }
+        end
+
+        private
+
+        def stored_inquiry?
+          journal = @context[:dream_narrations]
+          journal.is_a?(Hash) && journal[:inquiry].is_a?(Hash)
+        end
+
+        def inquiry_subject(report:, **)
+          return unless questions_enabled? && !withdrawal_pending?
+
+          id = @context.dig(:dream_narrations, :inquiry, :fact_id)
+          row = report[:hypotheses].find { |item| item[:id] == id }
+          row if row && inquiry_candidate?(row: row, report: report)
+        end
+
+        def inquiry_candidate?(row:, report:, **)
+          return false unless %w[need opportunity preference].include?(row[:kind]) && !held?(row[:id])
+          return false unless row[:source] == 'inferred' && row[:reason] == 'needs_confirmation'
+          return false if report[:pursuits].any? do |goal|
+            goal[:need_id] == row[:id] && %w[active ready].include?(goal[:status])
+          end
+
+          policy = Legion::Extensions::Agentic::Memory.settings[:partner_knowledge]
+          row[:evidence_ids].any? && row[:confidence] >= policy[:support_threshold]
+        end
+
+        def asked_about?(row:, **)
+          @context.fetch(:clarifications, []).any? { |item| item[:id] == row[:id] && item[:event] == 'asked' }
+        end
+
+        def inquiry_revision(row:, **)
+          source = row.values_at(:id, :kind, :scope, :topic, :value, :evidence_ids)
+          @store.digest(parts: [@scope, @state[:history_epoch], *source])
+        end
+
+        def current_inquiry(row:, **)
+          journal = @context[:dream_narrations]
+          return unless journal.is_a?(Hash)
+
+          item = journal[:inquiry]
+          return unless item.is_a?(Hash) && item[:fact_id] == row[:id] && valid_inquiry?(inquiry: item[:body])
+
+          settings = Legion::Extensions::Agentic::Language.settings[:narrator]
+          limit = [settings[:dream_history_limit], settings[:max_journal_size]].min
+          reviews = @context.fetch(:dream_reviews, [])
+          return unless reviews.last(limit).any? do |review|
+            review[:revision] == item[:review] && review[:source] == 'llm'
+          end
+          return unless journal[:digest] == @store.digest(parts: [reviews, journal[:texts]])
+
+          key = inquiry_revision(row: row)
+          item[:body] if item[:digest] == @store.digest(parts: [key, item[:review], item[:body]])
+        end
+
+        def valid_inquiry?(inquiry:, **)
+          Legion::Extensions::Agentic::Language::Helpers::Dream.valid_inquiry?(inquiry: inquiry)
+        end
+
+        def question_content(candidate:, **)
+          reviewed = inquiry_question(row: candidate) unless candidate[:supported]
+          log.debug { "[gaia] action=select_clarification source=#{reviewed ? 'dream' : 'default'}" }
+          reviewed || { text: question_text(candidate: candidate) }
+        end
+
+        def inquiry_reply(question:, reply:, **)
+          return unless question[:decision] == 'hypothesis'
+
+          line = inquiry_question(row: find_concept(question[:fact_id]))
+          return unless line && question[:reply] == @store.digest(parts: [@scope, reply, line[:inquiry_digest]])
+
+          { question: line[:text] }
+        end
+
+        def inquiry_question(row:, **)
+          return unless row && stored_inquiry?
+
+          subject = inquiry_subject(report: report)
+          return unless subject && inquiry_revision(row: subject) == inquiry_revision(row: row)
+
+          inquiry = current_inquiry(row: subject)
+          return unless inquiry
+
+          text = inquiry.fetch(:question)
+          { text: text, inquiry_digest: Digest::SHA256.hexdigest(text) }
+        end
+      end
+    end
+  end
+end

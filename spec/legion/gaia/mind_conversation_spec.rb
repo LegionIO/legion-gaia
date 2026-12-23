@@ -821,6 +821,39 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(requests.filter_map { |input| input[:stage] }).to eq(['plan'])
     end
 
+    it 'reconsiders the same retained evidence when a third independent vote qualifies after restart' do
+      now = Time.now.utc
+      allow(Time).to receive(:now) { now }
+      turns[:third] = Legion::JSON.load(Legion::JSON.dump(turns[:echo]))
+      turns[:third][:human] = "Este viernes en la orquesta, #{turns[:echo][:human]}"
+      turns[:third][:interpretation][:concepts].first[:confidence] = 0.91
+      turns[:third][:interpretation][:signals] = []
+      policy = { agentic: { executive: { goal_management: { min_inferred_evidence: 3 } } } }
+      Legion::Settings.with_overlay(extensions: policy) do
+        evidence = Legion::Settings.with_overlay(
+          extensions: { agentic: { memory: { partner_knowledge: { support_threshold: 0.92 } } } }
+        ) do
+          wait_for_policy
+          say(name: :third)
+          fact = report[:concepts].first
+          expect(fact[:evidence_ids].size).to eq(3)
+          expect(fact[:support_ids].size).to eq(2)
+          expect(report[:pursuits]).to be_empty
+          restart
+          scheduled_tick
+          expect(jobs).to be_empty
+          fact
+        end
+        fact = report[:concepts].first
+        expect(fact.except(:support_ids)).to eq(evidence.except(:support_ids))
+        expect(fact[:support_ids].size).to eq(3)
+        now += Legion::Settings[:extensions][:tick][:active_timeout]
+        2.times { scheduled_tick }
+        expect(jobs.size).to eq(1)
+        expect(report[:selected_pursuit]).to include(stage: 'plan', attempts: 0)
+      end
+    end
+
     it 'matches source revisions only to an already recognized need and does not debit a lease during boot' do
       Legion::Settings.with_overlay(stricter) do
         wait_for_policy
