@@ -35,15 +35,14 @@ module Legion
                   conv_id: output_frame.metadata[:conversation_id], exchange_id: output_frame.metadata[:exchange_id])
         failure = refusal(frame: output_frame)
         return withheld(failure, frame: output_frame) if failure
+        return deliver(frame: output_frame) unless @notification_gate
 
-        if @notification_gate
-          evaluate = @notification_gate.method(:evaluate)
-          named = Legion::Gaia::ChannelAdapter.keyword_argument?(callable: evaluate, name: :frame)
-          decision = named ? evaluate.call(frame: output_frame) : evaluate.call(output_frame)
-        end
+        evaluate = @notification_gate.method(:evaluate)
+        named = Legion::Gaia::ChannelAdapter.keyword_argument?(callable: evaluate, name: :frame)
+        decision = named ? evaluate.call(frame: output_frame) : evaluate.call(output_frame)
         return withheld(:delayed, frame: output_frame) if decision == :delay && !queue_delay
         return defer(frame: output_frame) if decision == :delay
-        if @notification_gate && !@notification_gate.delay_queue.reserve(frame: output_frame)
+        unless @notification_gate.delay_queue.reserve(frame: output_frame)
           return withheld(:duplicate, frame: output_frame)
         end
         return withheld(decision, frame: output_frame) if decision && decision != :deliver

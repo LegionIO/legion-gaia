@@ -30,11 +30,11 @@ RSpec.describe Legion::Gaia::OutputRouter do
   end
 
   describe '#route' do
-    it 'delivers an output frame to the correct channel' do
+    it 'delivers once to the correct channel with no notification gate' do
       frame = Legion::Gaia::OutputFrame.new(content: 'hello', channel_id: :cli)
       result = router.route(output_frame: frame)
       expect(result[:delivered]).to be true
-      expect(cli_adapter.last_output).to eq('hello')
+      expect(cli_adapter.drain_output).to eq(['hello'])
     end
 
     it 'returns failure for unregistered channel' do

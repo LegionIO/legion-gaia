@@ -11,6 +11,7 @@
 - Match a measured Mind Growth question to a relevant goal and check the original task receipts again before accepting the answer.
 
 ### Fixed
+- With no notification gate configured, send a permitted frame through the ordinary delivery checks exactly once without evaluating a gate decision.
 - Keep positional channel, bond, session, worker, history and delivery calls available alongside their named forms. Dispatch each plugin callback according to its declared signature so older adapters receive the actual frame and no delivery is retried after a provider error.
 - Preserve the original named-field audit and sensory payloads. Extra request metadata cannot replace an explicitly supplied event or signal.
 - Publish bounded notification state, reflection history and visible milestones through concurrent-ruby. Delayed replies and their duplicate checks now change together. A stopped queue cannot admit a late submission.
