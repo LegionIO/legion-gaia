@@ -2,6 +2,7 @@
 
 require 'legion/json'
 require 'legion/logging/helper'
+require 'legion/gaia/channel_adapter'
 require 'legion/gaia/routes'
 
 module Legion
@@ -54,7 +55,16 @@ module Legion
             return challenge(value: envelope[:challenge]) if envelope[:type] == 'url_verification'
             return skipped(:ignored) unless direct_message?(envelope)
 
-            frame = @adapter.translate_inbound(raw_input: envelope, event_id: envelope[:event_id])
+            translate = @adapter.method(:translate_inbound)
+            options = {}
+            if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: translate, name: :event_id)
+              options[:event_id] = envelope[:event_id]
+            end
+            frame = if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: translate, name: :raw_input)
+                      translate.call(raw_input: envelope, **options)
+                    else
+                      translate.call(envelope, **options)
+                    end
             return skipped(:ignored) unless frame && !frame.content.empty?
 
             result = Legion::Gaia.ingest(input_frame: frame)

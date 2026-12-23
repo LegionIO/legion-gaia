@@ -2,6 +2,7 @@
 
 require 'legion/json'
 require 'legion/logging/helper'
+require 'legion/gaia/channel_adapter'
 require 'legion/gaia/routes'
 
 module Legion
@@ -13,7 +14,7 @@ module Legion
 
           attr_reader :adapter
 
-          def initialize(adapter:, **)
+          def initialize(plugin = nil, adapter: plugin, **)
             @adapter = adapter
           end
 
@@ -27,12 +28,24 @@ module Legion
             token = extract_bearer_token(auth_header)
             return error_response(:auth_failed, :invalid_bearer) unless token
 
-            validation = adapter.validate_inbound(token: token)
+            verify = adapter.method(:validate_inbound)
+            validation = if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: verify, name: :token)
+                           verify.call(token: token)
+                         else
+                           verify.call(token)
+                         end
             return error_response(:auth_failed, :invalid_token) unless validation[:valid] == true
 
             activity_type = activity['type'] || activity[:type]
+            return handle_message(activity) if activity_type == 'message'
+
+            store = adapter.conversation_store.method(:store_from_activity)
+            if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: store, name: :activity)
+              store.call(activity: activity)
+            else
+              store.call(activity)
+            end
             case activity_type
-            when 'message' then handle_message(activity)
             when 'conversationUpdate' then handle_conversation_update(activity)
             when 'invoke' then handle_invoke(activity)
             else handle_other(activity)
@@ -42,7 +55,12 @@ module Legion
           private
 
           def handle_message(activity)
-            frame = adapter.translate_inbound(raw_input: activity)
+            translate = adapter.method(:translate_inbound)
+            frame = if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: translate, name: :raw_input)
+                      translate.call(raw_input: activity)
+                    else
+                      translate.call(activity)
+                    end
             return error_response(:translate_failed, 'Could not translate activity') unless frame
 
             result = Legion::Gaia.ingest(input_frame: frame)
@@ -52,7 +70,6 @@ module Legion
           end
 
           def handle_conversation_update(activity)
-            adapter.conversation_store.store_from_activity(activity: activity)
             members_added = activity['membersAdded'] || activity[:membersAdded] || []
             members_removed = activity['membersRemoved'] || activity[:membersRemoved] || []
 
@@ -65,12 +82,10 @@ module Legion
           end
 
           def handle_invoke(activity)
-            adapter.conversation_store.store_from_activity(activity: activity)
             { status: 200, type: :invoke, activity_type: activity['name'] || activity[:name] }
           end
 
           def handle_other(activity)
-            adapter.conversation_store.store_from_activity(activity: activity)
             { status: 200, type: :ignored, activity_type: activity['type'] || activity[:type] }
           end
 

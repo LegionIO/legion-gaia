@@ -160,7 +160,7 @@ module Legion
 
       module_function
 
-      def register_tracker(name:, tracker:, tags:, **)
+      def register_tracker(key = nil, tracker:, tags:, name: key, **)
         @trackers[name] = { tracker: tracker, tags: tags }.freeze
       end
 

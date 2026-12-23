@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'timeout'
+require 'legion/gaia/channel_adapter'
 require 'legion/logging/helper'
 
 module Legion
@@ -29,13 +30,17 @@ module Legion
         @channel_registry.adapter_for(output_frame.channel_id)&.started? == true
       end
 
-      def route(output_frame:, queue_delay: true, **)
+      def route(frame = nil, output_frame: frame, queue_delay: true, **)
         log.debug("Output route frame=#{output_frame.id} channel=#{output_frame.channel_id} queue_delay=#{queue_delay}",
                   conv_id: output_frame.metadata[:conversation_id], exchange_id: output_frame.metadata[:exchange_id])
         failure = refusal(frame: output_frame)
         return withheld(failure, frame: output_frame) if failure
 
-        decision = @notification_gate&.evaluate(frame: output_frame)
+        if @notification_gate
+          evaluate = @notification_gate.method(:evaluate)
+          named = Legion::Gaia::ChannelAdapter.keyword_argument?(callable: evaluate, name: :frame)
+          decision = named ? evaluate.call(frame: output_frame) : evaluate.call(output_frame)
+        end
         return withheld(:delayed, frame: output_frame) if decision == :delay && !queue_delay
         return defer(frame: output_frame) if decision == :delay
         if @notification_gate && !@notification_gate.delay_queue.reserve(frame: output_frame)
@@ -62,7 +67,7 @@ module Legion
         end
       end
 
-      def route_to(output_frame:, channel_id:, **)
+      def route_to(frame = nil, channel_id:, output_frame: frame, **)
         if output_frame.metadata[:identity] && channel_id != output_frame.channel_id
           return withheld(:channel_mismatch, frame: output_frame)
         end
@@ -77,7 +82,9 @@ module Legion
         # caller cannot authorize a new destination lookup on a later tick.
         return withheld(:no_outreach_grant, frame: frame) if frame.metadata[:proactive] || frame.metadata[:target_user]
 
-        reason = @notification_gate.enqueue(frame: frame)
+        enqueue = @notification_gate.method(:enqueue)
+        named = Legion::Gaia::ChannelAdapter.keyword_argument?(callable: enqueue, name: :frame)
+        reason = named ? enqueue.call(frame: frame) : enqueue.call(frame)
         withheld(reason, frame: frame).merge(pending: @notification_gate.pending_count)
       end
 
@@ -85,16 +92,27 @@ module Legion
         failure = refusal(frame: frame, entry: entry)
         return withheld(failure, frame: frame) if failure
 
-        rendered = @renderer ? @renderer.render(output_frame: frame) : frame
+        rendered = frame
+        if @renderer
+          render = @renderer.method(:render)
+          named = Legion::Gaia::ChannelAdapter.keyword_argument?(callable: render, name: :output_frame)
+          rendered = named ? render.call(output_frame: frame) : render.call(frame)
+        end
         return withheld(:route_changed, frame: frame) unless same_route?(frame: frame, rendered: rendered)
 
         failure = refusal(frame: frame, entry: entry)
         return withheld(failure, frame: frame) if failure
 
-        decision = @notification_gate&.evaluate(frame: rendered)
-        return withheld(:withheld, frame: frame) if decision && decision != :deliver
+        if @notification_gate
+          evaluate = @notification_gate.method(:evaluate)
+          named = Legion::Gaia::ChannelAdapter.keyword_argument?(callable: evaluate, name: :frame)
+          decision = named ? evaluate.call(frame: rendered) : evaluate.call(rendered)
+          return withheld(:withheld, frame: frame) if decision && decision != :deliver
+        end
 
-        @channel_registry.deliver(output_frame: rendered)
+        delivery = @channel_registry.method(:deliver)
+        named = Legion::Gaia::ChannelAdapter.keyword_argument?(callable: delivery, name: :output_frame)
+        named ? delivery.call(output_frame: rendered) : delivery.call(rendered)
       end
 
       def same_route?(frame:, rendered:)

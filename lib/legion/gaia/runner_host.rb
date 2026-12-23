@@ -11,7 +11,7 @@ module Legion
 
       attr_reader :runner_module, :identity
 
-      def initialize(runner_module:, identity: nil, **)
+      def initialize(extension = nil, runner_module: extension, identity: nil, **)
         @runner_module = runner_module
         @identity = identity
         extend runner_module if runner_module.is_a?(Module) && !runner_module.is_a?(Class)

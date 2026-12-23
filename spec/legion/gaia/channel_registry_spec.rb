@@ -65,6 +65,75 @@ RSpec.describe Legion::Gaia::ChannelRegistry do
   describe '#deliver' do
     let(:frame) { Legion::Gaia::OutputFrame.new(content: 'hello', channel_id: :cli) }
 
+    it 'sends a positional adapter the actual frame and a separate rendered value with no extra options' do
+      adapter = Object.new
+      def adapter.channel_id = :cli
+      def adapter.started? = true
+      def adapter.translate_outbound(frame) = frame.content.upcase
+      def adapter.deliver(value) = { delivered: true, received: value }
+
+      registry.register(adapter)
+      scoped = frame.with(metadata: { conversation_id: 'thread' })
+      expect(registry.deliver(scoped)).to include(delivered: true, received: 'HELLO')
+      expect(registry.deliver(output_frame: scoped)).to include(delivered: true, received: 'HELLO')
+    end
+
+    it 'honors a required positional frame with optional metadata and preserves an explicit conversation keyword' do
+      adapter = Object.new
+      def adapter.channel_id = :cli
+      def adapter.started? = true
+      def adapter.translate_outbound(frame, **) = frame
+      def adapter.deliver(rendered, conversation_id: nil) = { delivered: true, seen: [rendered, conversation_id] }
+
+      registry.register(adapter: adapter)
+      scoped = frame.with(metadata: { conversation_id: 'topic' })
+      result = registry.deliver(output_frame: scoped)
+      expect(result[:seen]).to eq([scoped, 'topic'])
+      expect(result[:seen].first).to equal(scoped)
+    end
+
+    it 'never retries when a keyword-only adapter raises an argument error during delivery' do
+      adapter = Object.new
+      def adapter.channel_id = :cli
+      def adapter.started? = true
+      def adapter.translate_outbound(output_frame:) = output_frame.content
+      def adapter.calls = @calls || 0
+
+      def adapter.deliver(rendered_content:)
+        @calls = calls + 1
+        raise ArgumentError, "send failed for #{rendered_content}"
+      end
+
+      registry.register(adapter)
+      scoped = frame.with(metadata: { conversation_id: 'not-supported' })
+      expect { registry.deliver(scoped) }.to raise_error(ArgumentError, 'send failed for hello')
+      expect(adapter.calls).to eq(1)
+    end
+
+    it 'preserves legacy direct delivery both through the registry and through the proactive entry points' do
+      adapter = Object.new
+      def adapter.channel_id = :cli
+      def adapter.started? = true
+      def adapter.frames = @frames ||= []
+
+      def adapter.deliver_proactive(frame)
+        frames << frame
+        { delivered: true }
+      end
+
+      registry.register(adapter)
+      targeted = frame.with(metadata: { proactive: true, target_user: 'person' })
+      expect(registry.deliver(targeted)).to include(delivered: true)
+      allow(Legion::Gaia).to receive(:channel_registry).and_return(registry)
+      args = { channel_id: :cli, user_id: 'person', content: 'message' }
+      expect(Legion::Gaia::Proactive.send_to_user(**args)).to include(sent: true)
+      expect(Legion::Gaia::Proactive.start_conversation(**args)).to include(started: true)
+      expect(adapter.frames.size).to eq(3)
+      expect(adapter.frames.first).to equal(targeted)
+      expect(adapter.frames.map { |entry| entry.metadata[:target_user] }).to eq(%w[person person person])
+      expect(adapter.frames.last.metadata).to include(start_conversation: true)
+    end
+
     it 'delivers through the correct adapter' do
       cli_adapter.start
       registry.register(adapter: cli_adapter)

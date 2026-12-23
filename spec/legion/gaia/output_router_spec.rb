@@ -11,6 +11,24 @@ RSpec.describe Legion::Gaia::OutputRouter do
     channel_registry.register(adapter: cli_adapter)
   end
 
+  it 'keeps positional renderer, gate and registry contracts while enforcing the original route' do
+    renderer = Object.new
+    def renderer.render(output) = output.with(content: output.content.upcase)
+
+    channels = Object.new
+    def channels.deliver(output) = { delivered: true, received: output.content }
+
+    gate = Class.new(Legion::Gaia::NotificationGate) do
+      def evaluate(frame) = frame.metadata[:delay] ? :delay : :deliver
+    end.new
+    legacy = described_class.new(channel_registry: channels, renderer: renderer, notification_gate: gate)
+    output = Legion::Gaia::OutputFrame.new(content: 'hello', channel_id: :cli)
+    expect(legacy.route(output)).to eq(delivered: true, received: 'HELLO')
+    expect(legacy.route_to(output.with(metadata: { delay: true }), channel_id: :cli))
+      .to include(delivered: false, reason: :delayed, pending: 1)
+    expect(gate.delay_queue.pending.first[:frame].content).to eq('hello')
+  end
+
   describe '#route' do
     it 'delivers an output frame to the correct channel' do
       frame = Legion::Gaia::OutputFrame.new(content: 'hello', channel_id: :cli)

@@ -17,7 +17,7 @@ module Legion
         @mutex.synchronize { @pending_buffer.map { |entry| entry[:intent] } }
       end
 
-      def queue_intent(intent:, **)
+      def queue_intent(proposal = nil, intent: proposal, **)
         entry = pending_entry(intent: intent)
         log.debug("Proactive request bound=#{!intent[:in_reply_to].nil?} channel=#{intent[:channel_id]}",
                   conv_id: intent[:conversation_id], exchange_id: intent[:exchange_id])
@@ -229,7 +229,7 @@ module Legion
         end
       end
 
-      def dispatch_with_gate(intent:, **)
+      def dispatch_with_gate(proposal = nil, intent: proposal, **)
         entry = pending_entry(intent: intent)
         return withheld(:duplicate, entry: entry) unless claim(entry: entry, queued: false)
 

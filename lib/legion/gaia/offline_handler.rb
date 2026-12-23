@@ -13,30 +13,30 @@ module Legion
       class << self
         include Legion::Logging::Helper
 
-        def handle_offline_delivery(input_frame:, worker_id:, **)
+        def handle_offline_delivery(frame = nil, worker_id:, input_frame: frame, **)
           queue_message(input_frame, worker_id)
           notify_sender(input_frame)
           log.info('OfflineHandler queued a frame')
           { queued: true, worker_id: worker_id }
         end
 
-        def agent_online?(worker_id:, **)
+        def agent_online?(worker = nil, worker_id: worker, **)
           presence = mutex.synchronize { presence_store[worker_id] }
           return false unless presence
 
           (Time.now - presence[:last_seen]) < Legion::Settings[:gaia][:offline_threshold]
         end
 
-        def record_presence(worker_id:, **)
+        def record_presence(worker = nil, worker_id: worker, **)
           mutex.synchronize { presence_store[worker_id] = { last_seen: Time.now } }
           log.debug('OfflineHandler recorded presence')
         end
 
-        def pending_count(worker_id:, **)
+        def pending_count(worker = nil, worker_id: worker, **)
           mutex.synchronize { pending_store[worker_id]&.size || 0 }
         end
 
-        def drain_pending(worker_id:, **)
+        def drain_pending(worker = nil, worker_id: worker, **)
           drained = mutex.synchronize { pending_store.delete(worker_id) || [] }
           log.info("OfflineHandler drained pending count=#{drained.size}") if drained.any?
           drained

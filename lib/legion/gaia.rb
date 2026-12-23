@@ -1322,7 +1322,12 @@ module Legion
                                                         notification_gate: @notification_gate, &method(:current_reply?))
 
         Legion::Gaia::ChannelAdapter.adapter_classes.each do |klass|
-          adapter = klass.from_settings(settings: Legion::Settings[:gaia])
+          factory = klass.method(:from_settings)
+          adapter = if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: factory, name: :settings)
+                      factory.call(settings: Legion::Settings[:gaia])
+                    else
+                      factory.call(Legion::Settings[:gaia])
+                    end
           next unless adapter
 
           adapter.start

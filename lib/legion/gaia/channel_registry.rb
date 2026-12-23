@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'concurrent/map'
+require 'legion/gaia/channel_adapter'
 require 'legion/logging/helper'
 
 module Legion
@@ -12,7 +13,7 @@ module Legion
         @adapters = Concurrent::Map.new
       end
 
-      def register(adapter:, **)
+      def register(plugin = nil, adapter: plugin, **)
         channel = adapter.channel_id
         @adapters[channel] = adapter
         log.info("Channel registered channel=#{channel} adapter=#{adapter.class}")
@@ -42,7 +43,7 @@ module Legion
         @adapters.size
       end
 
-      def deliver(output_frame:, **)
+      def deliver(frame = nil, output_frame: frame, **)
         started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
         channel = output_frame.channel_id
         context = { conv_id: output_frame.metadata[:conversation_id], exchange_id: output_frame.metadata[:exchange_id] }
@@ -80,22 +81,39 @@ module Legion
       def deliver_to_adapter(adapter, output_frame)
         # Proactive direct messages are an optional channel plugin capability.
         if output_frame.metadata[:proactive] && adapter.respond_to?(:deliver_proactive)
-          return adapter.deliver_proactive(output_frame: output_frame)
+          direct = adapter.method(:deliver_proactive)
+          if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: direct, name: :output_frame)
+            return direct.call(output_frame: output_frame)
+          end
+
+          return direct.call(output_frame)
         end
 
-        rendered = adapter.translate_outbound(output_frame: output_frame)
+        translate = adapter.method(:translate_outbound)
+        rendered = if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: translate, name: :output_frame)
+                     translate.call(output_frame: output_frame)
+                   else
+                     translate.call(output_frame)
+                   end
+        delivery = adapter.method(:deliver)
+        target = {}
         conversation_id = output_frame.metadata[:conversation_id]
         if output_frame.channel_id.to_s == 'teams'
           tenant_id = output_frame.metadata[:tenant_id]
           return { error: :no_target_conversation } if conversation_id.to_s.empty?
           return { error: :no_target_tenant } if tenant_id.to_s.empty?
 
-          return adapter.deliver(rendered_content: rendered, conversation_id: conversation_id, tenant_id: tenant_id)
+          target = { conversation_id: conversation_id, tenant_id: tenant_id }
+        elsif conversation_id && Legion::Gaia::ChannelAdapter.keyword_argument?(callable: delivery,
+                                                                                name: :conversation_id)
+          target[:conversation_id] = conversation_id
         end
 
-        return adapter.deliver(rendered_content: rendered, conversation_id: conversation_id) if conversation_id
+        if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: delivery, name: :rendered_content)
+          return delivery.call(rendered_content: rendered, **target)
+        end
 
-        adapter.deliver(rendered_content: rendered)
+        delivery.call(rendered, **target)
       end
 
       # A router may consume its single-use reply only after the adapter

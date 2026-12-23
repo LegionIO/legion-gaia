@@ -23,6 +23,17 @@ module Legion
           super
           register_adapter(subclass)
         end
+
+        # A positional plugin can accept optional metadata through **. That
+        # does not mean its frame may be passed as a keyword. Decide before
+        # invoking the plugin so a delivery error is never retried.
+        def keyword_argument?(callable:, name:, **)
+          parameters = callable.parameters
+          return true if parameters.any? { |type, key| %i[key keyreq].include?(type) && key == name }
+          return false if parameters.any? { |type, _| %i[req opt].include?(type) }
+
+          parameters.any? { |type, _| type == :keyrest }
+        end
       end
 
       def initialize(channel_id:, capabilities: [])
@@ -31,7 +42,7 @@ module Legion
         @started = false
       end
 
-      def self.from_settings(**)
+      def self.from_settings(_settings = nil, **)
         nil
       end
 
@@ -47,15 +58,15 @@ module Legion
         @started
       end
 
-      def translate_inbound(raw_input:, **)
+      def translate_inbound(input = nil, raw_input: input, **)
         raise NotImplementedError, "#{self.class}#translate_inbound must be implemented"
       end
 
-      def translate_outbound(output_frame:, **)
+      def translate_outbound(frame = nil, output_frame: frame, **)
         raise NotImplementedError, "#{self.class}#translate_outbound must be implemented"
       end
 
-      def deliver(rendered_content:, **)
+      def deliver(rendered = nil, rendered_content: rendered, **)
         raise NotImplementedError, "#{self.class}#deliver must be implemented"
       end
 
@@ -67,7 +78,7 @@ module Legion
 
       protected
 
-      def build_intent_metadata(content:, **)
+      def build_intent_metadata(text = nil, content: text, **)
         classification = Legion::Gaia::IntentClassifier.classify_with_engagement(content: content)
         {
           interaction_intent: classification[:intent],

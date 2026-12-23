@@ -55,12 +55,13 @@ module Legion
 
         # A rejected or evicted entry is reported to its caller. The
         # original queue time follows a retry, including at the expiry edge.
-        def enqueue(frame:, **)
+        def enqueue(output = nil, frame: output, **)
           append(frame: frame, queued_at: Time.now.utc, retry_count: 0)
         end
 
-        def requeue(frame:, queued_at:, retry_count:, **)
-          append(frame: frame, queued_at: queued_at, retry_count: retry_count + 1)
+        def requeue(entry = nil, frame: entry&.fetch(:frame), queued_at: entry&.fetch(:queued_at),
+                    retry_count: entry&.fetch(:retry_count, 0), **)
+          append(frame: frame, queued_at: queued_at, retry_count: retry_count.to_i + 1)
         end
 
         def size(**)
@@ -107,6 +108,8 @@ module Legion
           end
           removed
         end
+
+        alias erase_identity erase_identity!
 
         def drain_expired(**)
           cutoff = Time.now.utc - @max_delay

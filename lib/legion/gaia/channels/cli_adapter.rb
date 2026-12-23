@@ -12,7 +12,7 @@ module Legion
 
         CAPABILITIES = %i[rich_text inline_code file_attachment syntax_highlighting].freeze
 
-        def self.from_settings(settings:, **)
+        def self.from_settings(options = nil, settings: options, **)
           return nil unless settings[:channels][:cli][:enabled]
 
           new
@@ -24,8 +24,8 @@ module Legion
           @mutex = Mutex.new
         end
 
-        def translate_inbound(raw_input:, auth_context: {}, principal_id: nil, session_continuity_id: nil,
-                              metadata: {}, **)
+        def translate_inbound(input = nil, raw_input: input, auth_context: {}, principal_id: nil,
+                              session_continuity_id: nil, metadata: {}, **)
           text = raw_input.is_a?(String) ? raw_input : raw_input.to_s
 
           Legion::Gaia::InputFrame.new(
@@ -41,11 +41,11 @@ module Legion
           )
         end
 
-        def translate_outbound(output_frame:, **)
+        def translate_outbound(frame = nil, output_frame: frame, **)
           output_frame.content.to_s
         end
 
-        def deliver(rendered_content:, **)
+        def deliver(rendered = nil, rendered_content: rendered, **)
           @mutex.synchronize { @output_buffer << rendered_content }
           rendered_content
         end

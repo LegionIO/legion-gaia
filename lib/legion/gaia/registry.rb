@@ -349,6 +349,8 @@ module Legion
           prediction: prediction }
       end
 
+      alias erase_identity erase_identity!
+
       def loaded_count(**)
         @discovery.count { |_, value| value[:loaded] }
       end

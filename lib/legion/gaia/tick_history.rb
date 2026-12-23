@@ -31,7 +31,8 @@ module Legion
         end
       end
 
-      def record(tick_result:, identity: nil, conversation_id: nil, exchange_id: nil, context_key: nil, **)
+      def record(result = nil, tick_result: result, identity: nil, conversation_id: nil, exchange_id: nil,
+                 context_key: nil, **)
         return unless tick_result.is_a?(Hash) && tick_result[:results].is_a?(Hash)
 
         capacity = Legion::Settings[:gaia][:tick][:history_capacity]

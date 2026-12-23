@@ -57,7 +57,7 @@ module Legion
             @mutex.synchronize { @user_profiles[[profile.tenant_id, profile.user_id]] = profile }
           end
 
-          def store_from_activity(activity:, **)
+          def store_from_activity(event = nil, activity: event, **)
             parsed = parse_activity(activity)
             return unless parsed
 
@@ -69,7 +69,7 @@ module Legion
             )
           end
 
-          def conversation(conversation_id:, tenant_id: nil, **)
+          def conversation(id = nil, conversation_id: id, tenant_id: nil, **)
             @mutex.synchronize do
               return @references[[tenant_id, conversation_id]] if tenant_id
 
@@ -78,7 +78,9 @@ module Legion
             end
           end
 
-          def user_profile(user_id:, tenant_id: nil, **)
+          alias lookup conversation
+
+          def user_profile(id = nil, user_id: id, tenant_id: nil, **)
             @mutex.synchronize do
               return @user_profiles[[tenant_id, user_id]] if tenant_id
 
@@ -87,7 +89,9 @@ module Legion
             end
           end
 
-          def conversations_for_user(user_id:, tenant_id: nil, **)
+          alias lookup_user_profile user_profile
+
+          def conversations_for_user(id = nil, user_id: id, tenant_id: nil, **)
             return [] if user_id.to_s.empty?
 
             @mutex.synchronize do
@@ -101,7 +105,7 @@ module Legion
             end
           end
 
-          def remove(conversation_id:, tenant_id: nil, **)
+          def remove(id = nil, conversation_id: id, tenant_id: nil, **)
             reference = conversation(conversation_id: conversation_id, tenant_id: tenant_id)
             return nil unless reference
 

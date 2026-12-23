@@ -145,7 +145,12 @@ module Legion
 
           # Direct messages are an optional capability of channel plugins.
           result = if adapter.respond_to?(:deliver_proactive)
-                     adapter.deliver_proactive(output_frame: frame)
+                     direct = adapter.method(:deliver_proactive)
+                     if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: direct, name: :output_frame)
+                       direct.call(output_frame: frame)
+                     else
+                       direct.call(frame)
+                     end
                    else
                      registry.deliver(output_frame: frame)
                    end

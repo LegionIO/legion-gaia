@@ -10,13 +10,16 @@ module Legion
 
       # Retained for hosts that use this constant to describe the hard ceiling.
       MAX_BUFFER_SIZE = Legion::Gaia::Settings::SIGNAL_CAPACITY_CEILING
+      NO_SIGNAL = Object.new.freeze
+      private_constant :NO_SIGNAL
 
       def initialize
         @mutex = Mutex.new
         @buffer = []
       end
 
-      def push(signal:, **)
+      def push(payload = NO_SIGNAL, signal: payload, **fields)
+        signal = fields if signal.equal?(NO_SIGNAL)
         limit = Legion::Settings[:gaia][:tick][:signal_capacity]
         normalized = normalize_signal(signal)
         @mutex.synchronize do
@@ -65,6 +68,8 @@ module Legion
           previous_size - @buffer.size
         end
       end
+
+      alias erase_identity erase_identity!
 
       def size
         @mutex.synchronize { @buffer.size }

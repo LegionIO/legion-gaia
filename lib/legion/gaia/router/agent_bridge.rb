@@ -21,7 +21,7 @@ module Legion
           @worker_id = worker_id.dup.freeze
         end
 
-        def publish_output(output_frame:, **)
+        def publish_output(frame = nil, output_frame: frame, **)
           attachment = active_attachment
           return unpublished(:not_started) unless attachment
           return unpublished(:invalid_frame) unless output_frame.is_a?(Legion::Gaia::OutputFrame)
@@ -37,7 +37,7 @@ module Legion
           publish_reply(attachment, route, reservation, output_frame)
         end
 
-        def ingest_from_payload(payload:, session: nil, **)
+        def ingest_from_payload(message = nil, payload: message, session: nil, **)
           return rejected(:gaia_not_started) unless Legion::Gaia.started?
 
           attachment = active_attachment(session)

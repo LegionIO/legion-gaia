@@ -13,6 +13,9 @@ module Legion
       include Singleton
       include Legion::Logging::Helper
 
+      NO_EVENT = Object.new.freeze
+      private_constant :NO_EVENT
+
       def initialize
         @user_prefs          = {}
         @tool_patterns       = {}
@@ -20,8 +23,10 @@ module Legion
         @mutex = Mutex.new
       end
 
-      # Legion LLM calls the observer with a single positional audit event.
-      def process_event(payload = nil, event: payload, **)
+      # Legacy producers passed the event as a hash or its named fields.
+      # Extra transport options never participate in an explicit event.
+      def process_event(payload = NO_EVENT, event: payload, **fields)
+        event = fields if event.equal?(NO_EVENT)
         return unless event.is_a?(Hash)
 
         caller = event[:caller]
@@ -54,7 +59,7 @@ module Legion
         log.debug("[gaia:audit_observer] action=observe tools=#{Array(event[:tools_used]).size}")
       end
 
-      def user_preferences(identity:, **)
+      def user_preferences(caller_identity = nil, identity: caller_identity, **)
         return {} unless readable?(identity: identity)
 
         @mutex.synchronize do
@@ -67,13 +72,13 @@ module Legion
         @mutex.synchronize { @tool_patterns.transform_values(&:dup) }
       end
 
-      def tool_patterns_for(identity:, **)
+      def tool_patterns_for(caller_identity = nil, identity: caller_identity, **)
         return {} unless readable?(identity: identity)
 
         @mutex.synchronize { (@identity_tool_patterns[identity] || {}).transform_values(&:dup) }
       end
 
-      def learned_data_for(identity:, **)
+      def learned_data_for(caller_identity = nil, identity: caller_identity, **)
         return { routing_preference: nil, tool_predictions: {} } unless readable?(identity: identity)
 
         @mutex.synchronize do

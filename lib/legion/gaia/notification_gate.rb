@@ -39,7 +39,7 @@ module Legion
         @scopes = Concurrent::AtomicReference.new({}.freeze)
       end
 
-      def evaluate(frame:, **)
+      def evaluate(output = nil, frame: output, **)
         return :retired if retired?
 
         identity = frame.metadata[:identity]
@@ -74,7 +74,7 @@ module Legion
         evaluator.update(availability: availability, activity: activity)
       end
 
-      def enqueue(frame:, **)
+      def enqueue(output = nil, frame: output, **)
         return :retired if retired?
 
         snapshot = frame.with(
@@ -101,6 +101,8 @@ module Legion
         end
         @delay_queue.erase_identity!(identity: owner)
       end
+
+      alias erase_identity erase_identity!
 
       def clear(**)
         @delay_queue.clear(retire: true)

@@ -14,7 +14,7 @@ module Legion
         @overrides = settings.fetch(:output, {}).dup.freeze
       end
 
-      def render(output_frame:, **)
+      def render(frame = nil, output_frame: frame, **)
         key = length_key(output_frame)
         return output_frame unless key
 

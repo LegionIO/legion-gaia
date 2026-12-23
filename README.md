@@ -1332,6 +1332,14 @@ conversation; proactive lookup matches the target user instead of borrowing anot
 the tenant. An explicit Slack destination cannot fall back to a default webhook. Received timestamps,
 owners, destinations, and correlation survive router serialization.
 
+New integrations can register an adapter with `registry.register(adapter: adapter)`
+and send a frame with `registry.deliver(output_frame: frame)`. Existing positional
+callers continue to work. An adapter implementing `translate_outbound(frame)`
+receives the original frame. An adapter implementing `deliver(rendered)`
+receives its translated content. Use `output_frame:` and `rendered_content:`
+for the corresponding named inputs. Dispatch selects the argument form before
+invocation so a failed send cannot cause a duplicate attempt.
+
 ## Notification Gate
 
 The notification gate evaluates outbound frames before delivery, in order:

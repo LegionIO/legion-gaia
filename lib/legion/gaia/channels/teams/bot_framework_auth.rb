@@ -22,7 +22,7 @@ module Legion
 
           module_function
 
-          def validate_token(token:, app_id:, allow_emulator: false, **)
+          def validate_token(bearer = nil, app_id:, token: bearer, allow_emulator: false, **)
             return { valid: false, error: :missing_token } if token.nil? || token.empty?
 
             parts = token.split('.')
@@ -48,7 +48,7 @@ module Legion
             }
           end
 
-          def validate_claims(payload:, app_id:, allow_emulator: false, **)
+          def validate_claims(claims = nil, app_id:, payload: claims, allow_emulator: false, **)
             return check_expiry(payload: payload) unless token_time_valid?(payload: payload)
             return check_issuer(payload: payload) unless issuer_valid?(payload: payload, allow_emulator: allow_emulator)
             return { valid: false, error: :invalid_audience, audience: payload[:aud] } unless payload[:aud] == app_id
@@ -56,7 +56,7 @@ module Legion
             { valid: true }
           end
 
-          def extract_identity(activity:, **)
+          def extract_identity(event = nil, activity: event, **)
             from = activity['from'] || activity[:from] || {}
             channel_tenant = activity.dig('channelData', 'tenant', 'id') || activity.dig(:channelData, :tenant, :id)
             conversation_tenant = activity.dig('conversation', 'tenantId') || activity.dig(:conversation, :tenantId)
@@ -70,7 +70,7 @@ module Legion
             }
           end
 
-          def decode_jwt_segment(segment:, **)
+          def decode_jwt_segment(encoded = nil, segment: encoded, **)
             decoded = decode_base64url(segment: segment)
             return unless decoded
 
@@ -81,7 +81,7 @@ module Legion
             nil
           end
 
-          def signature_valid?(header:, parts:, **)
+          def signature_valid?(metadata = nil, segments = nil, header: metadata, parts: segments, **)
             return false unless header[:alg] == 'RS256'
 
             public_key = public_key_for(header: header)
@@ -98,7 +98,7 @@ module Legion
             false
           end
 
-          def public_key_for(header:, **)
+          def public_key_for(metadata = nil, header: metadata, **)
             kid = header[:kid]
             return nil if kid.to_s.empty?
 
@@ -128,7 +128,7 @@ module Legion
             end
           end
 
-          def fetch_json(url:, **)
+          def fetch_json(location = nil, url: location, **)
             uri = URI(url)
             response = Net::HTTP.get_response(uri)
             raise IOError, "HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
@@ -136,7 +136,7 @@ module Legion
             Legion::JSON.load(response.body)
           end
 
-          def decode_base64url(segment:, **)
+          def decode_base64url(encoded = nil, segment: encoded, **)
             remainder = segment.length % 4
             padded = remainder.zero? ? segment : segment + ('=' * (4 - remainder))
             Base64.urlsafe_decode64(padded)
@@ -146,7 +146,7 @@ module Legion
             nil
           end
 
-          def token_time_valid?(payload:, **)
+          def token_time_valid?(claims = nil, payload: claims, **)
             now = Time.now.to_i
             return false if payload[:exp] && payload[:exp].to_i < now
             return false if payload[:nbf] && payload[:nbf].to_i > now + 300
@@ -154,25 +154,25 @@ module Legion
             true
           end
 
-          def check_expiry(payload:, **)
+          def check_expiry(claims = nil, payload: claims, **)
             now = Time.now.to_i
             return { valid: false, error: :token_expired } if payload[:exp] && payload[:exp].to_i < now
 
             { valid: false, error: :token_not_yet_valid }
           end
 
-          def issuer_valid?(payload:, allow_emulator:, **)
+          def issuer_valid?(claims = nil, emulator = nil, payload: claims, allow_emulator: emulator, **)
             issuer = payload[:iss]
             valid_issuers = [BOT_FRAMEWORK_ISSUER]
             valid_issuers << EMULATOR_ISSUER if allow_emulator
             valid_issuers.any? { |valid_issuer| issuer_matches?(issuer: issuer, valid_issuer: valid_issuer) }
           end
 
-          def check_issuer(payload:, **)
+          def check_issuer(claims = nil, _allow_emulator = nil, payload: claims, **)
             { valid: false, error: :invalid_issuer, issuer: payload[:iss] }
           end
 
-          def issuer_matches?(issuer:, valid_issuer:, **)
+          def issuer_matches?(actual = nil, expected = nil, issuer: actual, valid_issuer: expected, **)
             return false if issuer.to_s.empty?
 
             prefix = valid_issuer.end_with?('/') ? valid_issuer : "#{valid_issuer}/"

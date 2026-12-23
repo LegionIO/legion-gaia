@@ -32,7 +32,7 @@ module Legion
           { registered: true, identity: identity, worker_id: worker_id }
         end
 
-        def resolve(identity:, tenant_id: nil, discover: false, **)
+        def resolve(owner = nil, identity: owner, tenant_id: nil, discover: false, **)
           return unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
 
           routes = @routes.get
@@ -65,11 +65,11 @@ module Legion
           !binding.nil? && @routes.get[identity].equal?(binding)
         end
 
-        def resolve_worker_id(identity:, tenant_id: nil, **)
+        def resolve_worker_id(owner = nil, identity: owner, tenant_id: nil, **)
           resolve(identity: identity, tenant_id: tenant_id)&.fetch(:worker_id)
         end
 
-        def unregister(identity:, **)
+        def unregister(owner = nil, identity: owner, **)
           @routes.get.delete(identity)
         end
 
@@ -88,12 +88,12 @@ module Legion
         end
         alias clear clear!
 
-        def worker_allowed?(worker_id:, **)
+        def worker_allowed?(worker = nil, worker_id: worker, **)
           Legion::Extensions::Mesh::Helpers::GaiaRouter.valid_worker_id?(worker_id: worker_id) &&
             (allowed_worker_ids.empty? || allowed_worker_ids.include?(worker_id))
         end
 
-        def resolve_from_db(identity:, tenant_id: nil, **)
+        def resolve_from_db(owner = nil, identity: owner, tenant_id: nil, **)
           resolve(identity: identity, tenant_id: tenant_id, discover: true)&.fetch(:worker_id)
         end
 
