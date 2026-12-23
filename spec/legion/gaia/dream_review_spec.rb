@@ -102,6 +102,21 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
     expect(clock).to include(last_dream_completed_at: nil, last_dream_deferred_at: an_instance_of(Integer))
   end
 
+  it 'distinguishes a repeated narration in the tracked callback while preserving the direct receipt' do
+    teach
+    repeated = narration(text: 'I should compare both rollback plans.')
+    allow(Legion::LLM).to receive(:chat).and_return(repeated)
+    expect(run_reserved_review).to include(status: :reviewed)
+    decisions = []
+    allow(described_class).to receive(:finish_dream).and_wrap_original do |operation, **args|
+      operation.call(**args).tap { |result| decisions << result }
+    end
+    expect(run_reserved_review).to eq(success: false, status: :deferred)
+    expect(decisions).to contain_exactly({ success: false, status: :skipped, reason: :repeated_dream })
+    expect(context_state[:dream_reviews].size).to eq(1)
+    expect(report(project: project).dig(:activity, :dream)).to include(reason: :backoff)
+  end
+
   %i[review run_reserved_review].each do |dispatch|
     it "rolls back the check, completion and journal together after a failed #{dispatch} write" do
       with_sources(reference, check) do

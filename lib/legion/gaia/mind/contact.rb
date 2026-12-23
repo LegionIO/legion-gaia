@@ -182,8 +182,9 @@ module Legion
                           imprint: imprint)
           learn_conversation(profile, turn, token, conversation, interpretation, delivered)
           status[:withdrawal] = turn[:hold_capacity] ? :hold_capacity : :pending if turn[:withdrawal]
-          answered = profile.partnership.onboard!(turn: turn, token: token, conversation: conversation,
-                                                  previous: previous, imprint: imprint, reply: metadata[:in_reply_to])
+          answered = profile.partnership.onboard!(identity: identity, turn: turn, token: token,
+                                                  conversation: conversation, previous: previous,
+                                                  imprint: imprint, reply: metadata[:in_reply_to])
           status[:clarification_answered] = true if answered == true
           status.merge!(history_changed: true, history_scope: state[:history_epoch]) if state[:history_epoch] != epoch
           record_domain!(context: context, turn: turn, changed: status[:history_changed])

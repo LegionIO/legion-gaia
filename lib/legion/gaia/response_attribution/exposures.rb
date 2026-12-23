@@ -20,6 +20,18 @@ module Legion
           copy(value: proposal[:selection].merge(proposal.slice(:conversation_id, :exchange_id)))
         end
 
+        # A dirty or hydrating journal cannot prove retirement. Check only
+        # the acknowledged owner's receipt or its existing tombstone.
+        def question_retired?(identity:, advisory_id:, **)
+          state = @journal.get.durable_owner(identity: identity.to_s)
+          return false unless state && advisory_id
+
+          receipt = state[:receipts][advisory_id]
+          return receipt[:status] == 'completed' if receipt
+
+          state[:tombstones].key?(reference_digest(identity: identity, value: advisory_id))
+        end
+
         # Only the exact wording on a live proposal can leave the host. The
         # executor separately rechecks authorization and evidence freshness.
         def inquiry_selected?(identity:, conversation_id:, context_key:, advisory_id:, selection:, text:, **)

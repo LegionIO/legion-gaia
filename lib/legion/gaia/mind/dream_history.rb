@@ -4,6 +4,7 @@ require 'time'
 require 'legion/extensions/agentic/defense/epistemic_vigilance'
 require 'legion/extensions/agentic/executive/goal_management/research'
 require 'legion/extensions/agentic/language/settings'
+require 'legion/gaia/mind/learning_goal'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
@@ -149,11 +150,14 @@ module Legion
           texts = previous_narrations(context: context, history: history)
           entries = (history << entry).last(count)
           context[:dream_reviews] = entries
-          if narrative
+          pending = Legion::Gaia::Mind::LearningGoal.pending_inquiry(context: context)
+          if narrative || pending
             inquiry ||= context.dig(:dream_narrations, :inquiry) unless texts.empty?
-            texts = (texts << narrative).last(count)
+            texts = narrative ? (texts << narrative).last(count) : []
             context[:dream_narrations] = { texts: texts, digest: @store.digest(parts: [entries, texts]) }
-            if inquiry.is_a?(Hash) && entries.any? { |record| record[:revision] == inquiry[:review] }
+            if pending
+              context[:dream_narrations][:inquiry] = pending
+            elsif inquiry.is_a?(Hash) && entries.any? { |record| record[:revision] == inquiry[:review] }
               context[:dream_narrations][:inquiry] = inquiry
             end
           else

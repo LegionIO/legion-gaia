@@ -4,13 +4,15 @@
 
 ### Added
 - Let a personal dream earn one learning goal from an unconfirmed observation. Retain the objective, open question and countercheck with the reviewed evidence. Offer the exact question on a later relevant turn, link the answer to an actual delivery and expose progress under `activity.learning_goal`. Acknowledgment alone cannot establish a fact.
-- Use `lex-agentic-language >= 0.1.21`, `legion-llm >= 0.16.86` and `lex-llm >= 0.8.14` for reviewed questions and linked replies.
+- Use `lex-agentic-language >= 0.1.22`, `legion-llm >= 0.16.86` and `lex-llm >= 0.8.14` for reviewed questions and linked replies.
 - Expose prior narrations and their evidence categories through `Legion::Gaia.dream_history` and the owner-bound `GET /api/gaia/dream` route without scheduling another review.
 - Retain screened dream narrations alongside their scoped review receipts so the next review can compare earlier ideas after restart. Apply the narrator's current history limits and distinguish tentative hypotheses from confirmed observations.
 - Let Executive ask follow-up questions through an owner-scoped LegionIO tool session while drafting a goal. Keep each decision in the same operation and separate the independent review. Show the kinds of evidence used when reflecting on verified work.
 - Match a measured Mind Growth question to a relevant goal and check the original task receipts again before accepting the answer.
 
 ### Fixed
+- Keep a delivered question answerable when a later review replaces its narration. Clear an expired delivery on the next accepted contact so it cannot block later questions.
+- Distinguish an intentionally repeated narration and an ineligible interpretation from model failures for tracked tasks. Direct calls retain their existing deferred status.
 - Consider tentative statements for questions about scope even when they fall below the threshold for corroborating an inference. Memory still decides when a statement is established. The existing Social policy governs clarification.
 - Reconsider a deferred initiative when the set of qualifying human observations changes, even if all prior evidence remains stored. Requires `lex-agentic-memory >= 0.2.8`.
 - Select the current project's supporting Memory traces before applying the audit limit. Unrelated recent activity can no longer displace them.

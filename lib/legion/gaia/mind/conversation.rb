@@ -101,13 +101,21 @@ module Legion
           end
         end
 
-        def record_exposure(identity:, receipt:, **)
+        def exposed_adjustment(identity:, receipt:, **)
           visible = receipt[:visible_adjustment_ids]
           return unless visible&.one? && Legion::Gaia::Mind::Store.valid_id?(value: receipt[:response_id])
 
           adjustment = Array(receipt.dig(:selected, :adjustments)).find { |row| row[:adjustment_id] == visible.first }
           return unless adjustment && receipt[:identity] == identity && adjustment[:scope] == receipt[:context_key]
           return unless Array(receipt[:adjustment_ids]).include?(adjustment[:adjustment_id])
+
+          adjustment.merge(advisory_id: receipt[:advisory_id])
+        end
+        private :exposed_adjustment
+
+        def record_exposure(identity:, receipt:, **)
+          adjustment = exposed_adjustment(identity: identity, receipt: receipt)
+          return unless adjustment
 
           if adjustment[:decision] == 'reference'
             references = turn_references(identity: identity, key: receipt[:context_key])

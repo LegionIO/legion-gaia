@@ -356,8 +356,11 @@ path lowers the threshold for accepting a preference.
 
 The goal carries a `concept_id` and an evidence count. A dream or an
 affirmative alone cannot establish a preference or start an Executive task.
-The question survives restart with the review that earned it. A correction,
-withdrawal or change of supporting evidence invalidates it. Set
+The question survives restart with the review that earned it. When it has
+actually been delivered, the one pending question can still receive a reply
+after the original narration leaves the history window. If the delivery
+receipt expires, the next accepted turn clears the pending question.
+A correction, withdrawal or change of supporting evidence invalidates it. Set
 `extensions.agentic.language.narrator.dream_inquiry_bytes` to limit each
 field, or to zero to disable this part of a review.
 
@@ -629,7 +632,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-memory 0.2.8`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.21`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, semantic review and answer context |
+| `lex-agentic-language 0.1.22`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, semantic review and answer context |
 | `lex-agentic-learning 0.1.17`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.9`, `lex-agentic-homeostasis 0.1.12` | Goal selection, execution, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
@@ -640,7 +643,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 
 PR checks install published dependencies from RubyGems. CI and the dependency
 scan use the same 22 companion revisions under `.ci-dependencies`, including
-`legion-llm 0.16.86` and `lex-llm 0.8.14`.
+`legion-llm 0.16.87` and `lex-llm 0.8.14`.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.

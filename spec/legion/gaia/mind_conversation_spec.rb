@@ -752,7 +752,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     it 'defers a job whose request becomes ineligible after admission without claiming a model failure' do
       expect(Legion::Gaia.observe_turn(**http_turn)).to include(interpretation_status: :queued)
       Legion::Settings.with_overlay(extensions: { agentic: { language: { partner: { max_prior: 0 } } } }) do
-        expect(jobs.first.call).to eq(success: false, status: :deferred)
+        expect(jobs.first.call).to eq(success: false, status: :deferred, reason: :ineligible)
       end
       expect(requests).to be_empty
       expect(report).to include(observations: 1, concepts: [])

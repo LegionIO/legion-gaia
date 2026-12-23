@@ -15,6 +15,21 @@ module Legion
       module LearningGoal
         include Legion::Logging::Helper
 
+        # A delivered question has its own lifetime. Retain only that single
+        # unresolved inquiry when its originating narration ages out.
+        def self.pending_inquiry(context:, **)
+          question = context[:question]
+          delivery = context[:question_receipt]
+          journal = context[:dream_narrations]
+          return unless question && journal.is_a?(Hash) && delivery.is_a?(Hash) && delivery[:inquiry_digest]
+
+          item = journal[:inquiry]
+          return unless item.is_a?(Hash) && item[:fact_id] == question[:fact_id] && item[:body].is_a?(Hash)
+
+          line = item[:body][:question]
+          item if line.is_a?(String) && delivery[:inquiry_digest] == Digest::SHA256.hexdigest(line)
+        end
+
         def dream_hypothesis(row:, **)
           return if row[:forget_pending] || row[:paused]
 
@@ -158,9 +173,12 @@ module Legion
           settings = Legion::Extensions::Agentic::Language.settings[:narrator]
           limit = [settings[:dream_history_limit], settings[:max_journal_size]].min
           reviews = @context.fetch(:dream_reviews, [])
-          return unless reviews.last(limit).any? do |review|
+          return if limit.zero?
+
+          retained = reviews.last(limit).any? do |review|
             review[:revision] == item[:review] && review[:source] == 'llm'
           end
+          return unless retained || Legion::Gaia::Mind::LearningGoal.pending_inquiry(context: @context)
           return unless journal[:digest] == @store.digest(parts: [reviews, journal[:texts]])
 
           key = inquiry_revision(row: row)

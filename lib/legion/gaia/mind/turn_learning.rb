@@ -75,7 +75,7 @@ module Legion
           if result&.dig(:status) == :ineligible
             log.info('[gaia] action=apply_interpretation recorded=false reason=ineligible',
                      conv_id: subject[:conversation_id], exchange_id: subject[:exchange_id])
-            return { success: false, status: :deferred }
+            return { success: false, status: :deferred, reason: :ineligible }
           end
           return { success: false, status: :failed } unless result&.dig(:status) == :interpreted
 

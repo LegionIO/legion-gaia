@@ -36,7 +36,8 @@ module Legion
           totals[:reason] = OFFLINE.include?(reason) ? reason : nil
         end
 
-        def onboard!(turn:, token:, conversation:, previous:, imprint:, reply: nil, **)
+        def onboard!(turn:, token:, conversation:, previous:, imprint:, reply: nil, identity: nil, **)
+          retire_question(identity: identity) if identity && @context[:question_receipt]
           answered = answer_question!(turn: turn, conversation: conversation, reply: reply)
           return answered if turn[:withdrawal] || turn[:clarification] == 'withdrawn'
           return answered unless Legion::Settings[:extensions][:coldstart][:enabled] == true
@@ -106,6 +107,26 @@ module Legion
         end
 
         private
+
+        def clear_question!
+          @context.delete(:question_receipt)
+          @context.delete(:question)
+        end
+
+        def retire_question(identity:, **)
+          link = @context[:question_receipt]
+          if link[:inquiry_digest]
+            item = Legion::Gaia::Mind::LearningGoal.pending_inquiry(context: @context)
+            row = find_concept(item[:fact_id]) if item
+            obsolete = !row || !current_inquiry(row: row)
+          end
+          retired = Legion::Gaia::ResponseAttribution.question_retired?(identity: identity,
+                                                                        advisory_id: link[:advisory_id])
+          return unless obsolete || retired
+
+          clear_question!
+          log.debug { "[gaia] action=retire_question reason=#{retired ? 'delivery_retired' : 'evidence_changed'}" }
+        end
 
         def remember_prompt_scope(turn:)
           return if turn[:reaction] || turn[:clarification] || withdrawal_pending?
@@ -198,7 +219,7 @@ module Legion
         end
 
         def revise_contacts(row, outcome)
-          @context.delete(:question) if @context.dig(:question, :fact_id) == row[:id]
+          clear_question! if @context.dig(:question, :fact_id) == row[:id]
           @context.delete(:clarification_interest) if @context.dig(:clarification_interest, :fact_id) == row[:id]
           @context.delete(:reference_choice) if @context.dig(:reference_choice, :fact_id) == row[:id]
           case outcome

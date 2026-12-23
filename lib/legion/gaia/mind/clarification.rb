@@ -65,6 +65,7 @@ module Legion
             conversation: conversation, reply: @store.digest(parts: parts),
             dialogue_scope: @state[:history_epoch] || @state[:generation]
           )
+          @context[:question_receipt] = item.slice(:advisory_id, :inquiry_digest) if item[:advisory_id]
           { recorded: true }
         end
 
@@ -207,7 +208,7 @@ module Legion
 
           if turn[:withdrawal] || question[:dialogue_scope] != (@state[:history_epoch] || @state[:generation]) ||
              !current_subject?(item: question)
-            @context.delete(:question)
+            clear_question!
             return
           end
           return unless matched_question(question: question, conversation: conversation, reply: reply)
@@ -216,7 +217,7 @@ module Legion
           return unless %w[confirmed declined dismissed withdrawn].include?(answer)
 
           row = find_concept(question[:fact_id])
-          @context.delete(:question)
+          clear_question!
           if %w[dismissed withdrawn].include?(answer)
             contact(row, answer)
           else

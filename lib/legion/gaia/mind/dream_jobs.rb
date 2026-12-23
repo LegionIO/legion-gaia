@@ -168,6 +168,10 @@ module Legion
 
         def finish_dream(task:, context:, narration:)
           return unavailable_dream(task: task) unless current_dream_context(task: task)
+          if narration.is_a?(Hash) && narration.values_at(:success, :status,
+                                                          :reason) == [false, :skipped, :repeated_dream]
+            return narration.slice(:success, :status, :reason)
+          end
           return { success: false, status: :deferred } unless narration.is_a?(Hash) && narration[:success] == true
 
           result = { success: narration[:success], tick_number: task[:tick], results: { dream_narration: narration } }

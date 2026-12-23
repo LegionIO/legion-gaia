@@ -282,6 +282,49 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
     expect(report[:concepts].first[:evidence_ids].size).to eq(2)
   end
 
+  it 'keeps one delivered question answerable after the narration rotates out of a one-review window' do
+    settings = { agentic: { language: { narrator: { dream_history_limit: 1 } } } }
+    Legion::Settings.with_overlay(extensions: settings) do
+      learn
+      expect(deliver(advisory: offer)).to include(durable: true)
+      restart
+      replacement = 'Otra posibilidad es guardar un repuesto en la sala.'
+      plain_replies << replacement
+      dream
+      restart
+      entries = described_class.dream_history(identity: person)[:entries]
+      expect(entries.map { |row| row[:narrative] }).to eq([replacement])
+      expect(report.dig(:activity, :learning_goal)).to include(status: :asked, question: proposal[:question])
+
+      submit(text: 'No.', id: 'aged', thread: 'concert', in_reply_to: 'answer')
+      expect(requests.find { |input| input[:clarification] }[:clarification]).to include(question: proposal[:question])
+      expect(report.dig(:activity, :learning_goal)).to be_nil
+      expect(report).to include(concepts: [], pursuits: [])
+    end
+  end
+
+  it 'retires an unanswered question when the receipt needed for linking has expired' do
+    ledger = Legion::Gaia::ResponseAttribution
+    policy = { learning: { attribution: { max_recent_receipts: 1 } } }
+    Legion::Settings.with_overlay(gaia: policy) do
+      learn
+      advisory = offer
+      expect(deliver(advisory: advisory)).to include(durable: true)
+      other = { identity: person, advisory_id: 'other-reply' }
+      expect(ledger.register_advisory(**other, conversation_id: 'new', exchange_id: 'new',
+                                               selected: { adjustment_ids: ['note'] })).to include(registered: true)
+      applied = { adjustment_ids: ['note'], delivery_status: :returned }
+      expect(ledger.record_applied(**other, applied: applied, store: Legion::Apollo::Local)).to include(durable: true)
+      expect(ledger.question_retired?(identity: person, advisory_id: advisory[:advisory_id])).to be(true)
+      restart
+      submit(text: 'No.', id: 'retired', thread: 'concert', in_reply_to: 'answer')
+      expect(requests.filter_map { |input| input[:clarification] }).to be_empty
+      expect(report.dig(:activity, :learning_goal)).to be_nil
+      store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+      expect(store.read(identity: person)[:contexts].first.keys).not_to include(:question, :question_receipt)
+    end
+  end
+
   it 'retires a refused question after restart and never asks it on another turn' do
     learn
     expect(deliver(advisory: offer)).to include(durable: true)
@@ -291,6 +334,22 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
     expect(report).to include(concepts: [], pursuits: [])
     submit(text: related, id: 'again', thread: 'concert')
     expect(advice(id: 'again', thread: 'concert').to_s).not_to include(proposal[:question])
+  end
+
+  it 'releases a delivery when new evidence for the same tentative concept supersedes the question' do
+    settings = { agentic: { memory: { partner_knowledge: { support_count: 3 } } } }
+    Legion::Settings.with_overlay(extensions: settings) do
+      learn
+      id = report[:hypotheses].first[:id]
+      expect(deliver(advisory: offer)).to include(durable: true)
+      restart
+      submit(text: turns[:echo][:human], id: 'support', thread: 'another-concert')
+      expect(report[:hypotheses].first).to include(id: id, reason: 'needs_confirmation')
+      expect(report[:hypotheses].first[:evidence_ids].size).to eq(2)
+      expect(report.dig(:activity, :learning_goal)).to be_nil
+      store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+      expect(store.read(identity: person)[:contexts].first.keys).not_to include(:question, :question_receipt)
+    end
   end
 
   it 'respects a tighter narration budget or an opt-out before delivering an earlier proposal' do
