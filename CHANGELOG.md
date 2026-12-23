@@ -14,6 +14,7 @@
 - Match a measured Mind Growth question to a relevant goal and check the original task receipts again before accepting the answer.
 
 ### Fixed
+- Keep earlier method ratings when a dream already has more observations than the configured limit. Preserve every visible fact and goal, then repeat a settled review only when its eligible input changes.
 - Keep one answered clarification available while it awaits independent evidence, even when the supporting narration rotates out. Recheck the current subject, evidence and settings on each use.
 - Preserve independently grounded assertions when a deferred review fails. Record partial or offline status and the actual failure reason once. Keep the failure visible on the Learning job.
 - Decline a Teams delivery confirmation when the activity ID is missing or conflicting, including a second null or false ID.

@@ -74,6 +74,14 @@ RSpec.describe Legion::Gaia, 'learning from closed initiatives' do
     result.dig(:results, :dream_narration) || result
   end
 
+  def dream_inputs
+    described_class.mind.dream_context(identity: person, context_key: 'global').fetch(:evidence)
+  end
+
+  def rendered(evidence:)
+    Legion::Extensions::Agentic::Language::Helpers::Dream.project(tick_results: {}, evidence: evidence)
+  end
+
   it 'retains a human rejection across the seventeenth goal until the owner forgets that original work' do
     first = introduce(0)
     expect(first[:approach]).to eq('diagnostic_questions')
@@ -140,6 +148,55 @@ RSpec.describe Legion::Gaia, 'learning from closed initiatives' do
     end
     expect(dream).to include(status: :completed)
     expect(prompts.last.dig(:current, :next_checks)).to contain_exactly(a_string_including('another approach'))
+  end
+
+  it 'keeps all sixteen visible observations plus the earlier rating at the seventeenth goal' do
+    close_goal(introduce(0), outcome: 'unhelpful')
+    (1..16).each { |number| close_goal(introduce(number)) }
+    restart
+    raw = dream_inputs
+    expect(raw[:observations].size).to eq(17)
+    baseline = rendered(evidence: raw.except(:outcomes, :next_checks))
+    expect(baseline[:observations].size).to eq(16)
+    expect(dream).to include(status: :completed)
+    shown = prompts.last.fetch(:current)
+    expect(shown[:observations]).to eq(baseline[:observations])
+    expect(shown[:outcomes]).to contain_exactly(a_string_including('unhelpful'))
+    expect(shown[:next_checks]).to contain_exactly(a_string_including('another approach'))
+    restart
+    expect(dream).to include(reason: :unchanged_evidence)
+    neutral = { domain: 'general', topic: '', cues: [], preferences: [], signals: [], concepts: [], relevant_ids: [] }
+    allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: neutral)
+    submit(text: 'Gracias.', id: 'acknowledge', thread: 'neutral')
+    expect(report[:observations]).to eq(18)
+    expect(dream).to include(reason: :unchanged_evidence)
+    expect(prompts.size).to eq(1)
+    settings = { agentic: { language: { narrator: { dream_item_limit: 17 } } } }
+    Legion::Settings.with_overlay(extensions: settings) do
+      expect(dream).to include(status: :completed)
+      expect(prompts.last.dig(:current, :observations)).to eq(raw[:observations])
+      expect(dream).to include(reason: :unchanged_evidence)
+      expect(prompts.size).to eq(2)
+    end
+  end
+
+  it 'keeps the current goal and facts when a supplementary rating would displace a visible observation' do
+    close_goal(introduce(0), outcome: 'unhelpful')
+    current = introduce(1)
+    raw = dream_inputs
+    original = rendered(evidence: raw.except(:outcomes, :next_checks))
+    expect(original[:observations]).to contain_exactly(a_string_including('lunes'), a_string_including('martes'))
+    expect(original[:open_goals]).to include(a_string_including(current[:objective]))
+    competing = original.merge(observations: original.fetch(:observations).first(1), outcomes: raw.fetch(:outcomes))
+    bytes = [original, competing].map do |current|
+      Legion::JSON.dump({ current: current, previous_narrations: [] }).bytesize
+    end.max
+    settings = { agentic: { language: { narrator: { dream_prompt_bytes: bytes } } } }
+    Legion::Settings.with_overlay(extensions: settings) do
+      expect(rendered(evidence: raw)[:observations].size).to eq(1)
+      expect(dream).to include(status: :completed)
+      expect(prompts.last[:current]).to eq(original)
+    end
   end
 
   it 'keeps authorized earlier narration for a second rating and suppresses it on opt-out or withdrawal' do

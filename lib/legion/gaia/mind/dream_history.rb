@@ -62,11 +62,13 @@ module Legion
         # A supplemental check must fit alongside existing evidence.
         # An omitted item cannot leave the same review pending forever.
         def fit_feedback!(feedback:, evidence:, **)
+          narrator = Legion::Extensions::Agentic::Language::Helpers::Dream
+          baseline = narrator.project(tick_results: {}, evidence: evidence)
           additions = feedback.to_h { |row| feedback_item(row: row) }
           proposed = evidence.merge(outcomes: Array(evidence[:outcomes]) | additions.keys,
                                     next_checks: Array(evidence[:next_checks]) | additions.values.compact)
-          packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(tick_results: {}, evidence: proposed)
-          return unless evidence.all? { |key, items| (items - Array(packed[key])).empty? }
+          packed = narrator.project(tick_results: {}, evidence: proposed)
+          return unless baseline.all? { |key, items| (items - Array(packed[key])).empty? }
 
           summaries = additions.keys & Array(packed[:outcomes])
           return if summaries.empty?
@@ -94,11 +96,17 @@ module Legion
           target = preview[:inquiry]
           goal = target || profile.partnership.learning_goal(report: report)
           if settled_review?(profile: profile, plan: plan, report: report, inquiry: goal)
-            if !target && prior&.dig(:settled) == preview[:revision]
+            packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(
+              tick_results: {}, evidence: preview[:evidence]
+            )
+            fingerprints = packed.transform_values { |items| @store.digest(parts: items) }
+            settled = review_signature(profile: profile, scope: preview[:scope], fingerprints: fingerprints)
+            # Prior versions stored the full revision only for a complete projection.
+            if !target && [settled, preview[:revision]].include?(prior&.dig(:settled))
               return preview.slice(:identity, :scope).merge(evidence: {}, unchanged: true)
             end
 
-            preview[:settled] = preview[:revision]
+            preview[:settled] = settled
           end
           history = review_history(context: profile.context, scope: preview[:scope])
           preview[:prior_fingerprints] = history.last&.fetch(:fingerprints) || {}
@@ -106,6 +114,12 @@ module Legion
           cue = source_cue(goal: plan[:selected], schedule: prior, generation: generation)
           preview[:memory_cue] = cue if cue
           preview
+        end
+
+        # A linked answer can change the next check without changing the
+        # original hypothesis. The full revision still guards in-flight work.
+        def review_signature(profile:, scope:, fingerprints:, **)
+          @store.digest(parts: [scope, profile.context[:clarification_interest], fingerprints.sort_by(&:first)])
         end
 
         # Only direct agenda observations carry an input token and signal

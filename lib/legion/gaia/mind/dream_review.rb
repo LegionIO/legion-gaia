@@ -196,8 +196,8 @@ module Legion
           return receipt if dream[:inquiry] && !receipt[:inquiry]
 
           if dream[:settled]
-            expected = dream[:evidence].transform_values { |items| @store.digest(parts: items) }
-            receipt[:settled] = dream[:settled] if expected == entry[:fingerprints]
+            actual = review_signature(profile: profile, scope: dream[:scope], fingerprints: entry[:fingerprints])
+            receipt[:settled] = actual if actual == dream[:settled]
           end
           receipt
         end

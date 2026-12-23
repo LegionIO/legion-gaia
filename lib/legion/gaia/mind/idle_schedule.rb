@@ -91,10 +91,15 @@ module Legion
         end
 
         def remember_idle_clock!(state:, context_key:, clock:, conversation:, **)
-          earlier = scheduled_projects(state: state).filter_map do |row|
+          projects = scheduled_projects(state: state)
+          previous = projects.find { |row| row[:context_key] == context_key }
+          earlier = projects.filter_map do |row|
             row.slice(:context_key, :clock, :settled, :conversation) unless row[:context_key] == context_key
           end
           state[:idle_schedule] = { context_key: context_key, clock: clock, conversation: conversation }
+          # A contact resets idle time. Only a different eligible projection
+          # or a new open decision needs another completed review.
+          state[:idle_schedule][:settled] = previous[:settled] if previous&.key?(:settled)
           state[:idle_schedule][:projects] = earlier if earlier.any?
         end
       end
