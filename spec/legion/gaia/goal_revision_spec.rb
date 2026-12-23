@@ -147,5 +147,8 @@ RSpec.describe Legion::Gaia::Mind::GoalContext do
     state = next_need
     expect(state[:history].count { |row| row[:kind] == 'attempt' }).to eq(7)
     expect(choose(state: state)).to eq(original(state: state))
+    Legion::Settings.with_overlay(extensions: { agentic: { self: { initiative: { max_history: 18 } } } }) do
+      expect(choose(state: state)).to include(approach: 'checklist')
+    end
   end
 end

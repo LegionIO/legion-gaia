@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/attention/helpers/references'
+require 'legion/extensions/agentic/executive/goal_management/helpers/pursuit'
 require 'legion/extensions/agentic/learning/outcome_listener/helpers/initiative_attempts'
 require 'legion/extensions/agentic/self/initiative'
 require 'legion/extensions/coldstart/helpers/imprint'
@@ -72,12 +73,15 @@ module Legion
             return { status: :abstained, reason: :invalid_scope }
           end
 
+          window = selection_history(history: history)
+          return { status: :abstained, reason: :history_limit } if history.any? && window.empty?
+
           stage = Legion::Extensions::Coldstart::Helpers::Imprint.initiative_context(imprint: imprint)
           ranked = rank_needs(needs: needs)
           ranked = ranked.map { |need| order_methods(need: need, stage: stage[:calibration_state]) } if history.empty?
           decision = Legion::Extensions::Agentic::Self.choose_initiative(
             agent_id: agent_id, identity: identity, generation: generation,
-            needs: ranked, history: history, imprint: imprint
+            needs: ranked, history: window, imprint: imprint
           )
           return decision unless decision[:status] == :chosen
 
@@ -87,6 +91,7 @@ module Legion
           )
           candidate = revision[:candidate]
           return decision unless candidate
+          # The scoring window cannot make a blocked approach untried.
           return decision unless supported_revision?(decision: decision, candidate: candidate, history: history)
 
           log.info do
@@ -129,16 +134,37 @@ module Legion
 
           agentic = Legion::Settings[:extensions][:agentic]
           policy = agentic[:executive][:goal_management].slice(
-            :min_explicit_confidence, :min_inferred_confidence, :min_inferred_evidence, :candidate_limit, :max_waiting
+            :min_explicit_confidence, :min_inferred_confidence, :min_inferred_evidence, :candidate_limit, :max_waiting,
+            :max_prior_grades
           )
           options = facts.flat_map { |fact| approaches.fetch(fact[:kind]) }.uniq.sort
           available = options.select { |method| available?(method: method) }
           evidence = facts.map { |fact| eligibility_evidence(fact: fact) }
           @store.digest(parts: [@scope, reference_scope, evidence.sort_by(&:first), available, policy,
-                                agentic[:self][:initiative], Legion::Settings[:gaia][:learning][:ask_for_confirmation]])
+                                agentic[:self][:initiative], agentic[:learning][:initiative_attempts],
+                                Legion::Settings[:gaia][:learning][:ask_for_confirmation]])
         end
 
         private
+
+        # A reduced read window must keep each human judgment with its
+        # attempt and verification. It never rewrites the stored evidence.
+        def selection_history(history:, **)
+          return history if history.empty?
+
+          limits = Legion::Extensions::Agentic::Learning.settings[:initiative_attempts]
+          input = limits.values_at(:input_limit, :report_limit).max
+          limit = [Legion::Extensions::Agentic::Self.settings[:initiative][:max_history], input].min
+          return history if history.size <= limit
+
+          window = Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::Pursuit.bounded_history(
+            history: history, limit: limit
+          )
+          log.debug do
+            "[gaia] action=select_goal_history available=#{history.size} limit=#{limit} retained=#{window.size}"
+          end
+          window
+        end
 
         def eligibility_evidence(fact:, **)
           parts = [fact[:id], fact[:confidence], fact[:evidence_ids].sort, matching_revisions(fact: fact)]

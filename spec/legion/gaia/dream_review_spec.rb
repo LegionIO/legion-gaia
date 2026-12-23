@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'fileutils'
+require 'tempfile'
 require 'legion/extensions/agentic/language/narrator'
 require 'legion/extensions/agentic/language/runners/dream'
 require 'legion/extensions/agentic/self/reflection'
@@ -34,6 +36,22 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
 
   def with_sources(*rows, &)
     Legion::Settings.with_overlay(extensions: { knowledge: { approved_sources: rows } }, &)
+  end
+
+  def with_revised_check(trials:, **)
+    path = File.expand_path('../../fixtures/release_stale_fixture.json', __dir__)
+    document = Legion::JSON.load(File.read(path))
+    document.fetch(:trials).first(trials).each { |trial| trial.fetch(:required) << 'new_field' }
+    root = File.expand_path('../../../tmp', __dir__)
+    FileUtils.mkdir_p(root)
+    Tempfile.create(['release-trials', '.json'], root) do |file|
+      file.write(Legion::JSON.dump(document))
+      file.flush
+      grant = described_class.source_approval(identity: person, project: project, approved: true,
+                                              path: File.realpath(file.path), purpose: :release_check)
+      expect(grant).to include(approved: true)
+      yield grant
+    end
   end
 
   def teach
@@ -277,6 +295,86 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
     end
     expect(described_class.decide(identity: person, project: project, task: task)[:method]).to be_nil
     expect(report(project: project).dig(:activity, :work)).not_to have_key(:method)
+  end
+
+  it 'remeasures changed approvals on one relationship without adding votes or stranding a restored grant' do
+    renewed = approval(file: 'release_check.json', purpose: :release_check)
+    changed = approval(file: 'release_stale_fixture.json', purpose: :release_check)
+    guide = approval(file: 'release_review.md')
+    ids = nil
+    teach
+    trials = [[reference, check, true], [reference, check, false], [reference, renewed, true],
+              [guide, renewed, true], [reference, changed, true], [reference, changed, false],
+              [reference, check, true], [reference, changed, true], [reference, check, true]]
+    trials.each do |manual, source, expected|
+      with_sources(manual, source) do
+        expect(review.dig(:results, :dream_narration)).to include(success: true)
+        expect(context_state.key?(:pending_release_check)).to eq(expected)
+        job = jobs.shift
+        result = job ? Legion::Extensions::Agentic::Executive::Runners::Goals.advance(**job) : {}
+        expect(result[:status] == :checked).to eq(expected)
+        decision = described_class.decide(identity: person, project: project, task: task)
+        method = source == changed ? 'contract_diff' : 'fixture_replay'
+        expect(decision[:method]).to eq(method)
+        expect(decision.dig(:scores, method)).to include(attempts: 2, successes: 2)
+        ids ||= decision[:method_evidence_ids].sort
+        expect(ids.size).to eq(4)
+        expect(decision[:method_evidence_ids].sort).to eq(ids)
+        expect(context_state[:release_measurements].map { |item| item[:id] }.sort).to eq(ids)
+        expect(report(project: project)[:observations]).to eq(1)
+      end
+      restart
+      expect(described_class.decide(identity: person, project: project, task: task)[:scores]).to be_empty
+    end
+  end
+
+  it 'retries an interrupted first comparison after restart without reviving retired measurements' do
+    runner = Legion::Extensions::Agentic::Executive::Runners::Goals
+    with_sources(reference, check) do
+      teach
+      review
+      Legion::Settings.with_overlay(extensions: { knowledge: { enabled: false } }) do
+        expect(runner.advance(**jobs.shift)).to include(status: :stale)
+        expect(context_state).not_to have_key(:release_measurements)
+      end
+      restart
+      review
+      expect(runner.advance(**jobs.shift)).to include(status: :checked)
+      expect(context_state[:release_measurements].size).to eq(4)
+
+      # Simulate the bounded snapshot rolling over while retaining the durable event marks.
+      store.update(identity: person) do |state, _|
+        state[:contexts].first.delete(:release_measurements)
+        { recorded: true }
+      end
+      restart
+      review
+      expect(context_state).not_to have_key(:pending_release_check)
+      expect(context_state).not_to have_key(:release_measurements)
+    end
+  end
+
+  [1, 2].each do |changed|
+    it "remeasures only overlapping observations on return after #{changed} of two trials change" do
+      teach
+      with_revised_check(trials: changed) do |alternate|
+        [check, alternate, check, alternate, check].each_with_index do |source, index|
+          with_sources(reference, source) do
+            review
+            pending = index < 2 || changed == 1
+            expect(context_state.key?(:pending_release_check)).to eq(pending)
+            job = jobs.shift
+            result = job ? Legion::Extensions::Agentic::Executive::Runners::Goals.advance(**job) : {}
+            expect(result[:status] == :checked).to eq(pending)
+            decision = described_class.decide(identity: person, project: project, task: task)
+            expect(decision[:method]).to eq(source == check ? 'fixture_replay' : 'contract_diff')
+            expect(decision[:method_evidence_ids].uniq.size).to eq(4)
+            expect(context_state[:release_measurements].size).to eq(index.zero? ? 4 : 4 + (2 * changed))
+          end
+          restart
+        end
+      end
+    end
   end
 
   it 'explains the private clock and pending work immediately after a restart without waking a job' do

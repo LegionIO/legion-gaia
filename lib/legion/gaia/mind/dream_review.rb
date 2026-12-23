@@ -56,17 +56,17 @@ module Legion
           end
 
           revisions = review_bindings(profile) if dream[:review]
-          proposal = review_proposal(state: state, profile: profile, dream: dream, entry: entry, pursue: pursue)
-          if proposal == :stale
+          inputs = review_proposal(state: state, profile: profile, dream: dream, entry: entry, pursue: pursue)
+          if inputs == :stale
             log.debug { "[gaia] action=commit_review scope=#{context_key} status=stale reason=inputs_changed" }
             return { recorded: false }
           end
 
-          event = ['dream_check', context_key, proposal.fetch(:id)] if proposal
-          if event && @store.observed?(identity: identity, event: event)
+          proposal = inputs&.fetch(:proposal)
+          event = review_event(identity: identity, context: profile.context, inputs: inputs)
+          if proposal && !event
             log.debug { "[gaia] action=propose_check scope=#{context_key} status=skipped reason=already_observed" }
             proposal = nil
-            event = nil
           end
           receipt = dream_receipt(dream: dream, entry: entry, proposal: proposal, profile: profile)
           result = @store.update(identity: identity, event: event) do |live, _|
@@ -88,6 +88,37 @@ module Legion
         end
 
         private
+
+        def review_event(identity:, context:, inputs:, **)
+          return if !inputs || context[:pending_release_check]
+
+          checker = Legion::Extensions::Agentic::Executive::GoalManagement::ReleaseCheck
+          focus = inputs[:proposal][:focus]
+          observations = checker.observation_ids(document: inputs[:document], focus: focus)
+          ids = observations.product(checker::METHODS).map do |observation, method|
+            measurement_id(scope: inputs[:scope], focus: focus, observation: observation, method: method)
+          end
+          if changed_measurements(context: context, ids: ids, bindings: inputs[:bindings]).empty?
+            missing = ids - context.fetch(:release_measurements, []).map { |row| row[:id] }
+            return unless @store.unmeasured_checks?(identity: identity, event_ids: missing)
+          end
+
+          event = ['dream_check', context[:key], inputs[:proposal].fetch(:id)]
+          return event unless @store.observed?(identity: identity, event: event)
+
+          # One retry per intervening operation, even across a restart.
+          operation = context.dig(:goal_operation, :id)
+          return unless operation
+
+          recheck = event + [operation]
+          recheck unless @store.observed?(identity: identity, event: recheck)
+        end
+
+        def changed_measurements(context:, ids:, bindings:, **)
+          context.fetch(:release_measurements, []).filter_map do |row|
+            row[:id] if ids.include?(row[:id]) && row.slice(:approval, :reference) != bindings
+          end
+        end
 
         def log_review(context_key:, receipt:, proposal:, started:, **)
           elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(1)
@@ -117,10 +148,10 @@ module Legion
           report = profile.partnership.report
           goal = profile.agenda.review[:selected]
           agenda = dream_agenda(profile: profile, goal: goal)
-          current, proposal = dream_review(profile: profile, goal: goal, owner: state[:owner], evidence: agenda,
-                                           pursue: pursue)
+          current, inputs = dream_review(profile: profile, goal: goal, owner: state[:owner], evidence: agenda,
+                                         pursue: pursue)
           return :stale unless current == dream[:review]
-          return unless proposal
+          return unless inputs
 
           if review_held?(context: profile.context)
             log.debug { '[gaia] action=propose_check status=held reason=confirmation_required' }
@@ -135,7 +166,7 @@ module Legion
           expected = packed.transform_values { |items| @store.digest(parts: items) }
           return :stale unless entry[:fingerprints] == expected
 
-          return proposal if admitted_agenda?(agenda: agenda, packed: packed)
+          return inputs if admitted_agenda?(agenda: agenda, packed: packed)
 
           log.debug { '[gaia] action=propose_check status=skipped reason=incomplete_agenda' }
           nil
@@ -213,15 +244,15 @@ module Legion
 
           focus = goal[:focus].tr('_', ' ')
           evidence[:questions] = ["Does the approved local reference support the #{focus} check?"]
-          proposal = release_check_proposal(profile: profile, goal: goal, owner: owner) if pursue
+          inputs = release_inputs(profile, goal, owner) if pursue
           log.debug do
             "[gaia] action=review_goal goal_id=#{goal[:id]} references=#{support.size} " \
-              "pursue=#{pursue == true} eligible=#{!proposal.nil?}"
+              "pursue=#{pursue == true} eligible=#{!inputs.nil?}"
           end
           sources = support.map { |item| item.fetch(:id) }.sort
           parts = [profile.partnership.scope, goal[:id], goal[:revision], goal[:evidence_ids], sources,
-                   proposal&.fetch(:id)]
-          [@store.digest(parts: parts), proposal]
+                   inputs&.dig(:proposal, :id)]
+          [@store.digest(parts: parts), inputs]
         end
       end
     end

@@ -111,9 +111,13 @@ module Legion
           result = @store.finish_checked_work(**subject, event_ids: receipts.keys) do |state, fresh|
             current = check_profile(state, claim)
             next unless current && current_release?(current, goal, inputs)
-            next unless active_receipts?(receipts, inputs[:scope]) && permitted.call
 
-            samples = receipts.values_at(*fresh)
+            active = Legion::Gaia::Mind::ReleaseCheck.eligible(records: receipts.values, store: @store,
+                                                               scope: inputs[:scope])
+            next unless active.size == receipts.size && permitted.call
+
+            changed = changed_measurements(context: current.context, ids: receipts.keys, bindings: inputs[:bindings])
+            samples = receipts.values_at(*(fresh | changed))
             commit_measurements(current.context, samples)
           end
           return retire_release_check(claim, permitted) unless result
@@ -144,10 +148,6 @@ module Legion
 
           Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: context[:key],
                                              references: method(:references_for))
-        end
-
-        def release_check_proposal(profile:, goal:, owner:, **)
-          release_inputs(profile, goal, owner)&.fetch(:proposal)
         end
 
         def release_goal?(goal)
@@ -228,17 +228,16 @@ module Legion
           checks.each_with_object({}) do |check, rows|
             next unless verified_evidence?(check)
 
-            id = @store.digest(parts: [inputs[:scope], 'release_review', focus, check[:observation_id], check[:method]])
+            id = measurement_id(scope: inputs[:scope], focus: focus, observation: check[:observation_id],
+                                method: check[:method])
             rows[id] = check.slice(:method, :success, :source).merge(inputs[:bindings]).merge(
               id: id, task: 'release_review', focus: focus, at: now
             )
           end
         end
 
-        def active_receipts?(records, scope)
-          Legion::Gaia::Mind::ReleaseCheck.eligible(
-            records: records.values, store: @store, scope: scope
-          ).size == records.size
+        def measurement_id(scope:, focus:, observation:, method:, **)
+          @store.digest(parts: [scope, 'release_review', focus, observation, method])
         end
 
         def commit_measurements(context, fresh)
@@ -247,7 +246,8 @@ module Legion
           context[:goal_operation].merge!(status: fresh.empty? ? 'stale' : 'checked', at: Time.now.to_i)
           return :duplicate if fresh.empty?
 
-          rows = context.fetch(:release_measurements, []) + fresh
+          ids = fresh.map { |sample| sample[:id] }
+          rows = context.fetch(:release_measurements, []).reject { |row| ids.include?(row[:id]) } + fresh
           context[:release_measurements] = rows.last(Legion::Gaia::Settings::MIND_RECORD_LIMIT)
           context[:prepared].reject! { |item| item[:task] == 'release_review' && item[:focus] == fresh.first[:focus] }
           :checked

@@ -11,6 +11,8 @@
 - Match a measured Mind Growth question to a relevant goal and check the original task receipts again before accepting the answer.
 
 ### Fixed
+- Keep a bounded record of earlier attempts and human ratings usable when a goal leaves Executive’s working list. Apply smaller Self and Learning limits to whole attempts. Exclude forgotten or withdrawn evidence.
+- Rerun a local release check when its approved source changes or its first worker lost access before measuring. Replace each retained result for the same observation once. A retry cannot add a vote or revive a retired result.
 - With no notification gate configured, send a permitted frame through the ordinary delivery checks exactly once without evaluating a gate decision.
 - Keep positional channel, bond, session, worker, history and delivery calls available alongside their named forms. Dispatch each plugin callback according to its declared signature so older adapters receive the actual frame and no delivery is retried after a provider error.
 - Preserve the original named-field audit and sensory payloads. Extra request metadata cannot replace an explicitly supplied event or signal.

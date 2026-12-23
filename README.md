@@ -386,6 +386,15 @@ rating history before changing the approach. A missing grade, direct feedback
 on this topic or an explicit preference prevents this revision. Look for
 `action=revise_approach` and the goal's `revised_after_feedback` reason.
 
+When completed work leaves the goal list, Executive can keep a compact history
+of the attempts and their outcomes. Set
+`extensions.agentic.executive.goal_management.max_prior_grades` to the number
+of earlier goal histories to consider, from 0 to 16. The default is 16.
+Lowering Self or Learning's history limit keeps whole attempts together
+with their checks and ratings. If the newest attempt cannot fit, GAIA waits
+instead of treating an already tried approach as new. Forgetting that
+goal removes its history. A withdrawn need can no longer supply evidence.
+
 GAIA can reconsider an unresolved need when a relevant approval or policy
 changes. It checks eligibility again at restoration and when that project is
 due. It counts no additional human turn. Under load, Homeostasis can defer
@@ -457,6 +466,15 @@ a contract and an independently observed result. See the paired synthetic
 excludes these test fixtures. Both grants must still match
 before a private comparison can affect the next method. The scheduler and
 model receive no source text, file path or document ID from this check.
+
+If Knowledge pauses before a worker can finish its first comparison, the next
+eligible review can propose that comparison again when access returns.
+Approving a replacement reference or trial file lets the worker recheck
+the affected observations. A result for the same observation and method
+replaces the earlier result. It counts once even across repeated approvals
+and restarts. Once a measurement leaves the bounded history, replaying
+the old file cannot bring it back.
+
 Trusted in-process callers of `record_method_outcome` must supply
 `source: 'verified'` and `verified: true` with the actual result.
 
@@ -643,7 +661,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 
 PR checks install published dependencies from RubyGems. CI and the dependency
 scan use the same 22 companion revisions under `.ci-dependencies`, including
-`legion-llm 0.16.87` and `lex-llm 0.8.14`.
+`legion-llm 0.16.88` and `lex-llm 0.8.14`.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.

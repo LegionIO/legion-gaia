@@ -163,6 +163,17 @@ module Legion
           value.is_a?(String) && value.ascii_only? && DIGEST.match?(value)
         end
 
+        def valid_check_ids?(ids)
+          ids.is_a?(Array) && ids.size.between?(1, Legion::Gaia::Settings::MIND_RECORD_LIMIT) &&
+            ids.all? { |id| digest_key?(id) }
+        end
+
+        def unmarked_checks(owner:, event_ids:, **)
+          entries = event_ids.uniq.to_h { |id| [id, digest(parts: ['release_check', id])] }
+          existing = marks(owner).where(event_key: entries.values).select_map(:event_key)
+          entries.reject { |_, key| existing.include?(key) }
+        end
+
         def valid_preference?(item)
           return false unless item.is_a?(Hash) && digest_key?(item[:id])
           return false if item.key?(:fact_id) && !digest_key?(item[:fact_id])
@@ -370,16 +381,21 @@ module Legion
           !@authority || @authority.call(store: self, identity: identity, capability: capability)
         end
 
+        # An accepted proposal may have lost permission before its worker
+        # measured anything. A retired measurement retains its replay marker.
+        def unmeasured_checks?(identity:, event_ids:, **)
+          return false unless valid_check_ids?(event_ids) && authorized?(identity: identity, capability: :read)
+
+          unmarked_checks(owner: owner_key(identity: identity), event_ids: event_ids).any?
+        end
+
         # A local verification receipt and its method grades share one owner
         # transaction. An expired claim may clear pending work without grading.
         def finish_checked_work(owner:, generation:, event_ids:, **)
-          return unless event_ids.is_a?(Array) && event_ids.size.between?(1, Legion::Gaia::Settings::MIND_RECORD_LIMIT)
-          return unless event_ids.all? { |id| digest_key?(id) }
+          return unless valid_check_ids?(event_ids)
 
           finish_work(owner: owner, generation: generation) do |state|
-            entries = event_ids.uniq.to_h { |id| [id, digest(parts: ['release_check', id])] }
-            existing = marks(owner).where(event_key: entries.values).select_map(:event_key)
-            fresh = entries.reject { |_, key| existing.include?(key) }
+            fresh = unmarked_checks(owner: owner, event_ids: event_ids)
             result = yield(state, fresh.keys)
             next unless result
 
