@@ -4,7 +4,7 @@
 
 ### Added
 - Resolve a follow-up against recent delivered exchanges in the same conversation and project. Interpretation and review see the dialogue separately from the current human input. Only the current input earns credit.
-- Log how many earlier messages Legion LLM offered, GAIA matched and each model stage received. Show the evidence families that changed and the interpretation status on local ingest receipts when available.
+- Skip the history lookup when the window is disabled or no prior turn matches. Log how many earlier messages Legion LLM offered, GAIA matched and each model stage received. Show the evidence families that changed and the interpretation status on local ingest receipts when available.
 - Emit `action=gaia_llm_call` at the native unknown log level immediately before each structured and proactive model request.
 - Distinguish a recorded contact and an empty interpretation from an actual change in preferences, choices, priorities, vetoes or concepts.
 - Let operators wait for interpretation and review on eligible API turns with `gaia.learning.wait_for_interpretation`. The default remains asynchronous. Disabling conversation understanding takes precedence.

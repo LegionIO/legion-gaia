@@ -99,7 +99,7 @@ module Legion
                                        count: count)
           end
           requested = previous && previous.first&.dig(:input_id) == anchor[:input_id]
-          rows = yield(max_messages: count, max_bytes: bytes) if requested
+          rows = requested ? yield(max_messages: count, max_bytes: bytes) : []
           offered = rows.is_a?(Array) ? rows.size : 0
           accepted = if offered.between?(1, count)
                        matching_dialogue(rows: rows, previous: previous, project: params[:project], bytes: bytes)
