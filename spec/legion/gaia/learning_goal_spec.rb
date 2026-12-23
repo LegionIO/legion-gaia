@@ -20,6 +20,7 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
   end
   let(:narrative) { 'No sé si serviría una lista para cada ensayo de la orquesta.' }
   let(:related) { '¿Qué falta para revisar las cañas del oboe antes del ensayo de la orquesta?' }
+  let(:substantive_reply) { 'En la orquesta preparo las cañas del oboe con el atril antes de salir al ensayo.' }
   let(:requests) { [] }
   let(:dreams) { [] }
   let(:plain_replies) { [] }
@@ -83,6 +84,20 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
                 exchange_id: 'next', context_key: 'global', response_id: 'answer', delivery_status: :sent }
     described_class.record_response_applied(advisory_id: advisory.fetch(:advisory_id), identity: person,
                                             applied: applied)
+  end
+
+  def answer_inquiry(rotate: true, **)
+    learn
+    expect(deliver(advisory: offer)).to include(durable: true)
+    restart
+    if rotate
+      plain_replies << 'Otra posibilidad es guardar un repuesto en la sala.'
+      dream
+      restart
+    end
+    expect(report.dig(:activity, :learning_goal)).to include(status: :asked, question: proposal[:question])
+    submit(text: substantive_reply, id: 'detail', thread: 'concert', in_reply_to: 'answer')
+    restart
   end
 
   def other_observation(confidence:, **)
@@ -271,8 +286,7 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
     expect(linked.first[:clarification]).to include(question: proposal[:question])
     expect(report.dig(:activity, :learning_goal)).to include(status: :asked)
     expect(report).to include(concepts: [], pursuits: [])
-    text = 'En la orquesta preparo las cañas del oboe con el atril antes de salir al ensayo.'
-    submit(text: text, id: 'detail', thread: 'concert', in_reply_to: 'answer')
+    submit(text: substantive_reply, id: 'detail', thread: 'concert', in_reply_to: 'answer')
     expect(report.dig(:activity, :learning_goal)).to include(status: :awaiting_evidence,
                                                              next_action: :check_independent_observation)
     expect(report).to include(concepts: [], pursuits: [])
@@ -280,6 +294,59 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
     expect(report.dig(:activity, :learning_goal)).to be_nil
     expect(report[:hypotheses]).to be_empty
     expect(report[:concepts].first[:evidence_ids].size).to eq(2)
+  end
+
+  [[1, true], [2, true], [1, false]].each do |limit, rotate|
+    it "keeps a linked answer pending independent evidence with history limit #{limit}, rotation #{rotate}" do
+      settings = { agentic: { language: { narrator: { dream_history_limit: limit } } } }
+      Legion::Settings.with_overlay(extensions: settings) do
+        answer_inquiry(rotate: rotate)
+        goal = report.dig(:activity, :learning_goal)
+        expect(goal).to include(status: :awaiting_evidence, next_action: :check_independent_observation,
+                                question: proposal[:question], evidence_count: 1)
+        plain_replies << 'Examinemos las alternativas pendientes de las cañas.'
+        dream
+        restart
+        entries = described_class.dream_history(identity: person)[:entries]
+        expect(entries.last[:narrative]).to include('alternativas pendientes')
+        replay = described_class.observe_turn(identity: person, content: substantive_reply, conversation_id: 'concert',
+                                              exchange_id: 'detail', in_reply_to: 'answer')
+        expect(replay).to include(observed: false, reason: :duplicate)
+        expect(report.dig(:activity, :learning_goal)).to eq(goal)
+        expect(report).to include(observations: 3, concepts: [], pursuits: [])
+        submit(text: turns[:echo][:human], id: 'support', thread: 'another-concert')
+        restart
+        expect(report.dig(:activity, :learning_goal)).to be_nil
+        expect(report[:concepts].first[:evidence_ids].size).to eq(2)
+      end
+    end
+  end
+
+  it 'discards the answered inquiry when a new review disables question retention' do
+    Legion::Settings.with_overlay(extensions: { agentic: { language: { narrator: { dream_history_limit: 1 } } } }) do
+      answer_inquiry
+      expect(report.dig(:activity, :learning_goal, :status)).to eq(:awaiting_evidence)
+      Legion::Settings.with_overlay(extensions: { agentic: { language: { narrator: { dream_inquiry_bytes: 0 } } } }) do
+        plain_replies << 'Examinemos las alternativas pendientes de las cañas.'
+        dream
+        restart
+        expect(report.dig(:activity, :learning_goal)).to be_nil
+      end
+      expect(report.dig(:activity, :learning_goal)).to be_nil
+    end
+  end
+
+  it 'withdraws the outstanding check and its text when the owner forgets the source after answering' do
+    answer_inquiry
+    goal = report.dig(:activity, :learning_goal)
+    result = described_class.record_concept_feedback(identity: person, concept_id: goal.fetch(:concept_id),
+                                                     evidence_id: 'remove', outcome: 'forgotten', confirm: true)
+    expect(result).to include(recorded: true)
+    restart
+    expect(report.dig(:activity, :learning_goal)).to be_nil
+    expect(report[:hypotheses]).to be_empty
+    snapshots = Legion::Data::Model::Local::Gaia::Mind.on(database: db).select_map(:snapshot)
+    expect(snapshots.join).not_to include(proposal[:question])
   end
 
   it 'keeps one delivered question answerable after the narration rotates out of a one-review window' do

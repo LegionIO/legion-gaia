@@ -184,8 +184,6 @@ module Legion
                                 Legion::Settings[:gaia][:learning][:ask_for_confirmation]])
         end
 
-        private
-
         # A reduced read window must keep each human judgment with its
         # attempt and verification. It never rewrites the stored evidence.
         def selection_history(history:, **)
@@ -204,6 +202,8 @@ module Legion
           end
           window
         end
+
+        private
 
         def eligibility_evidence(fact:, **)
           parts = [fact[:id], fact[:confidence], fact[:evidence_ids].sort, matching_revisions(fact: fact)]

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/learning/turn_jobs'
+require 'legion/gaia/mind/engagement'
 require 'legion/gaia/mind/reasoning'
 require 'legion/logging/helper'
 
@@ -10,6 +11,68 @@ module Legion
       # Learning owns dispatch. Only a local operation retains the reader.
       module TurnLearning
         include Legion::Logging::Helper
+
+        # Verify the bound result again at the write boundary. An interrupted
+        # review may retain only the reader's independently grounded assertions.
+        class << self
+          include Legion::Logging::Helper
+
+          def valid_result?(result:, key:, **)
+            return false unless result.is_a?(Hash)
+
+            fields = %i[policy revision conversation]
+            return false unless result.values_at(*fields) == key.values_at(*fields)
+
+            turn = result[:turn]
+            case result[:status]
+            when :offline
+              turn.nil? && failure_reason?(result: result)
+            when :partial
+              failure_reason?(result: result) && valid_turn?(turn: turn) && assertions_only?(turn: turn)
+            when :interpreted
+              !result[:reason] && valid_turn?(turn: turn) && ordinary_additions?(turn: turn)
+            else
+              false
+            end
+          end
+
+          private
+
+          def failure_reason?(result:, **)
+            Legion::Gaia::Mind::Engagement::OFFLINE.include?(result[:reason].to_s)
+          end
+
+          def valid_turn?(turn:, **)
+            return false unless turn.is_a?(Hash) && !turn[:clarification]
+            return false unless Legion::Extensions::Agentic::Language::PartnerSignals::DOMAINS.include?(turn[:domain])
+
+            %i[signals preferences concepts].all? { |field| turn[field].is_a?(Array) }
+          end
+
+          def assertions_only?(turn:, **)
+            return false unless turn[:preferences].empty? && turn[:signals].empty? && Array(turn[:relevant_ids]).empty?
+
+            turn[:concepts].all? do |row|
+              row.is_a?(Hash) && row[:action] == 'assert' && !row[:ref] && row[:kind] != 'goal' && !row[:approach]
+            end
+          end
+
+          # A reviewed style revocation also needs an exact active target at commit.
+          # No other removal or response grade can arrive via a deferred annotation.
+          def ordinary_additions?(turn:, **)
+            additions = turn[:concepts].all? { |row| row.is_a?(Hash) && %w[assert support].include?(row[:action]) }
+            return false unless additions
+
+            operations = %w[set revoke]
+            return false unless turn[:preferences].all? do |row|
+              row.is_a?(Hash) && operations.include?(row[:operation])
+            end
+
+            turn[:signals].all? do |row|
+              row.is_a?(Hash) && !row[:veto] && !%w[veto revoked accepted rejected].include?(row[:kind])
+            end
+          end
+        end
 
         private
 
@@ -77,18 +140,29 @@ module Legion
                      conv_id: subject[:conversation_id], exchange_id: subject[:exchange_id])
             return { success: false, status: :deferred, reason: :ineligible }
           end
-          return { success: false, status: :failed } unless result&.dig(:status) == :interpreted
+          status = result&.dig(:status)
+          return { success: false, status: :failed } unless %i[interpreted partial offline].include?(status)
 
+          if status == :offline
+            # A parse failure can end interpretation before a turn exists.
+            result = view.slice(:policy, :revision, :conversation).merge(reason: :invalid_output).merge(result)
+          end
+          finish_interpretation(active: active, subject: subject, input: input, result: result)
+        end
+
+        def finish_interpretation(active:, subject:, input:, result:, **)
           stale = { success: false, status: :stale }
           with_active_operation(fallback: stale) do
             next stale unless active.equal?(mind) && understand? && learning_job_available?
 
             applied = active.apply_interpretation(**subject, input: input, interpretation: result)
             log.info("[gaia] action=apply_interpretation conversation_id=#{subject[:conversation_id]} " \
-                     "exchange_id=#{subject[:exchange_id]} recorded=#{applied[:recorded]} reason=#{applied[:reason]} " \
+                     "exchange_id=#{subject[:exchange_id]} recorded=#{applied[:recorded]} " \
+                     "status=#{result[:status]} reason=#{applied[:reason] || result[:reason]} " \
                      "evidence_changes=#{applied[:evidence_changes].inspect}",
                      conv_id: subject[:conversation_id], exchange_id: subject[:exchange_id])
             next stale unless applied[:recorded]
+            next { success: false, status: :failed } unless result[:status] == :interpreted
 
             { success: true, status: applied.fetch(:evidence_changes).empty? ? :interpreted : :learned }
           end

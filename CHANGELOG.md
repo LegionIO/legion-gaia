@@ -3,6 +3,7 @@
 ## [0.13.5] - 2026-12-23
 
 ### Added
+- Show linked human ratings by approach in scoped partner reflection. A private dream can suggest checking a different approach after an unhelpful result. Additional ratings preserve authorized prior narrations and do not change trust or bond health.
 - Link a routed personal Teams reply to the exact verified work the worker selected. Retain a bounded delivery record across worker restarts and accept a matching channel confirmation once. Publishing the reply alone earns no feedback.
 - Require an independently checkable alternative when a permitted Mesh specialist leaves and Apollo confirms sole expertise on the goal's topic. Recheck that evidence before accepting the worker's response. Requires `lex-apollo >= 0.4.56`.
 - Let a personal dream earn one learning goal from an unconfirmed observation. Retain the objective, open question and countercheck with the reviewed evidence. Offer the exact question on a later relevant turn, link the answer to an actual delivery and expose progress under `activity.learning_goal`. Acknowledgment alone cannot establish a fact.
@@ -13,6 +14,8 @@
 - Match a measured Mind Growth question to a relevant goal and check the original task receipts again before accepting the answer.
 
 ### Fixed
+- Keep one answered clarification available while it awaits independent evidence, even when the supporting narration rotates out. Recheck the current subject, evidence and settings on each use.
+- Preserve independently grounded assertions when a deferred review fails. Record partial or offline status and the actual failure reason once. Keep the failure visible on the Learning job.
 - Decline a Teams delivery confirmation when the activity ID is missing or conflicting, including a second null or false ID.
 - Keep a bounded record of earlier attempts and human ratings usable when a goal leaves Executive’s working list. Apply smaller Self and Learning limits to whole attempts. Exclude forgotten or withdrawn evidence.
 - Rerun a local release check when its approved source changes or its first worker lost access before measuring. Replace each retained result for the same observation once. A retry cannot add a vote or revive a retired result.

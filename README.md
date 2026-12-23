@@ -266,6 +266,12 @@ other conversations can still commit. A queue refusal, expired job or restart
 can leave the base contact without an interpretation. The queued reader lives
 only in memory. Unfinished, journaled feedback can be recovered after restart.
 
+If a provider fails before interpretation, the latest contact records
+`offline` and the reported reason. A failed independent review records
+`partial` and can retain a directly supported assertion. It cannot approve a
+preference change, grant a permission or grade an answer. The job reports
+failure in either case. A late result cannot overwrite a newer contact's status.
+
 `extensions.agentic.learning.turn_jobs.max_pending` limits queued and running
 work to 16 operations by default. `queue_timeout` defaults to 30 seconds.
 A disabled or full hosted queue never falls back to calling the provider on
@@ -360,6 +366,9 @@ The question survives restart with the review that earned it. When it has
 actually been delivered, the one pending question can still receive a reply
 after the original narration leaves the history window. If the delivery
 receipt expires, the next accepted turn clears the pending question.
+After a substantive answer, one matching question can remain
+`awaiting_evidence` as later reviews rotate through the journal. Further
+reviews cannot count the same answer again.
 A correction, withdrawal or change of supporting evidence invalidates it. Set
 `extensions.agentic.language.narrator.dream_inquiry_bytes` to limit each
 field, or to zero to disable this part of a review.
@@ -411,6 +420,18 @@ Lowering Self or Learning's history limit keeps whole attempts together
 with their checks and ratings. If the newest attempt cannot fit, GAIA waits
 instead of treating an already tried approach as new. Forgetting that
 goal removes its history. A withdrawn need can no longer supply evidence.
+
+Scoped partner reflection includes `partner_bond.approach_feedback` only
+when the worker can link a human rating to a verified attempt. For each
+approach it reports recent helpful and unhelpful counts and the latest
+judgment. Self reports consistency only after enough ratings. Technical
+success alone leaves this field absent. The counts change neither bond
+health nor trust.
+
+The next private dream can check whether a different method would better
+fit the need. A new rating updates the evidence while keeping authorized
+earlier narrations. An unchanged review can skip inference. A hold,
+withdrawal or loss of access withholds affected history.
 
 GAIA can reconsider an unresolved need when a relevant approval or policy
 changes. It checks eligibility again at restoration and when that project is

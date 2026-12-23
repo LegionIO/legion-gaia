@@ -82,7 +82,15 @@ module Legion
             return { status: :skipped, reason: :stale_contact } unless context[:attachment][:last_event] == event
           end
 
-          reflect_attachment(identity: identity, state: state, context: context)
+          result = reflect_attachment(identity: identity, state: state, context: context)
+          return result unless context[:pursuit] && result[:success] && result[:bonds_reflected] == 1
+          return result unless result[:partner_bond]
+
+          partner = work_partnership(store: @store, state: state, context: context)
+          feedback = partner.approach_feedback
+          return result unless feedback&.any?
+
+          result.merge(partner_bond: result[:partner_bond].merge(approach_feedback: feedback))
         end
 
         # Only a local review candidate is persisted. No notification, intent,

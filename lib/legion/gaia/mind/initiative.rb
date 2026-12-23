@@ -2,6 +2,8 @@
 
 require 'legion/extensions/agentic/executive/goal_management/initiative'
 require 'legion/extensions/agentic/homeostasis/metabolism/helpers/idle_budget'
+require 'legion/extensions/agentic/learning/outcome_listener/helpers/initiative_attempts'
+require 'legion/extensions/agentic/self/personality/helpers/trait_model'
 require 'legion/gaia/mind/goal_context'
 require 'legion/logging/helper'
 
@@ -36,6 +38,28 @@ module Legion
           retire_reference_revision(token) if result[:recorded] && outcome == 'forgotten'
           rotate_dialogue!(token) if result[:recorded] && %w[forgotten cancelled unhelpful resolved].include?(outcome)
           result
+        end
+
+        # An unhelpful answer retires its draft. The verified attempt and
+        # the human judgment remain linked in Executive's scoped history.
+        # nil means access is paused. An empty list means no eligible votes.
+        def approach_feedback(**)
+          return [] unless @context[:pursuit]
+
+          learning = Legion::Settings[:gaia][:learning]
+          return unless learning[:enabled] && learning[:pursue_goals]
+
+          providers = Legion::Settings[:extensions][:agentic]
+          return if %i[executive learning self social].any? { |key| providers[key][:enabled] == false }
+
+          history = goal_context.selection_history(history: initiative.history)
+          return [] if history.empty?
+
+          rated = rated_attempts(history: history)
+          groups = rated.last(learning[:evidence][:max_outcomes]).group_by { |row| row[:approach] }
+          groups.values.sort_by { |rows| -rows.last.dig(:benefit, :order) }.map do |rows|
+            feedback_summary(approach: rows.first[:approach], outcomes: rows.map { |row| row.dig(:benefit, :success) })
+          end
         end
 
         def reserve(now:, **)
@@ -73,6 +97,26 @@ module Legion
         end
 
         private
+
+        # A person can assess an earlier attempt after reviewing a later one.
+        def rated_attempts(history:, **)
+          attempts = Legion::Extensions::Agentic::Learning::OutcomeListener::Helpers::InitiativeAttempts.replay(
+            scope: history.first.fetch(:scope), history: history, agent_id: @store.agent_id,
+            identity: @state[:owner], generation: @scope
+          )
+          attempts.select { |row| row.dig(:check, :success) == true && row[:benefit] }
+                  .sort_by { |row| row.dig(:benefit, :order) }
+        end
+
+        def feedback_summary(approach:, outcomes:, **)
+          pattern = Legion::Extensions::Agentic::Self::Personality::Helpers::TraitModel.benefit_pattern(
+            outcomes: outcomes
+          )
+          sample = outcomes.last(pattern.fetch(:observations))
+          pattern.slice(:observations, :consistency).merge(
+            approach: approach, helpful: sample.count(true), unhelpful: sample.count(false), latest_helpful: sample.last
+          )
+        end
 
         def retire_reference_revision(token)
           @context[:reference_epoch] = token

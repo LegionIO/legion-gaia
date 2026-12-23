@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'legion/extensions/agentic/language/narrator'
+require 'legion/extensions/agentic/self/reflection'
 
 RSpec.describe Legion::Gaia, 'learning from closed initiatives' do
   include_context 'a verified GAIA partnership'
@@ -13,12 +15,18 @@ RSpec.describe Legion::Gaia, 'learning from closed initiatives' do
     name = File.expand_path('../../../examples/conversations/rehearsal.json', __dir__)
     Legion::JSON.load(File.read(name))
   end
+  let(:prompts) { [] }
 
   before do
     allow(Legion::LLM).to receive(:started?).and_return(true)
     allow(Legion::LLM).to receive(:structured) do |messages:, **|
       input = Legion::JSON.load(messages.last.fetch(:content))
       { valid: true, data: response(input: input) }
+    end
+    allow(Legion::LLM).to receive(:chat) do |message:, **|
+      expect(db.in_transaction?).to be(false)
+      prompts << Legion::JSON.load(message)
+      narration(text: "Antes del ensayo compararé el formato con la necesidad actual. Revisión #{prompts.size}.")
     end
   end
 
@@ -35,22 +43,35 @@ RSpec.describe Legion::Gaia, 'learning from closed initiatives' do
       concepts: [item], relevant_ids: [] }
   end
 
-  def introduce(number)
+  def introduce(number, project: nil, **)
     text = 'Me hace falta una lista para la orquesta con las cañas de repuesto del oboe ' \
            "antes del ensayo de #{topics.fetch(number)}."
-    submit(text: text, thread: "conversation-#{number}", id: "request-#{number}")
-    report[:selected_pursuit]
+    submit(text: text, thread: "conversation-#{number}", id: "request-#{number}", project: project)
+    report(project: project)[:selected_pursuit]
   end
 
-  def close_goal(goal, outcome: 'resolved', **)
+  def close_goal(goal, outcome: 'resolved', project: nil, **)
     unless outcome == 'resolved'
       %i[planned drafted ready].each do |stage|
         expect(IndividualityDemo.idle_tick[:initiative]).to include(status: stage)
       end
     end
     result = described_class.record_goal_feedback(identity: person, goal_id: goal.fetch(:id), outcome: outcome,
-                                                  evidence_id: "feedback-#{goal[:id]}")
+                                                  project: project, evidence_id: "feedback-#{goal[:id]}")
     expect(result).to include(recorded: true)
+  end
+
+  def bond(project: nil, **)
+    store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+    key = project ? store.digest(parts: ['project', project]) : 'global'
+    described_class.attachment_reflection(identity: person, context_key: key).fetch(:partner_bond)
+  end
+
+  def dream
+    host = described_class.registry.tick_host_for(identity: person)
+    host.set_mode(mode: :dormant_active)
+    result = described_class.heartbeat
+    result.dig(:results, :dream_narration) || result
   end
 
   it 'retains a human rejection across the seventeenth goal until the owner forgets that original work' do
@@ -63,6 +84,7 @@ RSpec.describe Legion::Gaia, 'learning from closed initiatives' do
     expect(seventeenth[:approach]).to eq('checklist')
     expect(report[:pursuits].size).to eq(16)
     expect(report[:pursuits].map { |row| row[:id] }).not_to include(first[:id])
+    expect(bond[:approach_feedback]).to contain_exactly(include(approach: first[:approach], unhelpful: 1))
     close_goal(seventeenth)
     restart
     next_goal = introduce(17)
@@ -76,7 +98,125 @@ RSpec.describe Legion::Gaia, 'learning from closed initiatives' do
     expect(described_class.record_goal_feedback(**prior, confirm: true)).to include(recorded: true)
     expect(described_class.record_goal_feedback(**prior, confirm: true)).to include(reason: :duplicate)
     restart
+    expect(bond).not_to have_key(:approach_feedback)
     expect(introduce(18)[:approach]).to eq(first[:approach])
+  end
+
+  it 'reflects the human judgment once without changing bond health or treating it as a personal preference' do
+    goal = introduce(0)
+    initial = bond
+    expect(initial).not_to have_key(:approach_feedback)
+    close_goal(goal, outcome: 'unhelpful')
+    expect(described_class.record_goal_feedback(identity: person, goal_id: goal[:id], outcome: 'unhelpful',
+                                                evidence_id: "feedback-#{goal[:id]}")).to include(reason: :duplicate)
+    restart
+    expect(bond.except(:approach_feedback)).to eq(initial)
+    expect(bond[:approach_feedback]).to eq([{ approach: 'diagnostic_questions', observations: 1, helpful: 0,
+                                              unhelpful: 1, latest_helpful: false }])
+    expect(dream).to include(status: :completed, source: :llm)
+    input = prompts.first.fetch(:current)
+    expect(input[:outcomes]).to contain_exactly(a_string_including('diagnostic questions', 'unhelpful'))
+    expect(input[:next_checks]).to contain_exactly(a_string_including('another approach'))
+    expect(Legion::JSON.dump(input)).not_to include(person, goal[:id], goal[:need_id])
+    restart
+    expect(dream).to include(status: :skipped, reason: :unchanged_evidence)
+    expect(prompts.size).to eq(1)
+    expect(report[:observations]).to eq(1)
+    expect(report[:preferences]).to be_empty
+    expect(report[:selected_pursuit]).to be_nil
+  end
+
+  it 'does not repeat a completed review because the optional next check exceeded the item limit' do
+    close_goal(introduce(0), outcome: 'unhelpful')
+    settings = { agentic: { language: { narrator: { dream_item_bytes: 86 } } } }
+    Legion::Settings.with_overlay(extensions: settings) do
+      expect(dream).to include(status: :completed)
+      input = prompts.first.fetch(:current)
+      expect(input[:outcomes]).to contain_exactly(a_string_including('unhelpful'))
+      expect(input).not_to have_key(:next_checks)
+      restart
+      expect(dream).to include(reason: :unchanged_evidence)
+      expect(prompts.size).to eq(1)
+    end
+    expect(dream).to include(status: :completed)
+    expect(prompts.last.dig(:current, :next_checks)).to contain_exactly(a_string_including('another approach'))
+  end
+
+  it 'keeps authorized earlier narration for a second rating and suppresses it on opt-out or withdrawal' do
+    first = introduce(0)
+    close_goal(first, outcome: 'helpful')
+    expect(dream).to include(status: :completed)
+    restart
+    close_goal(introduce(1), outcome: 'helpful')
+    expect(described_class.dream_history(identity: person)[:reviews]).to eq(1)
+    expect(dream).to include(status: :completed)
+    expect(prompts.last[:previous_narrations]).to contain_exactly(a_string_including('Revisión 1'))
+    expect(prompts.last.dig(:current, :outcomes)).to contain_exactly(a_string_including('2 helpful'))
+    expect(prompts.last[:current]).not_to have_key(:next_checks)
+    restart
+    Legion::Settings.with_overlay(gaia: { learning: { pursue_goals: false } }) do
+      expect(bond).not_to have_key(:approach_feedback)
+      expect(described_class.dream_history(identity: person)[:entries]).to be_empty
+    end
+    expect(described_class.dream_history(identity: person)[:reviews]).to eq(2)
+    result = described_class.record_goal_feedback(identity: person, goal_id: first[:id], outcome: 'forgotten',
+                                                  confirm: true, evidence_id: 'withdraw-grade')
+    expect(result).to include(recorded: true)
+    restart
+    expect(bond[:approach_feedback]).to contain_exactly(include(helpful: 1, unhelpful: 0))
+    expect(described_class.dream_history(identity: person)[:entries]).to be_empty
+    expect(dream).to include(status: :completed)
+    expect(prompts.last[:previous_narrations]).to be_empty
+    expect(prompts.last.dig(:current, :outcomes)).to contain_exactly(a_string_including('rated'))
+  end
+
+  it 'keeps contrary ratings in separate projects and withholds feedback when Self is disabled' do
+    close_goal(introduce(0), outcome: 'helpful')
+    negative = introduce(1, project: 'north')
+    close_goal(negative, outcome: 'unhelpful', project: 'north')
+    restart
+    expect(bond[:approach_feedback]).to contain_exactly(include(helpful: 1, unhelpful: 0))
+    expect(bond(project: 'north')[:approach_feedback]).to contain_exactly(include(helpful: 0, unhelpful: 1))
+    Legion::Settings.with_overlay(extensions: { agentic: { self: { enabled: false } } }) do
+      expect(bond(project: 'north')).not_to have_key(:approach_feedback)
+    end
+  end
+
+  it 'reports consistency only while there are enough ratings for the same approach' do
+    now = Time.now.utc
+    allow(Time).to receive(:now) { now }
+    budget = Legion::Settings[:extensions][:agentic][:homeostasis][:idle_budget]
+    4.times do |index|
+      close_goal(introduce(index), outcome: 'helpful')
+      now += budget[:window_seconds] + 1
+    end
+    expect(bond[:approach_feedback].first).not_to have_key(:consistency)
+    last = introduce(4)
+    close_goal(last, outcome: 'unhelpful')
+    restart
+    pattern = { observations: 5, helpful: 4, unhelpful: 1, consistency: 0.75, latest_helpful: false }
+    expect(bond[:approach_feedback]).to contain_exactly(include(pattern))
+    Legion::Settings.with_overlay(gaia: { learning: { evidence: { max_outcomes: 1 } } }) do
+      row = bond[:approach_feedback].first
+      expect(row).to include(observations: 1, helpful: 0, unhelpful: 1, latest_helpful: false)
+      expect(row).not_to have_key(:consistency)
+    end
+  end
+
+  it 'discards an in-flight narration when the owner forgets its underlying judgment' do
+    goal = introduce(0)
+    close_goal(goal, outcome: 'unhelpful')
+    allow(Legion::LLM).to receive(:chat) do
+      outcome = described_class.record_goal_feedback(identity: person, goal_id: goal[:id], outcome: 'forgotten',
+                                                     confirm: true, evidence_id: 'during-review')
+      expect(outcome).to include(recorded: true)
+      narration(text: 'Este borrador pertenece a una evaluación retirada.')
+    end
+    expect(dream).to include(status: :skipped, reason: :stale_dream)
+    restart
+    expect(described_class.dream_history(identity: person)).to include(reviews: 0, entries: [])
+    expect(bond).not_to have_key(:approach_feedback)
+    expect(report[:observations]).to eq(1)
   end
 
   {

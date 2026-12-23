@@ -33,6 +33,7 @@ module Legion
           review, = dream_review(profile: profile, goal: plan[:selected], owner: state[:owner], evidence: agenda,
                                  pursue: pursue)
           evidence = dream_evidence(profile: profile, report: report, agenda: agenda)
+          feedback = add_dream_feedback!(identity: identity, state: state, profile: profile, evidence: evidence)
           if !plan[:selected] && evidence.key?(:hypotheses)
             inquiry = partner.dream_inquiry(report: report)
             evidence[:hypotheses] = [inquiry[:cue]] if inquiry
@@ -42,8 +43,10 @@ module Legion
             return
           end
 
-          preferences = evidence.fetch(:preferences, [])
-          scope = @store.digest(parts: [partner.scope, state[:history_epoch], plan[:vetoes], preferences, review])
+          # A new rating changes the review input, never the owner of the journal.
+          parts = [partner.scope, state[:history_epoch], plan[:vetoes], evidence.fetch(:preferences, []), review]
+          parts << :withheld if feedback == :withheld || review_held?(context: profile.context)
+          scope = @store.digest(parts: parts)
           revision = review_input(profile: profile, scope: scope, goal: plan[:selected], evidence: evidence)
           prior = scheduled_projects(state: state).find { |row| row[:context_key] == context_key }
           preview = { identity: identity, scope: scope, evidence: evidence, review: review, revision: revision,

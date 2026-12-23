@@ -56,7 +56,8 @@ module Legion
           end
 
           revisions = review_bindings(profile) if dream[:review]
-          inputs = review_proposal(state: state, profile: profile, dream: dream, entry: entry, pursue: pursue)
+          inputs = review_proposal(identity: identity, state: state, profile: profile, dream: dream,
+                                   entry: entry, pursue: pursue)
           if inputs == :stale
             log.debug { "[gaia] action=commit_review scope=#{context_key} status=stale reason=inputs_changed" }
             return { recorded: false }
@@ -142,7 +143,7 @@ module Legion
           end
         end
 
-        def review_proposal(state:, profile:, dream:, entry:, pursue:)
+        def review_proposal(identity:, state:, profile:, dream:, entry:, pursue:, **)
           return unless dream[:review]
 
           report = profile.partnership.report
@@ -159,6 +160,7 @@ module Legion
           end
 
           evidence = dream_evidence(profile: profile, report: report, agenda: agenda)
+          add_dream_feedback!(identity: identity, state: state, profile: profile, evidence: evidence)
           revision = review_input(profile: profile, scope: dream[:scope], goal: goal, evidence: evidence)
           return :stale unless revision == dream[:revision]
 
@@ -210,7 +212,7 @@ module Legion
           row[:settled] = receipt[:settled] if receipt[:settled]
           entry = receipt.slice(*Legion::Gaia::Mind::DreamReview::REVIEW_FIELDS)
           entry[:at] = clock[:last_dream_completed_at]
-          reviews = append_review!(context: context, entry: entry, narrative: receipt[:narrative],
+          reviews = append_review!(state: state, context: context, entry: entry, narrative: receipt[:narrative],
                                    inquiry: receipt[:inquiry])
           if proposal
             return { recorded: false } unless reviews.last == entry

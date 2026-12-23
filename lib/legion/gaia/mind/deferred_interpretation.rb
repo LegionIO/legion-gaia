@@ -4,6 +4,7 @@ require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/extinction/containment'
 require 'legion/gaia/mind/experience'
 require 'legion/gaia/mind/store'
+require 'legion/gaia/mind/turn_learning'
 require 'legion/logging/helper'
 
 module Legion
@@ -54,19 +55,19 @@ module Legion
           end
 
           key = input.fetch(:interpretation_key)
-          unless reviewed_input?(result: interpretation, key: key)
+          unless Legion::Gaia::Mind::TurnLearning.valid_result?(result: interpretation, key: key)
             log.warn("[gaia] #{context} status=rejected reason=invalid_interpretation")
             return { recorded: false, reason: :invalid_interpretation }
           end
 
-          references = turn_references(identity: identity, key: scope)
+          references = interpretation[:turn] ? turn_references(identity: identity, key: scope) : nil
           result = @store.update(identity: identity, event: ['interpretation', token]) do |state, _|
             profile, mode = interpretation_profile(state: state, input: input, references: references)
             unless profile && interpretation_authorized?(identity: identity, input: input)
               next { recorded: false, reason: :stale_interpretation }
             end
 
-            learn_interpretation(profile: profile, token: token, key: key, insights: interpretation[:turn], mode: mode)
+            record_interpretation!(profile: profile, token: token, key: key, result: interpretation, mode: mode)
           end
           if result[:recorded]
             log.info do
@@ -188,34 +189,6 @@ module Legion
           %i[entries episodes seen vetoes].all? { |key| current[key].first(prior[key].size) == prior[key] }
         end
 
-        def reviewed_input?(result:, key:)
-          return false unless result.is_a?(Hash) && result[:status] == :interpreted && !result[:reason]
-
-          fields = %i[policy revision conversation]
-          return false unless result.values_at(*fields) == key.values_at(*fields)
-
-          turn = result[:turn]
-          return false unless turn.is_a?(Hash) && !turn[:clarification]
-          return false unless Legion::Extensions::Agentic::Language::PartnerSignals::DOMAINS.include?(turn[:domain])
-          return false unless %i[signals preferences concepts].all? { |field| turn[field].is_a?(Array) }
-
-          ordinary_additions?(turn: turn)
-        end
-
-        # A reviewed style revocation also needs an exact active target at commit.
-        # No other removal or response grade can arrive via a deferred annotation.
-        def ordinary_additions?(turn:)
-          additions = turn[:concepts].all? { |row| row.is_a?(Hash) && %w[assert support].include?(row[:action]) }
-          return false unless additions
-
-          operations = %w[set revoke]
-          return false unless turn[:preferences].all? { |row| row.is_a?(Hash) && operations.include?(row[:operation]) }
-
-          turn[:signals].all? do |row|
-            row.is_a?(Hash) && !row[:veto] && !%w[veto revoked accepted rejected].include?(row[:kind])
-          end
-        end
-
         def reviewed_additions(profile:, key:, insights:, mode:, token:)
           if insights[:preferences].any? do |item|
             item[:operation] == 'revoke'
@@ -233,7 +206,31 @@ module Legion
           turn
         end
 
-        def learn_interpretation(profile:, token:, key:, insights:, mode:)
+        # Admission counted one fallback. Only a complete interpretation can
+        # move it to the interpreted count. A late result cannot replace the
+        # status of a newer contact in this project.
+        def record_interpretation!(profile:, token:, key:, result:, mode:, **)
+          complete = result[:status] == :interpreted
+          applied = { recorded: true, evidence_changes: [] }
+          if complete || result.dig(:turn, :concepts)&.any?
+            applied = learn_interpretation(profile: profile, token: token, key: key,
+                                           insights: result[:turn], mode: mode, complete: complete)
+            return applied unless applied[:recorded]
+          end
+
+          context = profile.context
+          summary = context.fetch(:understanding)
+          if complete
+            summary[:fallback] -= 1
+            summary[:interpreted] += 1
+          end
+          if context[:last_inputs].last[:id] == token
+            summary.merge!(status: result[:status].to_s, reason: result[:reason]&.to_s)
+          end
+          applied
+        end
+
+        def learn_interpretation(profile:, token:, key:, insights:, mode:, complete:, **)
           context = profile.context
           turn = reviewed_additions(profile: profile, key: key, insights: insights, mode: mode, token: token)
           return { recorded: false, reason: :invalid_interpretation } unless turn
@@ -248,8 +245,10 @@ module Legion
               "signals=#{turn[:signals].size} preferences=#{turn[:preferences].size} concepts=#{turn[:concepts].size}"
           end
           evidence = profile.partner_evidence
-          profile.apply_choices(turn: turn, token: token, offset: key[:signals].size,
-                                forecast: (key[:forecast] if mode == :current))
+          if complete
+            profile.apply_choices(turn: turn, token: token, offset: key[:signals].size,
+                                  forecast: (key[:forecast] if mode == :current))
+          end
           profile.partnership.learn(turn: turn, conversation: key[:conversation], token: token,
                                     imprint: profile.imprint)
           if mode == :independent && !retained_evidence?(prior: prior, current: context[:knowledge],
@@ -257,10 +256,6 @@ module Legion
             return { recorded: false, reason: :stale_interpretation }
           end
 
-          summary = context.fetch(:understanding)
-          summary[:fallback] -= 1
-          summary[:interpreted] += 1
-          summary.merge!(status: 'interpreted', reason: nil) if context[:last_inputs].last[:id] == token
           { recorded: true, evidence_changes: profile.evidence_changes(previous: evidence) }
         end
       end

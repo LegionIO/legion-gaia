@@ -3,6 +3,7 @@
 require 'time'
 require 'legion/extensions/agentic/defense/epistemic_vigilance'
 require 'legion/extensions/agentic/executive/goal_management/research'
+require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/extensions/agentic/language/settings'
 require 'legion/gaia/mind/learning_goal'
 require 'legion/gaia/settings'
@@ -40,6 +41,54 @@ module Legion
         end
 
         private
+
+        # The worker and the preview read the same committed contact. A
+        # suggestion to check a method is neither a new vote nor a new goal.
+        def add_dream_feedback!(identity:, state:, profile:, evidence:, **)
+          context = profile.context
+          return unless context[:pursuit]
+          return :withheld unless context[:attachment]
+
+          subject = attachment_subject(identity: identity, state: state, context: context)
+          return :withheld unless subject.restore(snapshot: context[:attachment])
+
+          feedback = profile.partnership.approach_feedback
+          return :withheld unless feedback
+          return if feedback.empty?
+
+          fit_feedback!(feedback: feedback, evidence: evidence)
+        end
+
+        # A supplemental check must fit alongside existing evidence.
+        # An omitted item cannot leave the same review pending forever.
+        def fit_feedback!(feedback:, evidence:, **)
+          additions = feedback.to_h { |row| feedback_item(row: row) }
+          proposed = evidence.merge(outcomes: Array(evidence[:outcomes]) | additions.keys,
+                                    next_checks: Array(evidence[:next_checks]) | additions.values.compact)
+          packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(tick_results: {}, evidence: proposed)
+          return unless evidence.all? { |key, items| (items - Array(packed[key])).empty? }
+
+          summaries = additions.keys & Array(packed[:outcomes])
+          return if summaries.empty?
+
+          evidence[:outcomes] = Array(evidence[:outcomes]) | summaries
+          checks = additions.values_at(*summaries).compact & Array(packed[:next_checks])
+          evidence[:next_checks] = Array(evidence[:next_checks]) | checks if checks.any?
+          :included
+        end
+
+        def feedback_item(row:, **)
+          method = row[:approach].tr('_', ' ')
+          latest = row[:latest_helpful] ? 'helpful' : 'unhelpful'
+          summary = if row[:observations] == 1
+                      "The person rated the #{method} approach #{latest}."
+                    else
+                      "Human ratings for #{method} include #{row[:helpful]} helpful " \
+                        "and #{row[:unhelpful]} unhelpful. The latest was #{latest}."
+                    end
+          check = "Before reusing #{method}, check whether another approach fits the current need."
+          [summary, row[:latest_helpful] ? nil : check]
+        end
 
         def dream_preview(profile:, plan:, report:, prior:, preview:, generation:, **)
           target = preview[:inquiry]
@@ -142,15 +191,29 @@ module Legion
           texts.last(history.length)
         end
 
-        def append_review!(context:, entry:, narrative:, inquiry: nil, **)
+        # Validate the original journal digest and current evidence before
+        # rotating the review window. Only a delivered question can outlive it.
+        def outstanding_inquiry(state:, context:, **)
+          journal = context[:dream_narrations]
+          return unless journal.is_a?(Hash) && journal[:inquiry].is_a?(Hash)
+          return unless context[:question] || context.dig(:clarification_interest, :interested)
+
+          partner = work_partnership(store: @store, state: state, context: context)
+          case partner.learning_goal(report: partner.report)&.dig(:status)
+          when :asked then Legion::Gaia::Mind::LearningGoal.pending_inquiry(context: context)
+          when :awaiting_evidence then journal[:inquiry]
+          end
+        end
+
+        def append_review!(state:, context:, entry:, narrative:, inquiry: nil, **)
           count = review_limit
           return [] if count.zero?
 
           history = review_history(context: context, scope: entry[:scope])
           texts = previous_narrations(context: context, history: history)
+          pending = inquiry ? nil : outstanding_inquiry(state: state, context: context)
           entries = (history << entry).last(count)
           context[:dream_reviews] = entries
-          pending = Legion::Gaia::Mind::LearningGoal.pending_inquiry(context: context)
           if narrative || pending
             inquiry ||= context.dig(:dream_narrations, :inquiry) unless texts.empty?
             texts = narrative ? (texts << narrative).last(count) : []

@@ -15,8 +15,8 @@ module Legion
       module LearningGoal
         include Legion::Logging::Helper
 
-        # A delivered question has its own lifetime. Retain only that single
-        # unresolved inquiry when its originating narration ages out.
+        # A delivered question has its own lifetime. Until the person answers,
+        # only the line linked to this delivery can outlive its narration.
         def self.pending_inquiry(context:, **)
           question = context[:question]
           delivery = context[:question_receipt]
@@ -178,7 +178,11 @@ module Legion
           retained = reviews.last(limit).any? do |review|
             review[:revision] == item[:review] && review[:source] == 'llm'
           end
-          return unless retained || Legion::Gaia::Mind::LearningGoal.pending_inquiry(context: @context)
+          # An affirmative reply consumes the delivery receipt, but the
+          # underlying hypothesis still needs independent evidence.
+          interest = @context[:clarification_interest]
+          awaiting = interest && interest[:interested] && interest[:fact_id] == row[:id]
+          return unless retained || awaiting || Legion::Gaia::Mind::LearningGoal.pending_inquiry(context: @context)
           return unless journal[:digest] == @store.digest(parts: [reviews, journal[:texts]])
 
           key = inquiry_revision(row: row)
