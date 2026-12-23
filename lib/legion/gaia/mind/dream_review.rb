@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/extensions/agentic/defense/epistemic_vigilance'
 require 'legion/extensions/agentic/language/helpers/dream'
+require 'legion/gaia/mind/dream_history'
 require 'legion/gaia/settings'
 
 module Legion
@@ -11,6 +13,7 @@ module Legion
       # neither the evidence, the permission to run it, nor its outcome.
       module DreamReview
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::DreamHistory
 
         REVIEW_FIELDS = %i[at disposition fingerprints revision scope source].freeze
 
@@ -148,6 +151,13 @@ module Legion
           receipt = dream.slice(:scope, :revision).merge(fingerprints: entry[:fingerprints],
                                                          source: entry[:source].to_s,
                                                          disposition: proposal ? 'proposed' : 'reviewed')
+          narrative = entry[:narrative]
+          bound = Legion::Extensions::Agentic::Language.settings[:narrator][:dream_narrative_bytes]
+          if narrative.is_a?(String) && Legion::Extensions::Agentic::Defense::EpistemicVigilance.eligible_result?(
+            text: narrative, **{ max_bytes: bound }.compact
+          )
+            receipt[:narrative] = narrative
+          end
           if dream[:settled]
             expected = dream[:evidence].transform_values { |items| @store.digest(parts: items) }
             receipt[:settled] = dream[:settled] if expected == entry[:fingerprints]
@@ -165,7 +175,7 @@ module Legion
           row[:settled] = receipt[:settled] if receipt[:settled]
           entry = receipt.slice(*Legion::Gaia::Mind::DreamReview::REVIEW_FIELDS)
           entry[:at] = clock[:last_dream_completed_at]
-          reviews = review_history(context: context, scope: entry[:scope], entry: entry)
+          reviews = append_review!(context: context, entry: entry, narrative: receipt[:narrative])
           if proposal
             return { recorded: false } unless reviews.last == entry
 
@@ -180,20 +190,6 @@ module Legion
 
           Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: context_key,
                                              references: method(:references_for))
-        end
-
-        # Keep only category fingerprints from the same authorized scope.
-        # A temporary zero limit disables both reading and recording.
-        def review_history(context:, scope:, entry: nil, **)
-          limits = Legion::Extensions::Agentic::Language.settings[:narrator]
-          count = [limits[:dream_history_limit], limits[:max_journal_size],
-                   Legion::Gaia::Settings::MIND_RECORD_LIMIT].min
-          return [] if count.zero?
-
-          entries = context.fetch(:dream_reviews, []).last(count)
-          entries = [] unless entries.all? { |record| record[:scope] == scope }
-          context[:dream_reviews] = (entries << entry).last(count) if entry
-          entries
         end
 
         def review_input(profile:, scope:, goal:, evidence:, **)
@@ -213,6 +209,7 @@ module Legion
           end
           history = review_history(context: profile.context, scope: preview[:scope])
           preview[:prior_fingerprints] = history.last&.fetch(:fingerprints) || {}
+          preview[:prior_narrations] = previous_narrations(context: profile.context, history: history)
           cue = source_cue(goal: plan[:selected], schedule: prior, generation: generation)
           preview[:memory_cue] = cue if cue
           preview

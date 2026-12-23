@@ -11,8 +11,8 @@ require 'legion/logging/helper'
 module Legion
   module Gaia
     class Mind
-      # No message body is kept across turns. The LLM library is required,
-      # while providers can be disabled, busy or unavailable.
+      # Only the leased Executive job can supply prior decision turns.
+      # Human interpretation and independent verification remain separate.
       module Reasoning
         class << self
           include Legion::Logging::Helper
@@ -29,14 +29,14 @@ module Legion
             system = request.fetch(:system)
             schema = request.fetch(:schema)
             operation = stage || input[:stage] || :goal
+            history, options = exchange(request: request, stage: stage, conversation_id: conversation_id)
+            conversation_id = options[:conversation_id]
             context = "stage=#{operation} conversation_id=#{conversation_id} exchange_id=#{exchange_id}"
-            options = { conversation_id: conversation_id }.compact
-            options[:thinking] = { enabled: Legion::Settings[:gaia][:learning][:conversation_thinking] } if stage
             message = Legion::JSON.dump(input)
             log.debug(conv_id: conversation_id, exchange_id: exchange_id) do
               "action=structured_request #{context} input_bytes=#{message.bytesize} " \
                 "system_bytes=#{system.bytesize} schema_bytes=#{Legion::JSON.dump(schema).bytesize} " \
-                "thinking=#{options.dig(:thinking, :enabled)} input=#{message}"
+                "thinking=#{options.dig(:thinking, :enabled)} history_messages=#{history.length} input=#{message}"
             end
 
             # A service request uses normal routing and audit without starting
@@ -47,10 +47,11 @@ module Legion
                 "input_bytes=#{message.bytesize} system_bytes=#{system.bytesize} " \
                 "recent_messages=#{Array(input[:recent_turns]).size} " \
                 "configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]} " \
+                "history_messages=#{history.length} max_tokens=#{options[:max_tokens]} " \
                 "thinking=#{stage ? options[:thinking][:enabled] : :default}"
             end
             result = Legion::LLM.structured(
-              messages: [{ role: :user, content: message }],
+              messages: history + [{ role: :user, content: message }],
               system: system, schema: schema,
               tools: [], tool_choice: { mode: :none }, debate: false, **options,
               caller: { class: name, client: client, user_agent: client,
@@ -65,6 +66,42 @@ module Legion
             handle_exception(e, level: :warn, operation: 'gaia.mind.reason')
             { success: false, reason: e.is_a?(Timeout::Error) ? :timeout : :provider_error }
           end
+
+          def exchange(request:, stage:, conversation_id:, **)
+            options = { conversation_id: conversation_id }.compact
+            if stage
+              options[:thinking] = { enabled: Legion::Settings[:gaia][:learning][:conversation_thinking] }
+              return [[], options]
+            end
+            return [[], options] unless %w[research work].include?(request.fetch(:input)[:stage].to_s)
+
+            options[:conversation_id] ||= request[:conversation_id] if request[:conversation_id]
+            if request.key?(:max_tokens)
+              requested = request.fetch(:max_tokens)
+              unless requested.is_a?(Integer) && requested.positive?
+                raise ArgumentError, 'goal output limit must be a positive integer'
+              end
+
+              options[:max_tokens] = [requested, Legion::Settings[:llm][:max_output_tokens]].compact.min
+            end
+            [research_history(request: request), options]
+          end
+          private :exchange
+
+          def research_history(request:, **)
+            history = request.fetch(:history, [])
+            unless history.is_a?(Array) && history.size.even?
+              raise ArgumentError, 'goal history must be an array of exchanges'
+            end
+
+            history.each_with_index do |turn, index|
+              role = index.even? ? :user : :assistant
+              valid = turn.is_a?(Hash) && turn.keys.size == 2 && turn[:role] == role &&
+                      turn[:content].is_a?(String) && turn[:content].valid_encoding? && !turn[:content].strip.empty?
+              raise ArgumentError, 'invalid goal decision history' unless valid
+            end
+          end
+          private :research_history
 
           def structured_result(result:, started:, context:, conversation_id:, exchange_id:, **)
             elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started

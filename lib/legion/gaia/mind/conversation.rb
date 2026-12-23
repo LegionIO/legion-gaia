@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/executive/goal_management/initiative_claims'
+require 'legion/gaia/mind/goal_context'
 require 'legion/gaia/mind/partnership'
 require 'legion/gaia/mind/reasoning'
 require 'legion/gaia/mind/turn_preparation'
@@ -50,7 +51,19 @@ module Legion
           result
         end
 
-        def reserve_work(**, &) = initiative_claims.reserve_work(**, &)
+        def reserve_work(operation: nil, **, &)
+          claim = initiative_claims.reserve_work(operation: operation, **, &)
+          return claim unless operation&.dig(:research) && claim&.dig(:step, :stage) == 'work'
+
+          # The local outcome read happens after the lease transaction closes.
+          check = technical_check(claim: claim)
+          return claim unless check
+
+          log.debug { "[gaia] action=goal_question operation_id=#{claim[:operation_id]} source=mind_growth" }
+          target = check.fetch(:receipts).slice(:runner_class, :function)
+          claim.merge(technical_question: check.fetch(:question), technical_target: target,
+                      technical_revision: @store.digest(parts: check))
+        end
 
         def current_work?(claim:, **) = initiative_claims.current_work?(claim: claim, **)
 
@@ -113,10 +126,26 @@ module Legion
         end
 
         def finish_work(claim:, response:, now: Time.now.to_i, **, &)
+          if claim.is_a?(Hash) && claim.key?(:technical_question)
+            check = technical_check(claim: claim)
+            unless check && check[:question] == claim[:technical_question] &&
+                   check[:receipts].slice(:runner_class, :function) == claim[:technical_target] &&
+                   @store.digest(parts: check) == claim[:technical_revision]
+              log.debug { "[gaia] action=goal_question operation_id=#{claim[:operation_id]} status=stale" }
+              return
+            end
+          end
           initiative_claims.finish_work(claim: claim, response: response, now: now, &)
         end
 
         private
+
+        def technical_check(claim:, **)
+          need = claim.dig(:request, :input, :need)
+          return unless need && claim[:operation_id]
+
+          Legion::Gaia::Mind::GoalContext.technical_question(need: need)
+        end
 
         def initiative_claims
           @initiative_claims ||= Legion::Extensions::Agentic::Executive::GoalManagement::InitiativeClaims.new(

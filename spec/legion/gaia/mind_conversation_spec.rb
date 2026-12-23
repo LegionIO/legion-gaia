@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'legion/extensions/agentic/learning/outcome_listener/client'
 
 RSpec.describe Legion::Gaia::Mind::Conversation do
   include_context 'a verified GAIA partnership'
@@ -355,6 +356,153 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(report[:pursuits].first[:status]).to eq('ready')
     say(name: :feedback, thread: 'leaving', id: 'thanks', in_reply_to: 'returned')
     expect(report[:pursuits].first).to include(status: 'completed', outcome: 'helpful')
+  end
+
+  describe 'research on a self-selected goal' do
+    let(:tool) { Legion::Extensions::Agentic::Executive::KNOWLEDGE_RETRIEVE }
+    let(:server) { double('scoped server') }
+    let(:technical_runner) { 'Legion::Extensions::Orquesta::Runners::Oboe' }
+    let(:notes) { 'Las cañas de reserva están en la caja azul.' }
+    let(:operations) { [] }
+    let(:history) { [] }
+    let(:reviewer) { Legion::Extensions::Agentic::Learning::OutcomeListener::Client }
+    let(:task_outcomes) do
+      %w[a b].map do |token|
+        { runner_class: technical_runner, function: 'ensayo', success: false, id: token * 64, at: Time.now.to_i }
+      end
+    end
+
+    before do
+      provider = lambda do |worker_id:, operation_id:, names:, authorized_owner:, **|
+        expect(db.in_transaction?).to be(false)
+        expect(worker_id).to eq(agent)
+        expect(names).to include(tool)
+        expect(authorized_owner.call(identity: person)).to be(true)
+        operations << operation_id
+        server
+      end
+      Legion::Gaia.shutdown
+      Legion::Gaia.boot(agent_id: agent, research: provider)
+      teach
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:planned)
+      listener = instance_double(reviewer)
+      allow(reviewer).to receive(:new).and_return(listener)
+      allow(listener).to receive(:technical_outcomes) do
+        expect(db.in_transaction?).to be(false)
+        { success: true, outcomes: task_outcomes }
+      end
+      allow(server).to receive(:handle_json) do |body|
+        expect(db.in_transaction?).to be(false)
+        packet = Legion::JSON.load(body)
+        result = case packet.fetch(:method)
+                 when 'tools/list' then { tools: [{ name: tool }] }
+                 when 'tools/call'
+                   expect(packet[:params]).to eq(name: tool, arguments: { question: '¿Dónde están las cañas?' })
+                   data = { success: true, sources: [{ id: 91, content: notes }] }
+                   { content: [{ type: 'text', text: Legion::JSON.dump(data) }] }
+                 end
+        Legion::JSON.dump({ jsonrpc: '2.0', id: packet[:id], result: result })
+      end
+      allow(Legion::LLM).to receive(:structured) do |messages:, tools:, tool_choice:, debate:, **options|
+        expect(db.in_transaction?).to be(false)
+        expect([tools, tool_choice, debate]).to eq([[], { mode: :none }, false])
+        input = Legion::JSON.load(messages.last[:content])
+        history << { stage: input[:stage], messages: messages, conversation: options[:conversation_id], input: input }
+        { valid: true, data: answer(input: input) }
+      end
+    end
+
+    def answer(input:, **)
+      case input[:stage]
+      when 'research'
+        return { action: 'done', question: '' } if input[:observation]
+
+        { action: tool, question: '¿Dónde están las cañas?' }
+      when 'work'
+        callbacks.delete(:work)&.call
+        content = input.dig(:observation, :sources, 0, :content)
+        examples[:work].merge(body: [examples[:work][:body], content].compact.join("\n"))
+      when 'verify' then examples[:verify]
+      else model_result(input: input, stage: input[:candidates] ? :review : :interpret)
+      end
+    end
+
+    it 'uses an observed search result, verifies independently and recalls the source after restart' do
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:drafted)
+      expect(history.map { |row| row[:stage] }).to eq(%w[research research work])
+      expect(history.map { |row| row[:messages].size }).to eq([1, 3, 3])
+      expect(history.map { |row| row[:conversation] }.uniq).to eq(operations)
+      expect(history.first.dig(:input, :goal, :technical_question)).to include("#{technical_runner}#ensayo")
+      expect(history.last.dig(:input, :observation, :sources, 0, :content)).to eq(notes)
+      expect(report[:pursuits].first).not_to have_key(:research)
+
+      restart
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:ready)
+      expect(history.last[:messages].size).to eq(1)
+      expect(history.last[:conversation]).to be_nil
+      expect(history.last.dig(:input, :artifact, :body)).to include(notes)
+      restart
+      decision = Legion::Gaia.decide(identity: person, task: 'cañas del oboe')
+      expect(decision[:research]).to contain_exactly(include(tool: tool, sources: [include(id: 91)]))
+      expect(Legion::JSON.dump(decision)).not_to include(notes)
+      prompts = []
+      allow(Legion::LLM).to receive(:chat) do |message:, **|
+        prompts << Legion::JSON.load(message)
+        narration(text: '¿Sigue al día esa lista para el ensayo?')
+      end
+      Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
+      expect(Legion::Gaia.heartbeat.dig(:results, :dream_narration)).to include(success: true)
+      expect(prompts.first.dig(:current, :tool_observations)).to contain_exactly(include('Knowledge'))
+      expect(Legion::JSON.dump(prompts)).not_to include(notes, decision[:research].first[:id])
+      expect(report[:observations]).to eq(2)
+      say(name: :leaving)
+      expect(items(name: :leaving).map { |item| item[:text] }.join).to include(notes)
+      say(name: :dinner)
+      expect(items(name: :dinner)).to be_empty
+      expect(report[:observations]).to eq(4)
+      expect(operations.size).to eq(1)
+    end
+
+    it 'discards a draft when a fresh task success retires its technical question' do
+      callbacks[:work] = lambda do
+        task_outcomes << task_outcomes.last.merge(success: true, id: 'c' * 64)
+      end
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:stale)
+      expect(history.first.dig(:input, :goal, :technical_question)).to include("#{technical_runner}#ensayo")
+      expect(report[:pursuits].first).not_to have_key(:research)
+      expect(report[:selected_pursuit]).to include(stage: 'work')
+    end
+
+    it 'ignores an unrelated failure on a runner with an identically named function' do
+      task_outcomes.each { |row| row[:runner_class] = 'Legion::Extensions::Painting::Runners::Canvas' }
+      expect(IndividualityDemo.idle_tick[:status]).to eq(:drafted)
+      expect(history.first.dig(:input, :goal)).not_to have_key(:technical_question)
+    end
+  end
+
+  it 'can review an unconfirmed idea without treating its own narrative as corroboration' do
+    say(name: :pattern)
+    tentative = report[:hypotheses].fetch(0)
+    prompts = []
+    allow(Legion::LLM).to receive(:chat) do |message:, **|
+      prompts << Legion::JSON.load(message)
+      narration(text: 'Habrá que comprobar esta idea en otro ensayo.')
+    end
+    Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
+    expect(Legion::Gaia.heartbeat.dig(:results, :dream_narration)).to include(success: true)
+    current = prompts.first.fetch(:current)
+    expect(current[:hypotheses]).to contain_exactly(a_string_including('unconfirmed', tentative[:topic]))
+    expect(current.keys).not_to include(:observations, :open_goals)
+    restart
+    expect(report).to include(hypotheses: [tentative], observations: 1, concepts: [], pursuits: [])
+    store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+    expect(store.read(identity: person)[:contexts].first).to have_key(:dream_narrations)
+    receipt = Legion::Gaia.record_concept_feedback(identity: person, concept_id: tentative[:id], outcome: 'forgotten',
+                                                   evidence_id: 'retire-idea', confirm: true)
+    expect(receipt).to include(recorded: true)
+    restart
+    expect(store.read(identity: person)[:contexts].first).not_to have_key(:dream_narrations)
+    expect(report).to include(hypotheses: [], observations: 1, concepts: [], pursuits: [])
   end
 
   it 'follows corroborated conversation evidence through planning, review and withdrawal' do

@@ -38,6 +38,62 @@ RSpec.describe Legion::Gaia, 'idle goal scheduling' do
     2.times { described_class.heartbeat { raise 'unexpected dispatch' } }
   end
 
+  it 'binds tool access to the work owner, operation, live permission and exact lease' do
+    server = Object.new
+    approvals = []
+    provider = lambda do |worker_id:, operation_id:, names:, authorized_owner:, **|
+      expect(db.in_transaction?).to be(false)
+      expect(worker_id).to eq(agent)
+      expect(authorized_owner.call(identity: 'another-reader')).to be(false)
+      expect(authorized_owner.call(identity: person)).to be(true)
+      approvals << [operation_id, names, authorized_owner]
+      server
+    end
+    described_class.shutdown
+    described_class.boot(agent_id: agent, research: provider)
+    propose
+    job = schedule
+    names = Legion::Extensions::Agentic::Executive::GoalManagement::Research.available_tools.first(1)
+    operation_id = job.fetch(:operation_id)
+    host = Legion::Extensions::Agentic::Executive::Helpers::GoalRoutes.context
+    stale = nil
+    host.call(**job) do |mind:, operation:, owner:, ready:, research:, **|
+      claim = mind.reserve_work(operation: operation) { |id| owner.call(owner: id) }
+      current = -> { ready.call && mind.current_work?(claim: claim) }
+      request = { current: current, operation_id: operation_id, names: names }
+      expect(research.call(**request, names: names + ['unlisted'])).to be_nil
+      expect(research.call(**request, operation_id: 'another-operation')).to be_nil
+      expect(research.call(**request, current: -> { false })).to be_nil
+      paused = { executive: { goal_management: { research: { enabled: false } } } }
+      Legion::Settings.with_overlay(extensions: { agentic: paused }) do
+        expect(research.call(**request)).to be_nil
+      end
+      expect(research.call(**request)).to equal(server)
+      stale = -> { research.call(**request) }
+      { initiative: { status: :stale } }
+    end
+    expect(approvals.size).to eq(1)
+    expect(approvals.first.first(2)).to eq([operation_id, names])
+    expect(approvals.first.last.call(identity: person)).to be(false)
+    expect(stale.call).to be_nil
+    restart
+    expect(stale.call).to be_nil
+    expect(approvals.size).to eq(1)
+  end
+
+  it 'never accepts a tool capability from the queued payload or a previous host' do
+    propose
+    provider = ->(**) { raise 'untrusted provider used' }
+    host = Legion::Extensions::Agentic::Executive::Helpers::GoalRoutes.context
+    job = schedule
+    host.call(**job, research: provider) do |**context|
+      expect(context).not_to have_key(:research)
+      { initiative: { status: :stale } }
+    end
+    restart
+    expect(host.call(**job) { raise 'expired boot' }).to be_nil
+  end
+
   it 'uses one fresh policy for the empty tick and another for the queue on each warm heartbeat' do
     policy = Legion::Extensions::Extinction::Containment
     allow(Legion::LLM).to receive(:started?).and_return(true)

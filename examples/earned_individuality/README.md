@@ -87,7 +87,10 @@ An interpreted turn can yield zero facts.
 
 A goal can produce a private draft, comparison, checklist or set of questions. It
 cannot send a message, run generated code, grant permission or change an external
-system. An idle heartbeat allows one model step. Tick submits due work to
+system. An idle heartbeat allows one work step. On a host with an eligible
+MCP session, Executive can [ask for evidence](../../README.md#how-gaia-asks-legionio-for-evidence)
+across several structured turns during drafting. This offline example uses
+only the local evidence. Tick submits due work to
 `Executive::Runners::Goals.advance` through LegionIO. The job rechecks the agent start
 time, tick and input buffer before reserving a step through Memory. A reservation lasts
 120 seconds, with up to six per five-minute window for a partnership context.

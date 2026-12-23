@@ -53,13 +53,13 @@ RSpec.describe Legion::Gaia, 'idle dreams after restart' do
         Legion::LLM.define_singleton_method(:chat) do |message:, caller:, **|
           raise 'unexpected inference' unless caller[:mode] == :narrator
           prompts << Legion::JSON.load(message)
-          message = { role: :assistant, content: "A private journal thought number #{prompts.size}." }
+          message = { role: :assistant, content: "Journal note from #{ARGV.first} number #{prompts.size}." }
           Legion::LLM::Inference::Response.build(request_id: 'request', conversation_id: 'dialogue',
                                                  message: message, stop: { reason: :end_turn })
         end
         store = Legion::Gaia::Mind::Store.new(database: Legion::Data::Local.connection, agent_id: 'reader-agent')
-        Legion::Gaia.heartbeat if ARGV.first == 'recover'
-        [0, 1, 3].each do |limit|
+        Legion::Gaia.heartbeat unless ARGV.first == 'seed'
+        [0, 1, 3].each_with_index do |limit, position|
           project = "project-#{limit}"
           key = store.digest(parts: ['project', project])
           scope = { identity: 'reader', project: project }
@@ -72,12 +72,15 @@ RSpec.describe Legion::Gaia, 'idle dreams after restart' do
             end
           else
             state = store.read(identity: 'reader')
-            raise 'journal prose persisted' if Legion::JSON.dump(state).include?('private journal thought')
             row = state.fetch(:contexts).find { |context| context[:key] == key }
             history = row.fetch(:dream_reviews, [])
             raise "bad history limit #{limit}" unless history.size == limit
             raise 'invalid history' unless history.all? { |item| item[:fingerprints][:next_checks] }
+            raise 'prose in the old receipt format' if Legion::JSON.dump(history).include?('Journal note')
             goal = Legion::Gaia.mind_report(**scope).fetch(:selected_goal)
+            raise 'narration changed the decision' unless goal[:focus] == 'rollback'
+          end
+          if ARGV.first == 'resolve'
             feedback = Legion::Gaia.goal_feedback(**scope, goal_id: goal[:id], outcome: 'resolved',
                                                   evidence_id: "resolved-#{limit}")
             raise 'goal resolution failed' unless feedback[:recorded]
@@ -95,7 +98,15 @@ RSpec.describe Legion::Gaia, 'idle dreams after restart' do
           next if ARGV.first == 'seed'
 
           prompt = prompts.last
-          raise 'restored prose' unless prompt.fetch(:previous_narrations).empty?
+          if ARGV.first == 'recover'
+            last = 4 * (position + 1)
+            notes = (last - limit + 1..last).map { |index| "Journal note from seed number #{index}." }
+            raise 'incorrect earlier reviews' unless prompt.fetch(:previous_narrations) == notes
+            raise 'history counted as evidence' if Legion::JSON.dump(prompt[:current]).include?('Journal note')
+            raise 'dream added contacts' unless Legion::Gaia.mind_report(**scope)[:observations] == 6
+            next
+          end
+          raise 'recalled closed work' unless prompt.fetch(:previous_narrations).empty?
           raise 'wrong current review' unless prompt.fetch(:current).keys == [:preferences]
           expected = limit.zero? ? [] : %w[next_checks open_goals questions]
           raise 'wrong changed categories' unless prompt.fetch(:changed_since_last_dream, []).sort == expected
@@ -125,11 +136,11 @@ RSpec.describe Legion::Gaia, 'idle dreams after restart' do
     end
   end
 
-  it 'restores 0, 1 and 3 scoped reviews in another process and notices removed categories without restoring prose' do
+  it 'restores 0, 1 and 3 scoped narrations in a new process and retires them when the goal closes' do
     root = File.expand_path('../../../tmp', __dir__)
     FileUtils.mkdir_p(root)
     Dir.mktmpdir('dream-history-', root) do |directory|
-      %w[seed recover].each { |step| run_worker(directory: directory, step: step, worker: history_worker) }
+      %w[seed recover resolve].each { |step| run_worker(directory: directory, step: step, worker: history_worker) }
     end
   end
 end

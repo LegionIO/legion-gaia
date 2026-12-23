@@ -894,9 +894,10 @@ module Legion
           end
 
           prior = context[:dream].fetch(:prior_fingerprints, {})
-          return runner.narrate(**args, identity: context[:identity], prior_fingerprints: prior) do |record|
-            context[:dream][:record] = record
-          end
+          narrations = context[:dream].fetch(:prior_narrations, [])
+          return runner.narrate(
+            **args, identity: context[:identity], prior_fingerprints: prior, prior_narrations: narrations
+          ) { |record| context[:dream][:record] = record }
         end
 
         runner.public_send(handler[:fn], **args, identity: context[:identity])

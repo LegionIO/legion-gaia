@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'time'
+require 'legion/extensions/agentic/executive/goal_management/research'
 require 'legion/gaia/bond_registry'
 require 'legion/gaia/mind/goal_jobs'
 require 'legion/gaia/mind/reasoning'
@@ -43,7 +44,8 @@ module Legion
 
         # Resolve live state only after Runner admits the task. Count it with
         # active heartbeats so shutdown cannot close the store during inference.
-        def with_goal_context(tick:, started_at:, operation_id: nil, prepare_only: false, task_id: nil, **)
+        def with_goal_context(tick:, started_at:, operation_id: nil, prepare_only: false, task_id: nil, research: nil,
+                              **)
           return unless begin_heartbeat
 
           begin
@@ -57,10 +59,18 @@ module Legion
             return unless wake
 
             before = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
-            result = yield mind: active, operation: goal_operation(wake),
+            capabilities = {}
+            operation = goal_operation(wake)
+            if research && wake[:kind] == 'initiative' &&
+               Legion::Extensions::Agentic::Executive::GoalManagement::Research.available_tools.any?
+              capabilities[:research] = goal_research(wake: wake, provider: research)
+              operation = operation.merge(research: true).freeze
+            end
+            result = yield mind: active, operation: operation,
                            ready: -> { current_goal_wake?(wake) }, revision: method(:work_policy_revision),
                            owner: method(:work_owner?), ask: Legion::Gaia::Mind::Reasoning.method(:ask),
-                           release_check: ->(claim:) { run_release_check(active: active, claim: claim, wake: wake) }
+                           release_check: ->(claim:) { run_release_check(active: active, claim: claim, wake: wake) },
+                           **capabilities
             elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - before
             log.info("[gaia] action=goal_step kind=#{wake[:kind]} tick=#{tick} task_id=#{task_id} " \
                      "outcome=#{result.inspect} duration_ms=#{elapsed}", task_id: task_id, duration_ms: elapsed)
@@ -75,6 +85,30 @@ module Legion
         end
 
         private
+
+        # The host resolves its own principal. Only the matching, still-live
+        # operation can request an SDK client for the configured tools.
+        def goal_research(wake:, provider:, **)
+          lambda do |current:, operation_id:, names:, **|
+            next unless operation_id == wake[:id] && goal_ready?(wake) && current.call
+
+            next unless names.is_a?(Array) && names.any? && names.all?(String)
+
+            allowed = Legion::Extensions::Agentic::Executive::GoalManagement::Research.available_tools
+            next unless (names - allowed).empty?
+
+            authorized_owner = lambda do |identity:, **|
+              goal_ready?(wake) && Legion::Gaia::Mind::Store.valid_id?(value: identity) &&
+                @mind_store.owner_key(identity: identity) == wake[:owner] && current.call
+            end
+            client = provider.call(worker_id: @agent_id, operation_id: operation_id, names: names,
+                                   authorized_owner: authorized_owner)
+            log.debug do
+              "[gaia] action=goal_research operation_id=#{operation_id} tools=#{names.size} granted=#{!client.nil?}"
+            end
+            client
+          end
+        end
 
         def run_release_check(active:, claim:, wake:)
           policy = release_policy(active: active, wake: wake)

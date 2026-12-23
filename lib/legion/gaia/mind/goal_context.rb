@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/agentic/attention/helpers/references'
 require 'legion/extensions/agentic/learning/outcome_listener/helpers/initiative_attempts'
 require 'legion/extensions/agentic/self/initiative'
 require 'legion/extensions/coldstart/helpers/imprint'
 require 'legion/extensions/knowledge/helpers/local_reference'
 require 'legion/extensions/mesh/helpers/registry'
 require 'legion/extensions/mind_growth/runners/analyzer'
+require 'legion/extensions/mind_growth/runners/dream_ideation'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
@@ -16,6 +18,46 @@ module Legion
       # outcome and veto checks. Local context breaks otherwise equal choices.
       class GoalContext
         include Legion::Logging::Helper
+
+        class << self
+          include Legion::Logging::Helper
+
+          # A failing capability may inform an existing task. The aggregate
+          # cannot establish that this person used it or wanted a new goal.
+          def technical_question(need:, **)
+            source = Legion::Extensions::MindGrowth::Runners::DreamIdeation.dream_agenda_items(technical_only: true)
+            return unless source[:success] && source[:measured]
+
+            text = need.values_at(:topic, :value).join(' ')
+            terms = Legion::Extensions::Agentic::Attention::Helpers::References.reference_cues(content: text)
+            matches = source.fetch(:items).filter_map do |item|
+              next unless item[:type] == :architectural_gap && item.dig(:content, :model) == :technical_execution
+
+              check = item.fetch(:content)
+              evidence = check.fetch(:evidence)
+              next unless evidence[:evidence_ids]&.any? && relevant_failure?(evidence: evidence, terms: terms)
+
+              { question: check.fetch(:question), receipts: evidence.slice(:runner_class, :function, :evidence_ids) }
+            end
+            matches.first if matches.one?
+          end
+
+          private
+
+          # Match an operation and its owner separately. A common verb such
+          # as "retrieve" by itself cannot select a different extension's work.
+          def relevant_failure?(evidence:, terms:, **)
+            refs = Legion::Extensions::Agentic::Attention::Helpers::References
+            function = refs.reference_cues(content: evidence.fetch(:function))
+            return false if function.empty? || (function - terms).any?
+
+            name = evidence.fetch(:runner_class).delete_prefix('::').delete_prefix('Legion::Extensions::')
+            segments = name.split('::') - ['Runners']
+            words = segments.join(' ').gsub(/([a-z\d])([A-Z])/, '\1 \2')
+            components = refs.reference_cues(content: words)
+            (components - function).intersect?(terms)
+          end
+        end
 
         def initialize(store:, owner:, scope:, support:, knowledge:, **)
           @store = store

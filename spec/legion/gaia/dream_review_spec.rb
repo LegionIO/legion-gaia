@@ -316,6 +316,23 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
     end
   end
 
+  it 'selects the goal source before the memory limit even after unrelated project activity and restart' do
+    teach
+    key = store.digest(parts: ['project', project])
+    3.times { |index| submit(text: 'An unrelated conversation.', project: 'elsewhere', id: "noise-#{index}") }
+    restart
+    context = described_class.mind.dream_context(identity: person, context_key: key)
+    memory = described_class.registry.runner_instances_for(identity: person).fetch(:Memory_Traces)
+    Legion::Settings.with_overlay(gaia: { knowledge: { memory_audit_limit: 1 } }) do
+      cue = context.fetch(:memory_cue)
+      expect(Legion::Gaia::DreamMemory.audit(runner: memory, identity: person, context_key: key, cue: cue))
+        .to eq(success: true, count: 1, related: false)
+      other = store.digest(parts: %w[project elsewhere])
+      expect(Legion::Gaia::DreamMemory.audit(runner: memory, identity: person, context_key: other, cue: cue))
+        .to include(status: :skipped, reason: :no_candidates)
+    end
+  end
+
   it 'retains the last accepted evidence digest across restart only while there is nothing left to check' do
     submit(text: 'I prefer short answers.', project: project)
     expect(review.dig(:results, :dream_narration, :success)).to be(true)
@@ -327,8 +344,43 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
     submit(text: 'I prefer detailed answers.', project: project)
     expect(review.dig(:results, :dream_narration, :success)).to be(true)
     expect(prompts.last.dig(:current, :preferences)).to include(a_string_including('detailed'))
+    expect(prompts.last[:previous_narrations]).to be_empty
     expect(prompts.size).to eq(2)
     expect(report(project: project)[:observations]).to eq(2)
+  end
+
+  it 'keeps the goal readable when a historical snapshot has only fingerprints or its journal is stale' do
+    teach
+    review
+    expect(context_state.fetch(:dream_narrations).fetch(:texts).size).to eq(1)
+    %i[old stale].each do |kind|
+      store.update(identity: person) do |state, _|
+        context = state[:contexts].fetch(0)
+        if kind == :old
+          context.delete(:dream_narrations)
+        else
+          context.fetch(:dream_narrations)[:texts] = ['A note from a different review.']
+        end
+        { recorded: true }
+      end
+      restart
+      expect(review.dig(:results, :dream_narration)).to include(success: true)
+      expect(prompts.last[:previous_narrations]).to be_empty
+      expect(report(project: project).dig(:selected_goal, :focus)).to eq('rollback')
+    end
+  end
+
+  it 'retires narrative text from the previous check on a correction even when the user later switches back' do
+    teach
+    review
+    expect(context_state).to have_key(:dream_narrations)
+    submit(text: 'For releases, always check upgrade first.', project: project)
+    expect(context_state).not_to have_key(:dream_narrations)
+    submit(text: 'For releases, always check rollback first.', project: project)
+    restart
+    expect(review.dig(:results, :dream_narration)).to include(success: true)
+    expect(prompts.last[:previous_narrations]).to be_empty
+    expect(report(project: project).dig(:selected_goal, :focus)).to eq('rollback')
   end
 
   it 'keeps approved bootstrap sources dormant until an actual human selects this project' do

@@ -244,7 +244,13 @@ module Legion
           return if preference[:scope] == 'project' && @context[:key] == GLOBAL
 
           @context[:preferences].reject! do |item|
-            item.values_at(:domain, :task) == preference.values_at(:domain, :task)
+            next false unless item.values_at(:domain, :task) == preference.values_at(:domain, :task)
+
+            if item.values_at(:operation, :value) != preference.values_at(:operation, :value)
+              contexts = @context[:key] == GLOBAL ? @state[:contexts] : [@context]
+              contexts.each { |row| row.delete(:dream_narrations) }
+            end
+            true
           end
           return if preference[:operation] == 'revoke' && (preference[:task] || @context[:key] != GLOBAL)
 

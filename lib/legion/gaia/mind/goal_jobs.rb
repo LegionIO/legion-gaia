@@ -36,11 +36,11 @@ module Legion
 
         private
 
-        def bind_goal_operations
+        def bind_goal_operations(research: nil, **)
           boot = @started_at
           @goal_slot = Concurrent::AtomicReference.new
           @goal_context = lambda do |**args, &operation|
-            with_goal_context(**args, &operation) if @started_at.equal?(boot)
+            with_goal_context(**args, research: research, &operation) if @started_at.equal?(boot)
           end
           Legion::Extensions::Agentic::Executive::Helpers::GoalRoutes.context = @goal_context
           @scheduled_heartbeat = lambda do |&submit|

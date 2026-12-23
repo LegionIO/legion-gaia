@@ -47,11 +47,9 @@ module Legion
         end
 
         def observe(signal:, **)
-          if signal[:veto]
-            forget_choices(signal)
-            return review(signals: [signal])
-          end
-          if %w[accepted rejected].include?(signal[:kind])
+          @context.delete(:dream_narrations) if revised_priority?(signal: signal)
+          forget_choices(signal) if signal[:veto] || %w[revoked preference].include?(signal[:kind])
+          if !signal[:veto] && %w[accepted rejected].include?(signal[:kind])
             remember_choice(signal)
             ranked = Legion::Extensions::Agentic::Learning::PreferenceLearning::Helpers::StrategyChoice.choose(
               task: signal[:domain], options: Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.keys,
@@ -59,7 +57,6 @@ module Legion
             )
             return review(signals: [signal], preferred_focus: ranked[:choice])
           end
-          forget_choices(signal) if %w[revoked preference].include?(signal[:kind])
           review(signals: [signal])
         end
 
@@ -73,6 +70,7 @@ module Legion
           return { recorded: false, reason: :unchanged } unless result[:changed] && closed
 
           forget_choices(goal) if goal[:kind] == 'preparation'
+          @context.delete(:dream_narrations)
           { recorded: true, goal: closed }
         end
 
@@ -145,6 +143,15 @@ module Legion
         end
 
         private
+
+        def revised_priority?(signal:, **)
+          return true if signal[:veto] || %w[rejected revoked].include?(signal[:kind])
+          return false unless signal[:kind] == 'preference'
+
+          Array(@context.dig(:agenda, :goals)).any? do |goal|
+            OPEN.include?(goal[:status]) && goal[:domain] == signal[:domain] && goal[:focus] != signal[:focus]
+          end
+        end
 
         # An open inquiry reflects a forecast made under an earlier policy.
         # Rank eligible alternatives on a copy. A settings change is neither

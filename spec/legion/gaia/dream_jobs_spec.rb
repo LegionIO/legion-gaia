@@ -29,7 +29,7 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
   end
 
   def schedule(accepted: true)
-    host.set_mode(mode: :dormant_active)
+    described_class.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
     result = described_class.heartbeat(schedule_dream: true) do |**operation, &discard|
       submitted << operation
       discards << discard
@@ -38,6 +38,51 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
     expect(result.dig(:results, :dream_narration)).to include(status: :deferred, reason: :pending_journal)
     expect(submitted.last).to match(kind: :dream, operation_id: a_string_matching(/\A[0-9a-f]{64}\z/))
     submitted.last.fetch(:operation_id)
+  end
+
+  it 'rebuilds local narrative history on a new boot without sending it to Dispatch or the task result' do
+    first = 'Check a synthetic record with an older reader.'
+    release << true
+    expect(runner.review(operation_id: schedule)).to eq(success: true, status: :reviewed)
+    expect(entered.pop(timeout: 1)[:previous_narrations]).to be_empty
+    restart
+    allow(Legion::LLM).to receive(:chat) do |message:, **|
+      expect(Legion::JSON.load(message).fetch(:previous_narrations)).to eq([first])
+      narration(text: 'Compare the observed result with the expected result.')
+    end
+    result = runner.review(operation_id: schedule)
+    expect(result).to eq(success: true, status: :reviewed)
+    expect(Legion::JSON.dump([submitted, result, report])).not_to include(first)
+    expect(report[:observations]).to eq(1)
+    expect(report.dig(:activity, :dream, :reviews)).to eq(2)
+  end
+
+  it 'keeps an overdue personal review due while the host discovers its narrator' do
+    restart
+    described_class.heartbeat
+    registry = described_class.registry
+    owner = registry.tick_host_for(identity: person)
+    owner.set_mode(mode: :dormant_active)
+    before = owner.idle_clock
+    handlers = registry.phase_handlers_for(identity: person)
+    allow(registry).to receive(:phase_handlers_for).and_call_original
+    allow(registry).to receive(:phase_handlers_for).with(identity: person).and_return(handlers.except(:dream_narration))
+
+    Legion::Settings.with_overlay(client: { ready: false }) do
+      described_class.heartbeat(schedule_dream: true) do |**job|
+        expect(job[:kind]).not_to eq(:dream)
+        false
+      end
+    end
+    expect(owner.idle_clock).to eq(before)
+    expect(entered).to be_empty
+
+    allow(registry).to receive(:phase_handlers_for).with(identity: person).and_return(handlers)
+    described_class.heartbeat(schedule_dream: true) { |**job| submitted << job }
+    expect(submitted).to contain_exactly(include(kind: :dream))
+    release << true
+    expect(runner.review(operation_id: submitted.first[:operation_id])).to eq(success: true, status: :reviewed)
+    expect(entered.size).to eq(1)
   end
 
   def while_narrating(id:)

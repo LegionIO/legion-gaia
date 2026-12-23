@@ -357,6 +357,37 @@ An initiative decision includes `next_action` with the value `review_reference`,
 the result of a reserved step. A changed grant or a lost capability can invalidate
 an in-flight result.
 
+### How GAIA asks LegionIO for evidence
+
+When GAIA reaches the drafting step of a self-selected goal, Executive can
+ask a question, inspect a tool result and decide whether another question
+would change the draft. For example, a musician who keeps forgetting spare
+reeds may already have a packing list. Knowledge can find that list. The
+next question can use the first answer to check an observation in Apollo.
+Plexus can challenge an assumption before the draft goes to review.
+
+The running LegionIO host supplies an owner-scoped MCP session through the
+optional `research:` argument to `Legion::Gaia.boot`. The host resolves the
+owner and worker, and rechecks access during tool use. The model can choose
+an advertised operation and a question. Executive builds the arguments and
+calls the SDK. GAIA sends structured decision turns to the normal Legion LLM
+router with provider tools disabled. The operation ID ties those turns
+together. Human interpretation and independent review have their own input.
+
+Configure `extensions.agentic.executive.goal_management.research` to restrict
+the available tools, rounds, time and evidence volume. Without a grant, or
+with `research.enabled` set to `false`, Executive can still work from the
+existing goal. An offline worker need not load the host or the SDK.
+
+When a measured failure names an operation and a component that match the
+goal, Mind Growth can suggest a specific recovery question. Synapse can
+supply execution outcomes for that target. GAIA rechecks the supporting
+receipts before committing the result. Earlier tool calls are cited on a
+verified pursuit in `research`. Look for `action=goal_research`,
+`action=tool_observation` and `action=gaia_llm_call` in the local logs. A
+technical observation alone cannot create a preference or indicate that the
+person found the work helpful.
+
 ### Authorized local sources
 
 The default is an empty source list. A trusted operator can prepare an exact
@@ -404,7 +435,7 @@ returns only a subset. Activity from other people or projects stays separate.
 
 ### Mind Growth verification
 
-GAIA 0.13.4 registers one testable contract with Mind Growth 0.3.6. The
+GAIA registers a testable phase contract with Mind Growth. The
 `sensory_processing` phase must already have processed meaningful anonymous
 telemetry through the installed Attention provider. A human turn cannot
 make a probe eligible. Visibility of a gem or constant is insufficient.
@@ -553,19 +584,19 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.4
+### Minimum companion versions for 0.13.5
 
 | Provider | Supported behavior |
 |----------|--------------------|
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.55`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions and passage selection |
-| `lex-agentic-memory 0.2.6`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
+| `lex-agentic-memory 0.2.7`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.17`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual interpretation, semantic review and answer context |
-| `lex-agentic-learning 0.1.16`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.8`, `lex-agentic-homeostasis 0.1.12` | Goal selection, execution, recovery and backoff |
-| `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.6` | Independent prediction outcomes, calibration and practice |
+| `lex-agentic-language 0.1.18`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual interpretation, semantic review and answer context |
+| `lex-agentic-learning 0.1.17`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
+| `lex-agentic-executive 0.2.9`, `lex-agentic-homeostasis 0.1.12` | Goal selection, execution, recovery and backoff |
+| `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.14`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries, changes to conversation limits and durable containment |
@@ -612,7 +643,7 @@ end
 
 | Method | Description |
 |--------|-------------|
-| `Legion::Gaia.boot(mode: nil, agent_id: nil)` | Resume a stable agent or start a channel-only router. |
+| `Legion::Gaia.boot(mode: nil, agent_id: nil, research: nil)` | Resume a stable agent or start a channel-only router. A host can supply a scoped client for admitted research. |
 | `Legion::Gaia.observe_turn(identity:, conversation_id:, exchange_id:, content:)` | Record one trusted human turn. Use the host adapter to authenticate external requests. |
 | `Legion::Gaia.excluded_turn?(metadata:)` | Check original source and privacy exclusions before reducing a request to text. A false result alone cannot authorize a caller. |
 | `Legion::Gaia.decide(identity:, task:, options:, methods:)` | Inspect the chosen method for a known task or an exact learned topic, including a non-English label. Unknown, paused or ambiguous open topics cause abstention. |
@@ -962,9 +993,18 @@ and relevant outcomes. An earlier dream is a past interpretation, never a
 human observation. By default the narrator uses up to 12 previous dreams from the same
 agent, person and project. Set
 `extensions.agentic.language.narrator.dream_history_limit` to change that
-number, or set it to zero to omit history. The journal lives in memory.
-Previous prose starts empty after a restart. A bounded private history of
-category fingerprints helps avoid repeating checks on unchanged evidence.
+number, or set it to zero to omit history. GAIA saves screened narration
+and the review receipts together in its local Mind. Only matching receipt
+history can supply earlier prose on restart. A change of owner, project,
+grants or relevant preferences starts a new sequence. Earlier snapshots
+with only category fingerprints can still show which evidence changed.
+
+Pending hypotheses are marked unconfirmed. A review can ask what would
+disprove one without adding a human observation. Verified work can point
+to the kind of tool evidence used and a question that remains open. The
+review never copies raw tool responses or source IDs into narration input.
+Memory applies the current project, generation and event IDs before
+limiting candidates for the active goal.
 
 Setting `extensions.agentic.language.narrator.max_journal_size` to zero
 disables reviews. GAIA checks the journal capacity and
@@ -981,6 +1021,8 @@ after a deferral (`extensions.tick.dream_retry_interval`). The scheduled heartbe
 narration to a Language job. The heartbeat can run while the narrator waits for its model.
 GAIA writes the completion clock, review fingerprints and any proposed local
 check together. Only then do Tick and the journal acknowledge completion.
+When a timer starts before the host discovers the narrator, the due
+project keeps its original clock until the next eligible tick.
 Before committing a proposed release check, GAIA verifies that the authorized
 question and the check both fit in the evidence Language received, even when
 an active pursuit adds a criterion or a step. A clipped or stale proposal

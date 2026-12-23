@@ -113,6 +113,7 @@ module Legion
 
         def rotate_dialogue!(token)
           @state[:history_epoch] = @store.digest(parts: ['dialogue', @state[:generation], token])
+          @context.delete(:dream_narrations)
           @context.delete(:domain_counts)
           initiative.invalidate!(token: token)
         end

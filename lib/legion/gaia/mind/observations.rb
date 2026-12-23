@@ -29,7 +29,10 @@ module Legion
           review, = dream_review(profile: profile, goal: plan[:selected], owner: state[:owner], evidence: agenda,
                                  pursue: pursue)
           evidence = dream_evidence(profile: profile, report: report, agenda: agenda)
-          return if evidence.empty?
+          if evidence.empty?
+            log.debug { "[gaia] action=dream_context scope=#{context_key} status=skipped reason=no_dream_content" }
+            return
+          end
 
           preferences = evidence.fetch(:preferences, [])
           scope = @store.digest(parts: [partner.scope, state[:history_epoch], plan[:vetoes], preferences, review])
@@ -113,6 +116,12 @@ module Legion
           evidence = agenda.transform_values(&:dup)
           facts = report[:concepts].reject { |row| row[:forget_pending] || row[:paused] }
           add_dream_observations!(facts: facts, report: report, evidence: evidence)
+          hypotheses = report[:hypotheses].filter_map do |row|
+            next if row[:forget_pending] || row[:paused]
+
+            "#{row[:topic]} (unconfirmed #{row[:kind]}) #{row[:value]}"
+          end
+          evidence[:hypotheses] = hypotheses unless hypotheses.empty?
           preferences = profile.preferences.map { |domain, row| "#{domain} preference is #{row[:value]}" }
           evidence[:preferences] = preferences unless preferences.empty?
           evidence
@@ -138,6 +147,8 @@ module Legion
           if pursuit[:status] == 'ready'
             evidence[:outcomes] ||= []
             evidence[:outcomes] << "Reviewed and awaiting feedback on #{pursuit[:objective]}"
+            sources = review_sources(pursuit: pursuit)
+            evidence[:tool_observations] = sources if sources.any?
           else
             evidence[:open_goals] ||= []
             evidence[:open_goals].unshift("#{pursuit[:objective]} (#{pursuit[:stage]})")

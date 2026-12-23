@@ -91,7 +91,7 @@ module Legion
         end
       end
 
-      def boot(mode: nil, agent_id: nil, **)
+      def boot(mode: nil, agent_id: nil, research: nil, **)
         Legion::Gaia::Settings.normalize!(values: Legion::Settings[:gaia])
         agent_id = configured_agent_id(agent_id)
         validate_agent!(agent_id)
@@ -115,7 +115,7 @@ module Legion
         @started = true
         Legion::Settings[:gaia][:connected] = true
         refresh_bootstrap unless router_mode?
-        bind_goal_operations unless router_mode?
+        bind_goal_operations(research: research) unless router_mode?
         bind_dream_operations unless router_mode?
         bind_growth_probe unless router_mode?
 
@@ -848,7 +848,7 @@ module Legion
       end
 
       def execute_heartbeat(schedule_dream: false, **, &)
-        tick = prepare_heartbeat
+        tick = prepare_heartbeat(schedule_dream: schedule_dream)
         return tick if tick[:error]
 
         dream = tick[:context][:dream]
@@ -856,7 +856,7 @@ module Legion
         run_heartbeat(**tick, &)
       end
 
-      def prepare_heartbeat(**)
+      def prepare_heartbeat(schedule_dream: false, **)
         return { error: :not_started } if shutting_down?
         return { error: :contained } if @mind_store && !private_capability?(capability: :learn)
 
@@ -874,7 +874,7 @@ module Legion
         signals = @sensory_buffer.drain_scope(allow_private: allow_private)
         if signals.empty? && @sensory_buffer.empty?
           recover_measurement
-          context = idle_context
+          context = idle_context(schedule_dream: schedule_dream)
         end
         context ||= heartbeat_context(signals: signals)
         scheduled_tick(context: context, signals: signals)
@@ -890,11 +890,18 @@ module Legion
         { host: host, handlers: handlers, signals: signals, context: context }
       end
 
-      def idle_context(**)
+      def idle_context(schedule_dream: false, **)
         return unless learning_active? && @persistence_ready && Legion::Settings[:gaia][:learning][:prepare_on_idle]
 
         idle = @registry.next_idle_context
-        idle_context_for(idle: idle) if idle && mind
+        return unless idle && mind
+
+        # Tick can start before extension rediscovery. Do not debit a restored
+        # dream's retry clock just because Language is still loading.
+        warming = schedule_dream && idle[:mode] == :dormant_active && !Legion::Settings[:client][:ready]
+        return if warming && !@registry.phase_handlers_for(identity: idle[:identity])[:dream_narration]
+
+        idle_context_for(idle: idle)
       end
 
       def idle_context_for(idle:, **)

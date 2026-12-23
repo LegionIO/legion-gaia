@@ -25,7 +25,9 @@ module Legion
           return { status: :unavailable, reason: :contained } unless Legion::Gaia.private_capability?(capability: :read)
 
           limit = Legion::Settings[:gaia][:knowledge][:memory_audit_limit].clamp(1, 100)
-          matches = runner.retrieve_by_domain(domain_tag: "partner:#{identity}", limit: limit, **scope)
+          contact = cue.slice(:generation, :events).merge(context_key: context_key)
+          matches = runner.retrieve_by_domain(domain_tag: "partner:#{identity}", limit: limit, contact: contact,
+                                              **scope)
           failure = Legion::Gaia::PhaseWiring.memory_failure(result: matches)
           return failure if failure
 
