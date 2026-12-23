@@ -250,6 +250,7 @@ module Legion
           if Legion::Gaia::Mind::FollowUp.reviewed_prose!(profile: profile, turn: turn, token: token, pending: forecast)
             record_domain!(context: context, turn: turn, changed: false)
             details = turn.slice(:domain, :observed_domain, :domain_count, :routing_only, :signals, :preferences)
+            details[:admitted_domain] = key[:domain]
           end
           { recorded: true, evidence_changes: profile.evidence_changes(previous: evidence),
             reviewed_prose: details }.compact

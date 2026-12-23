@@ -78,6 +78,9 @@ RSpec.describe Legion::Gaia, 'reviewed human prose' do
           expect(context_state[:domain_counts]).to eq(release_review: 1)
           expect(advice(id: 'opening')[:partner_context_items]).to include(include(kind: 'fact',
                                                                                    text: a_string_including(claim)))
+          tick = described_class.heartbeat
+          expect(tick.dig(:results, :sensory_processing, :filtered, 0, :domain)).to eq(task)
+          expect(described_class.sensory_buffer).to be_empty
           pair = [{ role: :user, content: text }, { role: :assistant, content: 'The checklist is ready.' }]
           submit_prose(text: question, id: 'follow') { |**| pair }
           jobs.shift&.call
@@ -94,14 +97,45 @@ RSpec.describe Legion::Gaia, 'reviewed human prose' do
           let(:claim) { value }
 
           it 'keeps the contact without opening an empty task or forecasting another turn' do
-            expect(submit_prose).to include(observed: true, learned: false, evidence_changes: [])
+            expect(submit_prose).to include(observed: true, learned: false, task: 'general', evidence_changes: [])
             expect(jobs.shift.call).to include(status: :interpreted) if pending
             expect(context_state[:threads]).to be_empty
             expect(context_state[:domain_counts]).to be_nil
             expect(report).to include(concepts: [], hypotheses: [], anticipations: [])
+            tick = described_class.heartbeat
+            expect(tick.dig(:results, :sensory_processing, :filtered, 0, :domain)).to eq('general')
           end
         end
       end
+    end
+  end
+
+  context 'with deferred interpretation' do
+    let(:pending) { true }
+
+    it 'retains a late review for later turns without replaying a drained signal' do
+      expect(submit_prose).to include(interpretation_status: :queued)
+      tick = described_class.heartbeat
+      expect(tick.dig(:results, :sensory_processing, :filtered, 0, :domain)).to eq('general')
+      expect(jobs.shift.call).to include(success: true, status: :learned)
+      expect(described_class.sensory_buffer).to be_empty
+      expect(context_state[:domain_counts]).to eq(release_review: 1)
+      expect(report[:observations]).to eq(1)
+    end
+
+    it 'respects a veto committed after the review but before the turn is published' do
+      expect(submit_prose).to include(interpretation_status: :queued)
+      mind = described_class.mind
+      allow(mind).to receive(:cache_reviewed_prose).and_wrap_original do |publish, **options|
+        veto = mind.observe(identity: person, conversation_id: 'c', exchange_id: 'veto',
+                            content: 'Stop checking rollback for releases.')
+        expect(veto).to include(recorded: true, evidence_changes: include(:vetoes))
+        publish.call(**options)
+      end
+      expect(jobs.shift.call).to include(success: true, status: :learned)
+      expect(context_state[:domain_counts]).to be_empty
+      tick = described_class.heartbeat
+      expect(tick.dig(:results, :sensory_processing, :filtered, 0, :domain)).to eq('general')
     end
   end
 

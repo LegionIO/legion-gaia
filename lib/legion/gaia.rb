@@ -1043,8 +1043,10 @@ module Legion
         }
         if identity && context[:partner_observations].one?
           context[:attention_evidence] = with_mind(identity, {}) do |active|
-            active.attention_evidence(identity: identity, signals: signals,
-                                      observation: context[:partner_observations].first)
+            evidence = active.attention_evidence(identity: identity, signals: signals,
+                                                 observation: context[:partner_observations].first)
+            first[:domain] = evidence.domain if evidence && signals.one? && first[:domain] != evidence.domain
+            evidence
           end
         end
         requested = Legion::Settings[:gaia][:tick][:enabled_optional_phases]

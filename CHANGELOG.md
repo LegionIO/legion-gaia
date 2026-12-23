@@ -9,6 +9,7 @@
 - Give personal dreams the findings used in verified work. If a disputed result was checked against the same source, flag the need for independent evidence.
 
 ### Fixed
+- Let Attention use a queued interpretation that finishes before Tick processes the same contact. Keep the original exchange binding and honor any later veto.
 - Keep a reviewed task in the follow-up history when the person writes ordinary prose across lines or uses a colon. Require supporting evidence from that contact before counting it.
 - Distinguish a committed human observation from a change to partner evidence. A neutral contact can be accepted and queued for interpretation with `observed: true` and `learned: false`.
 - Open and search approved documents once per scheduled goal stage outside the SQLite writer. Recheck approval metadata during the stage and discard work when the file changes or access ends.

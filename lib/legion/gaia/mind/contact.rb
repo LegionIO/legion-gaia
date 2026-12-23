@@ -131,7 +131,9 @@ module Legion
             next current unless row.values_at(:generation, :key, :input_id) ==
                                 input.values_at(:generation, :scope, :event_id)
 
-            current.merge(key => ::Ractor.make_shareable(row.merge(details), copy: true)).freeze
+            rows = current.merge(key => ::Ractor.make_shareable(row.merge(details), copy: true))
+            discard_domain_counts!(turns: rows, key: key, delayed: true)
+            rows.freeze
           end
         end
 
@@ -222,10 +224,7 @@ module Legion
                                                      context_key: scope, changed: status[:history_changed],
                                                      metadata: metadata)
           turn.merge!(key: scope, conversation: conversation, input_id: token, work_epoch: context[:work_epoch])
-          if queued
-            status.merge!(interpretation_receipt(state: state, profile: profile, token: token, turn: turn,
-                                                 interpretation: interpretation))
-          end
+          status.merge!(interpretation_receipt(state:, profile:, token:, turn:, interpretation:)) if queued
           status.merge(imprint: imprint, scope: scope, reaction: turn[:reaction], dialogue_scope: dialogue,
                        generation: state[:generation], event_id: token,
                        interpreted: interpretation&.dig(:status) == :interpreted,
@@ -234,10 +233,14 @@ module Legion
 
         def review_contact!(status:, profile:, turn:, token:, interpretation:)
           status[:withdrawal] = turn[:hold_capacity] ? :hold_capacity : :pending if turn[:withdrawal]
-          return unless turn[:delimited] && interpretation&.dig(:status) == :interpreted
+          return unless turn[:delimited]
 
-          Legion::Gaia::Mind::FollowUp.reviewed_prose!(profile: profile, turn: turn, token: token,
-                                                       pending: profile.pending_forecast)
+          pending = profile.pending_forecast if interpretation&.dig(:status) == :interpreted
+          Legion::Gaia::Mind::FollowUp.reviewed_prose!(profile:, turn:, token:, pending:)
+          # A proposed domain without supporting evidence cannot replace
+          # the original route in either the retained turn or its signal.
+          turn[:domain] = turn[:observed_domain]
+          status[:task] = turn[:domain]
         end
 
         def record_contact!(identity:, state:, profile:, token:, metadata:, imprint:)

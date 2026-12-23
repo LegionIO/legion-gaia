@@ -43,7 +43,8 @@ module Legion
 
         def attention_turn?(human:, turn:, observation:, **)
           return false unless turn&.key?(:domain_count) && !human[:private] && observation.is_a?(Hash)
-          return false unless human[:context_key] == turn[:key] && human[:domain] == turn[:observed_domain]
+          return false unless human[:context_key] == turn[:key]
+          return false unless human[:domain] == turn.fetch(:admitted_domain, turn[:observed_domain])
           return false unless observation.values_at(:identity, :conversation_id, :observed_exchange_id) ==
                               human.values_at(:identity, :conversation_id, :exchange_id)
 
