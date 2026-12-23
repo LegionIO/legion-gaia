@@ -22,6 +22,10 @@ module Legion
           profile = dream_profile(state: state, context_key: context_key)
           return unless profile
 
+          project_dream(identity: identity, state: state, profile: profile, context_key: context_key, pursue: pursue)
+        end
+
+        def project_dream(identity:, state:, profile:, context_key:, pursue:, **)
           partner = profile.partnership
           report = partner.report
           plan = profile.agenda.review
@@ -42,6 +46,7 @@ module Legion
           dream_preview(profile: profile, plan: plan, report: report, prior: prior, preview: preview,
                         generation: state[:generation])
         end
+        private :project_dream
 
         # The phase is a preview. A failed or interrupted tick must not leave
         # an entropy sample behind without its corresponding baseline update.

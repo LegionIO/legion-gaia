@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
-require 'legion/extensions/agentic/defense/epistemic_vigilance'
 require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/gaia/mind/dream_history'
 require 'legion/gaia/settings'
@@ -151,13 +150,7 @@ module Legion
           receipt = dream.slice(:scope, :revision).merge(fingerprints: entry[:fingerprints],
                                                          source: entry[:source].to_s,
                                                          disposition: proposal ? 'proposed' : 'reviewed')
-          narrative = entry[:narrative]
-          bound = Legion::Extensions::Agentic::Language.settings[:narrator][:dream_narrative_bytes]
-          if narrative.is_a?(String) && Legion::Extensions::Agentic::Defense::EpistemicVigilance.eligible_result?(
-            text: narrative, **{ max_bytes: bound }.compact
-          )
-            receipt[:narrative] = narrative
-          end
+          receipt[:narrative] = entry[:narrative] if eligible_narration?(text: entry[:narrative])
           if dream[:settled]
             expected = dream[:evidence].transform_values { |items| @store.digest(parts: items) }
             receipt[:settled] = dream[:settled] if expected == entry[:fingerprints]

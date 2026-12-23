@@ -3,6 +3,7 @@
 ## [0.13.5] - 2026-12-23
 
 ### Added
+- Expose prior narrations and their evidence categories through `Legion::Gaia.dream_history` and the owner-bound `GET /api/gaia/dream` route without scheduling another review.
 - Retain screened dream narrations alongside their scoped review receipts so the next review can compare earlier ideas after restart. Apply the narrator's current history limits and distinguish tentative hypotheses from confirmed observations.
 - Let Executive ask follow-up questions through an owner-scoped LegionIO tool session while drafting a goal. Keep each decision in the same operation and separate the independent review. Show the kinds of evidence used when reflecting on verified work.
 - Match a measured Mind Growth question to a relevant goal and check the original task receipts again before accepting the answer.

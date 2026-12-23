@@ -370,12 +370,48 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
     end
   end
 
+  it 'reads scoped narration with current limits after restart without scheduling or changing the mind' do
+    teach
+    review
+    review
+    restart
+    state = store.read(identity: person)
+    before = described_class.tick_count
+    expect(Legion::LLM).not_to receive(:chat)
+    expect(Legion::LLM).not_to receive(:structured)
+    empty = { available: true, reviews: 0, entries: [] }
+    expect(described_class.dream_history(identity: person)).to eq(empty)
+    expect(described_class.dream_history(identity: 'someone-else', project: project)).to eq(empty)
+    expect(described_class.dream_history(identity: person, project: 'other')).to eq(empty)
+
+    scope = { identity: person, project: project }
+    history = described_class.dream_history(**scope)
+    expect(history).to include(available: true, reviews: 2)
+    notes = history.fetch(:entries)
+    expect(notes.map { |entry| entry[:narrative] }).to match([include('attempt 1'), include('attempt 2')])
+    expect(notes.last).to include(source: 'llm', disposition: 'reviewed', categories: include(:questions))
+    stamp = context_state[:dream_reviews].last[:at]
+    expect(notes.last[:recorded_at]).to eq(Time.at(0, stamp, :microsecond).utc.iso8601(6))
+    Legion::Settings.with_overlay(extensions: { agentic: { language: { narrator: { dream_history_limit: 1 } } } }) do
+      expect(described_class.dream_history(**scope)).to include(reviews: 1, entries: [notes.last])
+    end
+    Legion::Settings.with_overlay(extensions: { agentic: { language: { narrator: { dream_narrative_bytes: 8 } } } }) do
+      expect(described_class.dream_history(**scope)).to include(reviews: 2, entries: [])
+    end
+    Legion::Settings.with_overlay(gaia: { learning: { enabled: false } }) do
+      expect(described_class.dream_history(**scope)).to eq(available: false, reason: :learning_paused)
+    end
+    expect(store.read(identity: person)).to eq(state)
+    expect(described_class.tick_count).to eq(before)
+  end
+
   it 'retires narrative text from the previous check on a correction even when the user later switches back' do
     teach
     review
     expect(context_state).to have_key(:dream_narrations)
     submit(text: 'For releases, always check upgrade first.', project: project)
     expect(context_state).not_to have_key(:dream_narrations)
+    expect(described_class.dream_history(identity: person, project: project)[:entries]).to be_empty
     submit(text: 'For releases, always check rollback first.', project: project)
     restart
     expect(review.dig(:results, :dream_narration)).to include(success: true)

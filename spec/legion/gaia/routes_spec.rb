@@ -649,6 +649,52 @@ RSpec.describe Legion::Gaia::Routes do
     end
   end
 
+  describe 'GET /api/gaia/dream' do
+    let(:history) { capture_route(registration: :register_mind_routes, verb: :get, path: '/api/gaia/dream') }
+
+    before do
+      allow(Legion::Gaia).to receive(:private_capability?).with(capability: :read).and_return(true)
+      expect(Legion::Gaia).not_to receive(:request_dream_review)
+    end
+
+    it 'returns selected journal fields for the verified owner and current project only' do
+      item = { recorded_at: '2026-12-23T10:30:00.000000Z', source: 'llm', disposition: 'reviewed',
+               categories: %i[observations questions], narrative: 'Could the reader support both versions?' }
+      report = { available: true, reviews: 1, entries: [item] }
+      internal = report.merge(owner: 'other', entries: [item.merge(fingerprints: {}, scope: 'scope')])
+      expect(Legion::Gaia).to receive(:dream_history).with(identity: 'human-a', project: 'orchard').and_return(internal)
+      ctx = build_route_context(gaia_up: true, env: owner_env(project: 'orchard'))
+      allow(ctx.request).to receive(:body).and_return(nil)
+      expect(ctx.instance_exec(&history)).to eq(status: 200, body: report)
+      expect(ctx.cache_options).to eq(%i[private no_store])
+    end
+
+    it 'never reads across a hold or returns a journal for a failed lookup' do
+      error = { available: false, reason: :confirmation_required }
+      expect(Legion::Gaia).to receive(:dream_history).with(identity: 'human-a', project: nil)
+                                                     .and_return(error.merge(entries: ['stale note']))
+      ctx = build_route_context(gaia_up: true)
+      expect(ctx.instance_exec(&history)).to eq(status: 409, body: error)
+    end
+
+    it 'rejects anonymous, worker, unavailable, contained and caller-selected scopes before reading' do
+      expect(Legion::Gaia).not_to receive(:dream_history)
+      [{}, owner_env(type: :worker)].each do |env|
+        ctx = build_route_context(gaia_up: true, env: env)
+        expect(catch(:halt) { ctx.instance_exec(&history) }.first).to eq(401)
+      end
+      [{ params: { project: 'other' } }, { body: '{"owner":"other"}' }].each do |inputs|
+        ctx = build_route_context(gaia_up: true, **inputs)
+        expect(catch(:halt) { ctx.instance_exec(&history) }.first).to eq(400)
+      end
+      down = build_route_context(gaia_up: false)
+      expect(catch(:halt) { down.instance_exec(&history) }.first).to eq(503)
+      allow(Legion::Gaia).to receive(:private_capability?).with(capability: :read).and_return(false)
+      ctx = build_route_context(gaia_up: true)
+      expect(catch(:halt) { ctx.instance_exec(&history) }.first).to eq(409)
+    end
+  end
+
   describe 'POST /api/gaia/dream' do
     let(:review) { capture_route(registration: :register_mind_routes, verb: :post, path: '/api/gaia/dream') }
     let(:deadline) { '2026-12-20T15:12:14.010203Z' }

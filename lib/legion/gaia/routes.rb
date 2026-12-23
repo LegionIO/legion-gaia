@@ -309,6 +309,22 @@ module Legion
       end
 
       def register_dream_route(app:, **)
+        register_owner_route(app: app, verb: :get, path: '/api/gaia/dream') do |identity, project|
+          unless params.empty? && request.body&.read(1).to_s.empty?
+            halt 400, json_error('invalid_request', 'dream history accepts no parameters')
+          end
+
+          report = Legion::Gaia.dream_history(identity: identity, project: project)
+          if report[:available]
+            entries = report.fetch(:entries).map do |entry|
+              entry.slice(:recorded_at, :source, :disposition, :categories, :narrative)
+            end
+            json_response(report.slice(:available, :reviews).merge(entries: entries))
+          else
+            json_response(report.slice(:available, :reason), status_code: 409)
+          end
+        end
+
         register_owner_route(app: app, verb: :post, path: '/api/gaia/dream') do |identity, project|
           body = Legion::Gaia::Routes.json_object(request: request)
           unless body == {} && params.empty?

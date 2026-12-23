@@ -1155,6 +1155,7 @@ GAIA registers routes with [`Legion::API`](https://github.com/LegionIO/LegionIO)
 | `GET`  | `/api/gaia/buffer` | Sensory buffer depth, emptiness, and max size. |
 | `GET`  | `/api/gaia/sessions` | Active session count. |
 | `GET` | `/api/gaia/mind` | The owner's agenda, bootstrap evidence, dream and work status, and optional pending actions for a supplied conversation ID. |
+| `GET` | `/api/gaia/dream` | Read retained dream narrations and their sources for the current owner and project. |
 | `POST` | `/api/gaia/dream` | Request a due review for the authenticated owner and current project. |
 | `GET` | `/api/gaia/concepts` or `/api/gaia/concepts/:concept_id` | Inspect supported and tentative observations. |
 | `POST` | `/api/gaia/concepts/:concept_id/feedback` | Supply an evidence ID and `confirmed`, `corrected`, `rejected` or `kept`. |
@@ -1191,6 +1192,21 @@ This example shows selected fields from the response's `data` object.
 `presence` reports an unexpired device sample when one is available. `behavioral`
 is the default gate's activity score from 0 to 1. A higher score raises the
 delivery threshold. An owner or channel can have separate observations.
+
+### `GET /api/gaia/dream`
+
+Run `legionio dream --history` to read earlier narrations in order. Add
+`--json` for the full records. The request takes no parameters or body.
+It reads the current owner's project without starting an inference call,
+changing the review schedule or adding a human observation.
+
+The response reports the retained review count in `data.reviews`.
+`data.entries` contains the text available under the current policy,
+with its UTC `recorded_at`, `source`, `disposition` and evidence
+`categories`. Older reviews can have a receipt without any retained
+narration. A pending confirmation can block this read with HTTP 409.
+Hosts can make the same read with
+`Legion::Gaia.dream_history(identity: owner, project: project)`.
 
 ### `POST /api/gaia/dream`
 
