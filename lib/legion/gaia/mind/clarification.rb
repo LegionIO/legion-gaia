@@ -48,6 +48,7 @@ module Legion
           # The delivered subject is the only antecedent in this request.
           fact = find_concept(question[:fact_id])
           prior = fact.slice(:id, :kind, :scope, :topic, :value, :source, :cues).merge(same_thread: true)
+          prior[:reason] = fact[:reason] if match[:question] && fact[:source] == 'explicit'
           question.slice(:fact_id, :decision).merge(delivered: true, prior: prior, **match)
         end
 

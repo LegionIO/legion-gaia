@@ -97,6 +97,76 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
     submit(text: text, thread: 'scores', id: 'scores')
   end
 
+  context 'with a tentative stated preference' do
+    let(:statement) { 'Me sirven las listas para preparar las cañas del oboe cuando hay muchos músicos.' }
+    let(:confidence) { 0.70 }
+
+    before do
+      item = { kind: 'preference', action: 'assert', source: 'explicit', scope: 'standing', ref: '',
+               topic: 'cañas del oboe', value: 'Una lista para preparar las cañas del oboe.',
+               cues: ['orquesta', 'cañas del oboe'], confidence: confidence, evidence: statement }
+      input = { domain: 'general', cues: item[:cues], topic: item[:topic], signals: [], preferences: [],
+                relevant_ids: [], concepts: [item] }
+      turns[:pattern] = { human: statement, interpretation: input }
+    end
+
+    it 'clarifies scope below the inference support threshold without treating a reply as an instruction' do
+      policy = { agentic: { memory: { partner_knowledge: { support_threshold: 0.9 } } } }
+      Legion::Settings.with_overlay(extensions: policy) do
+        learn
+        row = report[:hypotheses].first
+        expect(row).to include(kind: 'preference', source: 'explicit', scope: 'standing',
+                               reason: 'needs_confirmation', confidence: 0.7)
+        expect(report.dig(:activity, :learning_goal)).to include(evidence_count: 1, concept_id: row[:id])
+        restart
+        advisory = offer
+        expect(advisory[:partner_context_items]).to contain_exactly(hash_including(text: proposal[:question]))
+        expect(advisory[:partner_directives]).to be_nil
+        expect(deliver(advisory: advisory)).to include(durable: true)
+        restart
+        text = 'Me interesa preparar las cañas del oboe según el tamaño de la orquesta.'
+        submit(text: text, id: 'answer-scope', thread: 'concert', in_reply_to: 'answer')
+        linked = requests.find { |request| request[:clarification] }
+        expect(linked[:clarification]).to include(question: proposal[:question])
+        expect(report.dig(:activity, :learning_goal, :status)).to eq(:awaiting_evidence)
+        expect(report).to include(preferences: {}, concepts: [], hypotheses: [row], pursuits: [])
+        confirmed = described_class.record_concept_feedback(identity: person, concept_id: row[:id],
+                                                            outcome: 'confirmed', evidence_id: 'owner-confirmation')
+        expect(confirmed).to include(recorded: true)
+        restart
+        expect(report[:concepts].first[:id]).to eq(row[:id])
+        expect(report.dig(:activity, :learning_goal)).to be_nil
+      end
+    end
+
+    it 'reconsiders unchanged human evidence after restart when clarification becomes eligible' do
+      plain_replies << 'Todavía falta saber cuándo necesita una lista.'
+      policy = { agentic: { social: { initiative: { min_confidence: 0.75 } } } }
+      Legion::Settings.with_overlay(extensions: policy) do
+        learn
+        expect(report.dig(:activity, :learning_goal)).to be_nil
+      end
+      restart
+      preview = described_class.mind.dream_context(identity: person, context_key: 'global')
+      expect(preview[:inquiry]).to be_a(String)
+      expect(preview).not_to have_key(:unchanged)
+      dream
+      expect(dreams.size).to eq(2)
+      expect(report.dig(:activity, :learning_goal)).to include(question: proposal[:question], status: :prepared)
+      expect(report).to include(observations: 1, preferences: {}, concepts: [], pursuits: [])
+    end
+
+    it 'never turns a firm direct preference into a clarification' do
+      turns[:pattern][:interpretation][:concepts].first[:confidence] = 0.95
+      submit(text: statement, id: 'firm', thread: 'concert')
+      expect(report[:concepts].first).to include(source: 'explicit')
+      expect(report[:hypotheses]).to be_empty
+      preview = described_class.mind.dream_context(identity: person, context_key: 'global')
+      expect(preview).not_to have_key(:inquiry)
+      expect(report.dig(:activity, :learning_goal)).to be_nil
+    end
+  end
+
   [0.65, 0.89].each do |confidence|
     it "selects one exact source despite a newer independent observation at #{confidence} confidence" do
       submit(text: turns[:pattern][:human], id: 'first', thread: 'concert')

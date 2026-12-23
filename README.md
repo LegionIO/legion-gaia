@@ -341,6 +341,13 @@ every time or only in some venues. She can ask how the musician prepares
 for rehearsal when that subject next comes up. An answer about dinner
 gets no such question.
 
+An explicit statement can leave its intended scope unclear. For example,
+“Lists help when the orchestra is large” can warrant asking which rehearsals
+benefit from a list. Memory decides whether a statement is already firm.
+For a tentative statement GAIA checks Social's evidence and confidence
+settings. For an inference GAIA checks Memory's support threshold. Neither
+path lowers the threshold for accepting a preference.
+
 | Status | What GAIA does next |
 | --- | --- |
 | `prepared` | Wait for a relevant human turn. Recheck the same evidence, project, social policy and current question limits. |
@@ -622,7 +629,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-memory 0.2.8`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.20`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, semantic review and answer context |
+| `lex-agentic-language 0.1.21`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, semantic review and answer context |
 | `lex-agentic-learning 0.1.17`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.9`, `lex-agentic-homeostasis 0.1.12` | Goal selection, execution, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |

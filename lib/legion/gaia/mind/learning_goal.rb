@@ -3,6 +3,8 @@
 require 'digest/sha2'
 require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/extensions/agentic/memory/settings'
+require 'legion/extensions/agentic/social/helpers/settings_validation'
+require 'legion/extensions/agentic/social/settings'
 require 'legion/logging/helper'
 
 module Legion
@@ -16,17 +18,18 @@ module Legion
         def dream_hypothesis(row:, **)
           return if row[:forget_pending] || row[:paused]
 
-          "#{row[:topic]} (unconfirmed #{row[:kind]}) #{row[:value]}"
+          label = row[:source] == 'explicit' ? "stated #{row[:kind]}, scope unconfirmed" : "unconfirmed #{row[:kind]}"
+          "#{row[:topic]} (#{label}) #{row[:value]}"
         end
 
         # The source token stays with the host. Language receives the same
         # tentative observation that was already admitted to the dream.
         def dream_inquiry(report:, **)
-          policy = Legion::Extensions::Agentic::Language.settings[:narrator]
-          return unless policy.values_at(:max_journal_size, :dream_history_limit,
-                                         :dream_inquiry_bytes).all?(&:positive?)
-          return if @context[:pending] || @context[:work_due] || @context[:pending_release_check]
-          return if @context[:question] || withdrawal_pending? || !questions_enabled?
+          reason = inquiry_block
+          if reason
+            log.debug { "[gaia] action=select_inquiry status=skipped reason=#{reason}" }
+            return
+          end
 
           # Memory returns newest first. Keep that order for tied confidence
           # and never lend the winning question to another interpretation.
@@ -34,6 +37,10 @@ module Legion
             inquiry_candidate?(row: item, report: report) && !asked_about?(row: item)
           end
           row = eligible.max_by { |item| item[:confidence] }
+          log.debug do
+            "[gaia] action=select_inquiry hypotheses=#{report[:hypotheses].size} eligible=#{eligible.size} " \
+              "source=#{row&.fetch(:source) || 'none'} kind=#{row&.fetch(:kind) || 'none'}"
+          end
           return unless row
 
           target = inquiry_revision(row: row) unless current_inquiry(row: row)
@@ -84,6 +91,17 @@ module Legion
 
         private
 
+        def inquiry_block
+          return :disabled unless questions_enabled?
+          return :confirmation_required if withdrawal_pending?
+          return :awaiting_reply if @context[:question]
+          return :pending_work if @context[:pending] || @context[:work_due] || @context[:pending_release_check]
+
+          policy = Legion::Extensions::Agentic::Language.settings[:narrator]
+          limits = policy.values_at(:max_journal_size, :dream_history_limit, :dream_inquiry_bytes)
+          :disabled unless limits.all?(&:positive?)
+        end
+
         def stored_inquiry?
           journal = @context[:dream_narrations]
           journal.is_a?(Hash) && journal[:inquiry].is_a?(Hash)
@@ -99,13 +117,25 @@ module Legion
 
         def inquiry_candidate?(row:, report:, **)
           return false unless %w[need opportunity preference].include?(row[:kind]) && !held?(row[:id])
-          return false unless row[:source] == 'inferred' && row[:reason] == 'needs_confirmation'
+          return false unless row[:reason] == 'needs_confirmation' && row[:evidence_ids].any?
           return false if report[:pursuits].any? do |goal|
             goal[:need_id] == row[:id] && %w[active ready].include?(goal[:status])
           end
 
+          return open_statement?(row: row) if row[:source] == 'explicit'
+
           policy = Legion::Extensions::Agentic::Memory.settings[:partner_knowledge]
-          row[:evidence_ids].any? && row[:confidence] >= policy[:support_threshold]
+          row[:source] == 'inferred' && row[:confidence] >= policy[:support_threshold]
+        end
+
+        # Memory has already excluded direct claims meeting its threshold.
+        # The separate support threshold counts independent inferences only.
+        # Social still requires a relevant turn and checks all cooldowns then.
+        def open_statement?(row:, **)
+          policy = Legion::Extensions::Agentic::Social.settings[:initiative]
+          Legion::Extensions::Agentic::Social::Helpers::SettingsValidation.initiative!(policy: policy)
+          row[:evidence_ids].size >= policy[:min_evidence] &&
+            row[:confidence] >= policy[:min_confidence] && row[:confidence] < policy[:settled_confidence]
         end
 
         def asked_about?(row:, **)
@@ -114,6 +144,7 @@ module Legion
 
         def inquiry_revision(row:, **)
           source = row.values_at(:id, :kind, :scope, :topic, :value, :evidence_ids)
+          source << row[:source] if row[:source] == 'explicit'
           @store.digest(parts: [@scope, @state[:history_epoch], *source])
         end
 
