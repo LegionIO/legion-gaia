@@ -364,6 +364,15 @@ a greeting can add an observation without changing a preference.
 `learned: false` on the original receipt. A literal choice can take effect
 before queued work runs.
 
+A fresh conversation can reuse one previously selected need while the
+ordinary interpretation waits in the queue. The exact question must match
+a recent authenticated input from this person and project. That earlier
+input must have selected the explicit need independently of its source.
+GAIA checks current access, the history limits and the active evidence
+again before offering it. A changed question, an ambiguous reference or
+a held need gets no such shortcut. The worker still runs. No second copy
+of the question or answer is stored for this lookup.
+
 Inline interpretation reports `interpreted`, `partial` or `offline` on the
 same receipt. A disabled interpreter reports `disabled`. A contact that
 needed no interpretation can report `skipped`.

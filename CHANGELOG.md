@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.20] - 2026-12-24
+
+### Added
+- Reuse one explicit need on a new, queued conversation when this person asked exactly the same question before and the earlier interpretation selected it. Keep corrections on the existing review path and withhold changed, ambiguous or withdrawn evidence.
+
 ## [0.13.19] - 2026-12-24
 
 ### Added

@@ -42,7 +42,76 @@ module Legion
           prior_rows(nearby:, recent:, limit:, max_bytes: language[:max_value_bytes], goals: goals || initiative.goals)
         end
 
+        # This transient candidate carries no question text. It cannot
+        # select a fact until an independent signed occurrence matches.
+        def question_need(frame:, prior:, anchor:, **)
+          params = frame.metadata
+          return if anchor || params[:in_reply_to] || !params[:cold_human] || !params[:event_key]
+          return unless frame.channel_id.to_s == 'api' && frame.content_type.to_s == 'text'
+
+          questions = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding::QUESTIONS
+          return unless frame.content.match?(questions)
+
+          claims = prior.reject { |row| row[:kind] == 'goal' }
+          return unless claims.one? && claims.first.values_at(:kind, :source) == %w[need explicit]
+
+          { id: claims.first[:id], bytes: frame.content.bytesize }
+        end
+
+        # The original Learning job still decides new evidence. A projection
+        # may recall a prior need without changing the recorded turn.
+        def queued_question(turn:, **, &)
+          candidate = turn[:question_need]
+          return turn unless candidate && eligible_question?(turn: turn)
+
+          limits = Legion::Settings[:extensions][:agentic][:language][:partner]
+          count = limits[:max_recent_messages]
+          return turn unless count.positive? && candidate[:bytes] <= limits[:max_recent_bytes]
+
+          previous = matching_question(turn: turn, count: count, &)
+          return turn unless previous && earlier_need(input: previous, id: candidate[:id])
+
+          turn.merge(relevant_ids: [candidate[:id]], reused_need_id: candidate[:id])
+        end
+
         private
+
+        def eligible_question?(turn:)
+          return false unless Legion::Settings[:gaia][:learning][:understand_conversations]
+          return false unless turn[:dialogue_scope] == (@state[:history_epoch] || @state[:generation])
+          return false if turn.values_at(:routing_only, :reaction, :withdrawal, :clarification).any?
+          return false if %i[signals preferences relevant_ids].any? { |key| Array(turn[key]).any? }
+
+          latest = @context.fetch(:last_inputs).last
+          latest && latest[:id] == turn[:input_id] && latest[:human_proof] && turn[:input_digest]
+        end
+
+        def matching_question(turn:, count:)
+          rows = @context.fetch(:last_inputs).last(count + 1)
+          rows.pop
+          rows.reverse_each.find do |row|
+            thread = row[:conversation]
+            next if thread == turn[:conversation] || !row[:human_proof]
+
+            anchor = dialogue_anchor(conversation: thread)
+            next unless anchor && anchor[:input_id] == row[:id]
+
+            row[:human_proof] == yield(state: @state, thread:, anchor:, digest: turn[:input_digest])
+          end
+        end
+
+        def earlier_need(input:, id:, **)
+          return if held?(id)
+
+          data = knowledge
+          fact = data[:facts].find { |row| row[:id] == id }
+          return unless fact && fact.values_at(:kind, :source) == %w[need explicit]
+          return if fact[:evidence_ids].include?(input[:id])
+          return if %i[evidence_requirement review_requirement deliverable_requirement].any? { |key| fact[key] }
+
+          link = data[:episodes].find { |row| row[:id] == input[:id] && row[:conversation] == input[:conversation] }
+          id if link && link[:fact_ids] == [id]
+        end
 
         def prepared_request?(content:, limit:)
           return false unless @context[:pursuit] && content.is_a?(String) && content.valid_encoding?

@@ -21,6 +21,8 @@ module Legion
           return unless context[:deferred] && context[:replay]
 
           items = Array(context[:items])
+          return pending_need(context: context, items: items) if context[:reused_need_id]
+
           return unless items.all? do |item|
             item[:kind] == 'onboarding' || (previous && item[:kind] == 'clarification')
           end
@@ -44,6 +46,17 @@ module Legion
           # subsequently identifies a task in multiline prose.
           context.except(:revision, :items, :directives, :task).merge(replay: replay.except(:fact_ids))
         end
+
+        # Completion can add a mention. Retain every other field in the
+        # digest, including the exact item, its evidence and all replay IDs.
+        def self.pending_need(context:, items:)
+          id = context[:reused_need_id]
+          return unless items.one? && items.first.values_at(:kind, :fact_id) == ['fact', id]
+          return unless context[:replay].fetch(:fact_ids).include?(id)
+
+          context.except(:revision)
+        end
+        private_class_method :pending_need
 
         # Keep the same standing instructions when the human temporarily
         # overrides a preference. Only the current turn receives the exception.
@@ -132,7 +145,9 @@ module Legion
           scoped = global ? facts : profile.partnership.standing_facts
           effective = global ? standing : profile.preferences(seeds: seeds)
           replay = replay_evidence(store:, state:, profile:, facts: scoped, standing: effective, artifacts:)
-          { profile: select(facts: available), replay: replay, standing: approved }
+          result = { profile: select(facts: available), replay: replay, standing: approved }
+          result[:reused_need_id] = turn[:reused_need_id] if turn&.dig(:reused_need_id)
+          result
         end
 
         def replay_evidence(store:, state:, profile:, facts:, standing:, artifacts:, **)

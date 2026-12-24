@@ -52,11 +52,11 @@ module Legion
           seeds = mesh_preferences(identity)
           partner = profile.partnership
           conversation, task, deferred = turn&.values_at(:conversation, :domain, :interpretation_revision)
+          turn = partner.queued_question(turn:, &method(:human_proof)) if deferred
           evidence = partner.recalled(turn:, conversation:)
-          resolved = profile.resolve_preferences(turn: turn, seeds: seeds, recall: evidence[:recall])
-          preferences, recall = resolved.values_at(:preferences, :recall)
+          preferences, recall = profile.resolve_preferences(turn:, seeds:, recall: evidence[:recall])
+                                       .values_at(:preferences, :recall)
           items = answer_context(turn, recall, evidence[:artifacts])
-          items = [] if turn&.dig(:withdrawal)
           dialogue = state[:history_epoch] || state[:generation]
           unless items.any? { |item| item[:kind] == 'artifact' }
             if context_key && !turn
@@ -184,7 +184,7 @@ module Legion
         end
 
         def answer_context(turn, recall, artifacts)
-          return [] unless turn && recall.any?
+          return [] unless turn && !turn[:withdrawal] && recall.any?
 
           # A related need can explain what matters here. Only a grounded
           # request for the specific work selects the entire verified draft.

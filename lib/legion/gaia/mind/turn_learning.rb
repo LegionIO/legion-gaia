@@ -18,6 +18,12 @@ module Legion
         class << self
           include Legion::Logging::Helper
 
+          def queueable?(frame:, immediate:, **)
+            !immediate && !Legion::Settings[:gaia][:learning][:wait_for_interpretation] &&
+              frame.channel_id.to_s == 'api' && frame.metadata[:event_key] &&
+              Legion::Extensions::Agentic::Learning::TurnJobs.hosted?
+          end
+
           def valid_result?(result:, key:, **)
             return false unless result.is_a?(Hash)
 
@@ -88,9 +94,7 @@ module Legion
         def turn_execution(frame:, view:, **)
           mode = if !view.fetch(:reader).eligible?
                    :ineligible
-                 elsif frame.channel_id.to_s == 'api' && frame.metadata[:event_key] &&
-                       !view[:immediate] && !Legion::Settings[:gaia][:learning][:wait_for_interpretation] &&
-                       learning_hosted?
+                 elsif Legion::Gaia::Mind::TurnLearning.queueable?(frame:, immediate: view[:immediate])
                    :learning_job
                  else
                    :inline

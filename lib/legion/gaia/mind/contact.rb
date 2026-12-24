@@ -213,6 +213,7 @@ module Legion
                                                      context_key: scope, changed: status[:history_changed],
                                                      metadata: metadata)
           turn.merge!(key: scope, conversation: conversation, input_id: token, work_epoch: context[:work_epoch])
+          turn[:question_need] = interpretation[:question_need] if queued
           status.merge!(interpretation_receipt(state:, profile:, token:, turn:, interpretation:, metadata:)) if queued
           status.merge(imprint: imprint, scope: scope, reaction: turn[:reaction], dialogue_scope: dialogue,
                        generation: state[:generation], event_id: token,

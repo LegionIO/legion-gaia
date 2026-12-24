@@ -2,6 +2,7 @@
 
 require 'legion/extensions/agentic/language/partner_insights'
 require 'legion/extensions/agentic/language/settings'
+require 'legion/gaia/mind/turn_learning'
 require 'legion/logging/helper'
 
 module Legion
@@ -71,21 +72,19 @@ module Legion
 
         def build_turn_view(frame:, identity:, state:, conversation:, profile:, previous_response:, language:, **, &)
           params = frame.metadata
+          content = frame.content
           partner = profile.partnership
           thread = partner.thread(conversation_id: conversation)
           clarification = linked_question(identity: identity, profile: profile, thread: thread,
                                           conversation: conversation, state: state, params: params)
-          prior = if clarification
-                    [clarification.delete(:prior)]
-                  else
-                    partner.prior(conversation: thread, content: frame.content)
-                  end
+          prior = [clarification.delete(:prior)] if clarification
+          prior ||= partner.prior(conversation: thread, content:)
           if !clarification && block_given? && params[:event_key] && frame.channel_id.to_s == 'api'
             anchor = partner.dialogue_anchor(conversation: thread)
             recent = recent_dialogue(state: state, thread: thread, params: params, limits: language, anchor: anchor, &)
           end
           reader = Legion::Extensions::Agentic::Language::PartnerInsights.new(
-            content: frame.content, prior: prior, recent_turns: recent || [],
+            content:, prior: prior, recent_turns: recent || [],
             domain: params[:domain], content_type: frame.content_type,
             previous_response: params[:in_reply_to] && previous_response, source_type: :human_direct,
             project_context: !params[:project].nil?, clarification: clarification
@@ -93,8 +92,11 @@ module Legion
           immediate = immediate_interpretation?(reader:, params:, previous_response:, recent:, identity:, profile:,
                                                 state:)
           view = { reader:, revision: partner.revision(conversation: thread), conversation: thread, immediate: }
+          if Legion::Gaia::Mind::TurnLearning.queueable?(frame:, immediate:)
+            view[:question_need] = partner.question_need(frame:, prior:, anchor:)
+          end
           view[:dialogue_anchor] = anchor if recent&.any?
-          view[:assistant_echo] = true if copied_reply?(params:, recent:, previous_response:, comment: frame.content)
+          view[:assistant_echo] = true if copied_reply?(params:, recent:, previous_response:, comment: content)
           view[:work_revision] = prior.last[:work_revision] if prior.last&.key?(:work_revision)
           view
         end
