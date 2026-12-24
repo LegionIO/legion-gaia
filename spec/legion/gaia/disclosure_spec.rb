@@ -157,6 +157,20 @@ RSpec.describe Legion::Gaia::Disclosure do
     expect(Legion::JSON.dump(records)).not_to include('private')
   end
 
+  it 'keeps the reason for an unsupported bound without inventing a requested format' do
+    row = { id: 'd' * 64, review_status: 'withheld', verified: false, reason: 'unsupported_details',
+            next_action: 'retry', status: 'ready', stage: 'feedback' }
+    goals = [row, row.merge(deliverable: 'draft'), row.merge(deliverable: 'other')]
+    allow(Legion::Gaia).to receive(:mind_report).and_return({ available: true, pursuits: goals })
+    [nil, 'gate'].each do |project|
+      records = described_class.owner_records(identity: 'alice', project:)[:pursuits]
+      expect(records.first).to include(reason: :unsupported_details, next_action: :retry)
+      expect(records.first).not_to have_key(:deliverable)
+      expect(records[1]).to include(reason: :unsupported_details, next_action: :retry, deliverable: 'draft')
+      expect(records.last.keys).not_to include(:reason, :next_action, :deliverable)
+    end
+  end
+
   it 'discloses only supported requirement labels on a blocked project record' do
     row = { id: 'b' * 64, requires_evidence: 'not a flag', source_status: 'sensitive', review_status: 'private',
             requires_review: true, reason: 'missing_review', status: 'blocked', deliverable: 'arbitrary wording' }

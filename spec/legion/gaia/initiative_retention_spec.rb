@@ -239,6 +239,86 @@ RSpec.describe Legion::Gaia, 'learning from closed initiatives' do
     end
   end
 
+  context 'when reviewing the earlier results behind a selection' do
+    def prepare_sample(number, **)
+      goal = introduce(number)
+      %i[planned drafted ready].each do |stage|
+        expect(IndividualityDemo.idle_tick[:initiative]).to include(status: stage)
+      end
+      goal
+    end
+
+    def rate_sample(goal, outcome: 'unhelpful', **)
+      result = described_class.record_goal_feedback(identity: person, goal_id: goal.fetch(:id), outcome: outcome,
+                                                    evidence_id: "sample-#{goal[:id]}")
+      expect(result).to include(recorded: true)
+    end
+
+    it 'links six verified results to the changed method without exposing the references or grading the new goal' do
+      now = Time.now.utc
+      allow(Time).to receive(:now) { now }
+      window = Legion::Settings[:extensions][:agentic][:homeostasis][:idle_budget][:window_seconds]
+      samples = []
+      Legion::Settings.with_overlay(gaia: { learning: { ask_for_confirmation: false } }) do
+        6.times do |number|
+          samples << prepare_sample(number)
+          rate_sample(samples.fetch(number - 2)) if number >= 2
+          now += window + 1
+        end
+        samples.last(2).each { |goal| rate_sample(goal) }
+      end
+      restart
+      goal = introduce(6)
+      query = { identity: person, goal_id: goal.fetch(:id) }
+      expect(goal[:outcome_ids].uniq.size).to eq(12)
+      expect(Legion::LLM).not_to receive(:structured)
+      view = described_class.goal_review(**query).fetch(:goal)
+      expect(view[:selection]).to eq(basis: 'revised_after_feedback', reviewed_approach: 'checklist',
+                                     verified_results: 6, helpful: 0, unhelpful: 6, latest_outcome: 'unhelpful')
+      expect(view[:approach]).to eq('draft')
+      expect(view.keys).not_to include(:outcome, :outcome_ids)
+      expect(described_class.goal_review(**query, stage: 'work')[:goal]).not_to have_key(:selection)
+      expect(described_class.goal_review(**query)[:goal]).to eq(view)
+      Legion::Settings.with_overlay(gaia: { learning: { evidence: { max_outcomes: 1 } } }) do
+        expect(described_class.goal_review(**query)[:goal]).not_to have_key(:selection)
+      end
+    end
+
+    it 'orders judgments by feedback time and withdraws the forgotten rating across restart' do
+      first = prepare_sample(0)
+      second = prepare_sample(1)
+      rate_sample(second)
+      rate_sample(first, outcome: 'helpful')
+      current = introduce(2)
+      query = { identity: person, goal_id: current.fetch(:id) }
+      summary = described_class.goal_review(**query).dig(:goal, :selection)
+      expect(summary).to include(verified_results: 2, helpful: 1, unhelpful: 1, latest_outcome: 'helpful')
+      result = described_class.record_goal_feedback(identity: person, goal_id: first.fetch(:id), outcome: 'forgotten',
+                                                    confirm: true, evidence_id: 'withdraw-review')
+      expect(result).to include(recorded: true)
+      restart
+      remaining = described_class.goal_review(**query).dig(:goal, :selection)
+      expect(remaining).to include(verified_results: 1, helpful: 0, unhelpful: 1, latest_outcome: 'unhelpful')
+      Legion::Settings.with_overlay(extensions: { agentic: { self: { enabled: false } } }) do
+        expect(described_class.goal_review(**query)[:goal]).not_to have_key(:selection)
+      end
+    end
+
+    it 'does not backfill a judgment received after the selection or disclose a project summary' do
+      first = prepare_sample(0)
+      current = introduce(1)
+      query = { identity: person, goal_id: current.fetch(:id) }
+      rate_sample(first)
+      expect(described_class.goal_review(**query)[:goal]).not_to have_key(:selection)
+      close_goal(current)
+      close_goal(introduce(2, project: 'north'), outcome: 'helpful', project: 'north')
+      another = introduce(3, project: 'north')
+      expect(another[:outcome_ids]).not_to be_empty
+      review = described_class.goal_review(identity: person, project: 'north', goal_id: another.fetch(:id))
+      expect(review.fetch(:goal)).not_to have_key(:selection)
+    end
+  end
+
   it 'reports consistency only while there are enough ratings for the same approach' do
     now = Time.now.utc
     allow(Time).to receive(:now) { now }

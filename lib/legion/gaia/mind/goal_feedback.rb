@@ -54,7 +54,7 @@ module Legion
           delivered = prior_artifacts(identity:, metadata:, context_key: profile.context[:key], dialogue:,
                                       comment: content)
           (ids & delivered).to_h do |id|
-            [id, profile.partnership.feedback_sources(goal_id: id, checklist_only: true).slice(:current_sources)]
+            [id, profile.partnership.feedback_sources(goal_id: id, linked_rating: true).slice(:current_sources)]
           end
         end
 

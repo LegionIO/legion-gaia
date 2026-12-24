@@ -10,7 +10,10 @@ module Legion
         # explain the omission without inviting another attempt.
         def self.detail_fields(row:, **)
           return {} unless row[:reason].to_s == 'unsupported_details' && row[:review_status] == 'withheld'
-          return {} unless row[:verified] == false && row[:deliverable] == 'checklist'
+          return {} unless row[:verified] == false
+
+          formats = Legion::Extensions::Agentic::Memory::PartnerKnowledge::APPROACHES
+          return {} if row.key?(:deliverable) && !formats.include?(row[:deliverable])
           return {} if row[:source_status] == 'withheld' || row[:paused] || row[:forget_pending]
           return { reason: :unsupported_details } if row[:status] == 'completed' && row[:stage] == 'closed'
           return {} unless row[:status] == 'ready' && row[:stage] == 'feedback' && row[:next_action].to_s == 'retry'
@@ -20,11 +23,11 @@ module Legion
 
         # A direct grade or retry of an invalid review needs current sources.
         # Replacing stale citations instead needs a confirmed rejected batch.
-        def feedback_sources(goal_id:, checklist_only: false, **)
+        def feedback_sources(goal_id:, checklist_only: false, linked_rating: false, **)
           return {} unless @context[:pursuit]
 
           goal = initiative.goals.find { |row| row[:id] == goal_id }
-          return {} unless feedback_check?(goal:, checklist_only:)
+          return {} unless feedback_check?(goal:, checklist_only:, linked_rating:)
 
           checked = checked_sources(goal_ids: [goal_id])[goal_id]
           return {} unless checked
@@ -48,9 +51,14 @@ module Legion
 
         private
 
-        def feedback_check?(goal:, checklist_only:)
+        def feedback_check?(goal:, checklist_only:, linked_rating:)
           return false unless goal && goal[:status] == 'ready' && goal[:requires_evidence]
           return false if checklist_only && goal[:deliverable] != 'checklist'
+
+          if linked_rating
+            details = Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::ChecklistEvidence
+            return goal[:verified] && details.applies_to_goal?(goal:)
+          end
 
           goal[:verified] || review_retry?(goal)
         end

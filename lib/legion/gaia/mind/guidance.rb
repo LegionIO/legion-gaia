@@ -54,8 +54,8 @@ module Legion
           conversation, task, deferred = turn&.values_at(:conversation, :domain, :interpretation_revision)
           evidence = partner.recalled(turn:, conversation:)
           resolved = profile.resolve_preferences(turn: turn, seeds: seeds, recall: evidence[:recall])
-          preferences = resolved[:preferences]
-          items = answer_context(turn, resolved[:recall], evidence[:artifacts])
+          preferences, recall = resolved.values_at(:preferences, :recall)
+          items = answer_context(turn, recall, evidence[:artifacts])
           items = [] if turn&.dig(:withdrawal)
           dialogue = state[:history_epoch] || state[:generation]
           unless items.any? { |item| item[:kind] == 'artifact' }
@@ -71,7 +71,7 @@ module Legion
           { **baseline, scope: key, dialogue_scope: dialogue, revision: partner.revision(conversation:),
                         deferred:, task:, preferences: as_slots(preferences, identity), items:,
                         standing: as_slots(baseline[:standing], identity),
-                        **directions_for(profile, turn, preferences, baseline) }
+                        **directions_for(profile, turn, preferences, baseline, items:, recall:) }
         end
 
         # A standalone history lookup may have no new proposal to read.
@@ -141,7 +141,7 @@ module Legion
           turn&.dig(:key) || context_key || Legion::Gaia::Mind::Experience::GLOBAL
         end
 
-        def directions_for(profile, turn, preferences, baseline)
+        def directions_for(profile, turn, preferences, baseline, items:, recall:)
           standing = baseline.fetch(:standing)
           suggestion = @standing_profile.direction(turn: turn, sources: baseline[:replay])
           local = preferences.reject { |domain, row| standing.dig(domain, :value) == row[:value] }
@@ -149,7 +149,8 @@ module Legion
           directions << suggestion if suggestion
           if turn
             decision = profile.decide(task: turn[:domain], turn: turn)
-            directions.unshift(priority_direction(profile, decision, suggestion:)) if decision[:focus]
+            covered = @standing_profile.covered_question?(decision:, turn:, items:, suggestion:, recall:)
+            directions.unshift(priority_direction(profile, decision, suggestion:)) if decision[:focus] && !covered
           end
           persistent = @standing_profile.directions(preferences: standing, types: PREFERENCE_TYPES, lifetime: :profile)
           limit = Legion::Settings[:gaia][:learning][:context][:max_directives]

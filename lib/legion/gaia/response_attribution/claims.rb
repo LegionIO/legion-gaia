@@ -65,8 +65,22 @@ module Legion
             return
           end
 
-          receipt[:feedback_evidence] = feedback_evidence(receipt: receipt, observation: screened)
+          # A general objection to a reply containing both work and a
+          # personal adjustment cannot identify which one was wrong.
+          # Leave unrelated parts of the delivery available for later use.
+          target = receipt
+          if mixed_delivery?(receipt:) && !(screened[:corrected_constraint] && screened[:domain])
+            target = receipt.except(:selected, :domain, :domains)
+            screened = screened.except(:explicit_feedback, :domain)
+          end
+          receipt[:feedback_evidence] = feedback_evidence(receipt: target, observation: screened)
           receipt
+        end
+
+        def mixed_delivery?(receipt:, **)
+          return false if Array(receipt.dig(:selected, :sources)).empty?
+
+          artifact_ids(receipt:, context_key: receipt[:context_key]).any?
         end
 
         def persist_claim(receipt:, change:, sequence:, store:)

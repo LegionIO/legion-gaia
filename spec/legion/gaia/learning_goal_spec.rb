@@ -488,6 +488,32 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
     expect(report.dig(:activity, :learning_goal)).to be_nil
   end
 
+  it 'keeps a natural question that names one part of the topic and the rehearsal' do
+    proposal[:question] = '¿Quién revisa las cañas antes de salir al ensayo?'
+    learn
+    expect(report.dig(:activity, :learning_goal)).to include(question: proposal[:question], status: :prepared)
+    restart
+    items = offer.fetch(:partner_context_items)
+    expect(items).to include(hash_including(kind: 'clarification', text: proposal[:question]))
+    expect(dreams.size).to eq(1)
+    expect(report[:concepts]).to be_empty
+  end
+
+  ['¿Qué te parecen las cañas de bambú del jardín?',
+   '¿Qué instrumentos y atril llevarás a otra sala?'].each do |question|
+    it "withholds a question on a different subject despite shared wording in #{question}" do
+      proposal[:question] = question
+      learn
+      expect(report.dig(:activity, :learning_goal)).to be_nil
+      expect(described_class.dream_history(identity: person)[:entries].first[:narrative]).to eq(narrative)
+      restart
+      expect(report.dig(:activity, :learning_goal)).to be_nil
+      expect(Legion::JSON.dump(offer)).not_to include(question)
+      expect(dreams.size).to eq(1)
+      expect(report[:concepts]).to be_empty
+    end
+  end
+
   it 'rejects invalid inquiry text without discarding legitimate narration' do
     proposal[:question] = proposal[:objective]
     learn

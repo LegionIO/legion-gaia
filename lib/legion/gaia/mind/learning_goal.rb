@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'digest/sha2'
+require 'legion/extensions/agentic/attention/helpers/references'
 require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/extensions/agentic/memory/settings'
 require 'legion/extensions/agentic/social/helpers/settings_validation'
@@ -92,10 +93,14 @@ module Legion
         # Recheck the current Memory review and the exact category receipt.
         # A mechanical fallback or a truncated hypothesis cannot earn a goal.
         def reviewed_inquiry(target:, receipt:, proposal:, **)
-          return unless receipt[:source] == 'llm' && valid_inquiry?(inquiry: proposal)
+          return unless receipt[:source] == 'llm'
 
-          current = dream_inquiry(report: report)
+          snapshot = report
+          current = dream_inquiry(report: snapshot)
           return unless target && current && target == current[:target]
+
+          row = snapshot[:hypotheses].find { |item| item[:id] == current[:fact_id] }
+          return unless row && valid_inquiry?(inquiry: proposal, row: row)
 
           cue = current[:cue]
           return unless cue && receipt.dig(:fingerprints, :hypotheses) == @store.digest(parts: [cue])
@@ -168,7 +173,8 @@ module Legion
           return unless journal.is_a?(Hash)
 
           item = journal[:inquiry]
-          return unless item.is_a?(Hash) && item[:fact_id] == row[:id] && valid_inquiry?(inquiry: item[:body])
+          return unless item.is_a?(Hash) && item[:fact_id] == row[:id]
+          return unless valid_inquiry?(inquiry: item[:body], row: row)
 
           settings = Legion::Extensions::Agentic::Language.settings[:narrator]
           limit = [settings[:dream_history_limit], settings[:max_journal_size]].min
@@ -189,8 +195,19 @@ module Legion
           item[:body] if item[:digest] == @store.digest(parts: [key, item[:review], item[:body]])
         end
 
-        def valid_inquiry?(inquiry:, **)
-          Legion::Extensions::Agentic::Language::Helpers::Dream.valid_inquiry?(inquiry: inquiry)
+        # The visible question must identify the same topic, including
+        # on a later read. Neither prior prose nor another fact can supply it.
+        def valid_inquiry?(inquiry:, row:, **)
+          return false unless Legion::Extensions::Agentic::Language::Helpers::Dream.valid_inquiry?(inquiry: inquiry)
+
+          references = Legion::Extensions::Agentic::Attention::Helpers::References
+          subject = references.reference_cues(content: row[:topic])
+          question = references.reference_cues(content: inquiry[:question])
+          return false unless subject.intersect?(question)
+          return true if (subject - question).empty?
+
+          details = references.reference_cues(content: row[:value])
+          (details - subject).intersect?(question)
         end
 
         def question_content(candidate:, **)

@@ -182,13 +182,18 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
     goal
   end
 
-  def acknowledge_work
+  def acknowledge_work(habit: nil)
     submit(text: request, id: 'offer')
     proposal = advice(id: 'offer')
     artifact = proposal.fetch(:partner_context_items).find { |row| row[:kind] == 'artifact' }
     applied = { delivery_status: :returned, conversation_id: 'c', exchange_id: 'offer',
                 response_id: 'offline-receipt', adjustment_ids: [artifact.fetch(:id)],
                 context_key: proposal[:selected].fetch(:context_key) }
+    if habit
+      prompt = proposal[:selected][:adjustments].find { |row| row[:field] == :system_prompt }
+      applied[:adjustment_ids] << prompt.fetch(:adjustment_id)
+      applied[:behavioral_synapse_ids] = [habit.fetch(:id)]
+    end
     described_class.record_response_applied(advisory_id: proposal[:advisory_id], identity: person, applied:) do
       artifact.fetch(:text)
     end
@@ -335,6 +340,43 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
     submit(text: rating, in_reply_to: 'offline-receipt')
     expect(checks).to be_empty
     expect(goal).to include(outcome: 'helpful', source_status: 'withheld')
+  end
+
+  context 'when the draft has a numerical bound but no requested format' do
+    let(:bodies) { ['Is the stage clearance ≥ 95% before the audience enters?', super().last] }
+
+    [true, false].each do |current|
+      it "checks the cited limit before a linked vote with current access set to #{current}" do
+        passages[0] = 'The stage clearance must be ≥ 95% before the audience enters.'
+        expect(prepare_work).not_to have_key(:deliverable)
+        acknowledge_work
+        bind_host
+        operator[:current] = current
+        checks.clear
+        submit(text: rating, in_reply_to: 'offline-receipt')
+        expect(checks).to eq([receipts])
+        expect(goal[:outcome]).to eq(current ? 'helpful' : nil)
+      end
+    end
+
+    it 'withholds an unsupported legacy limit and offers one retry without assigning a format' do
+      verifier = Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::ChecklistEvidence
+      allow(verifier).to receive(:supported?).and_return(true)
+      id = prepare_work.fetch(:id)
+      acknowledge_work
+      allow(verifier).to receive(:supported?).and_call_original
+      bind_host
+      lookup = { identity: person, goal_id: id }
+      review = described_class.goal_review(**lookup).fetch(:goal)
+      expect(review).to include(verified: false, review_status: 'withheld', reason: :unsupported_details,
+                                next_action: :retry)
+      expect(review.keys).not_to include(:artifact, :deliverable)
+      submit(text: rating, in_reply_to: 'offline-receipt')
+      expect(goal[:outcome]).to be_nil
+      request = lookup.merge(outcome: 'retry', evidence_id: 'unsupported-bound')
+      expect(described_class.record_goal_feedback(**request)).to include(recorded: true)
+      expect(described_class.record_goal_feedback(**request)).to include(recorded: false, reason: :duplicate)
+    end
   end
 
   context 'when a verified draft and its plan have different names' do
@@ -645,7 +687,31 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
         end
       end
 
+      def tone_habit
+        Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
+        Legion::Gaia::BehavioralSynapse.crystallize(identity: person, domain: 'tone', directive: 'Be direct',
+                                                    origin: 'explicit')
+      end
+
+      def tone_present?(conversation: 'c')
+        Legion::Gaia::PartnerModel.build(identity: person, conversation_id: conversation, context_key: 'global')
+                                  .any? { |entry| entry[:type] == :synapse && entry[:domain] == 'tone' }
+      end
+
+      it 'leaves the delivery open for a specific work rating after an ambiguous rejection' do
+        prepare_checklist
+        acknowledge_work(habit: tone_habit)
+        submit(text: 'That was not helpful.', in_reply_to: 'offline-receipt')
+        expect(goal[:outcome]).to be_nil
+        expect(tone_present?).to be(true)
+        bind_host
+        submit(text: rating, in_reply_to: 'offline-receipt')
+        expect(goal[:outcome]).to eq('helpful')
+        expect(tone_present?).to be(true)
+      end
+
       context 'with a saved checklist that predates operational detail checks' do
+        let(:delivered_habit) { nil }
         let(:conditions) { ['The stage is cleared within 45 seconds.', super().last] }
         let(:verifier) { Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::ChecklistEvidence }
 
@@ -654,11 +720,41 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
           # and the host's current source grant on every subsequent read.
           allow(verifier).to receive(:supported?).and_return(true)
           @prior_id = prepare_checklist
-          acknowledge_work
+          acknowledge_work(habit: delivered_habit)
           allow(verifier).to receive(:supported?).and_call_original
           bind_host
           stages.clear
           checks.clear
+        end
+
+        context 'when a habit accompanied the withheld work' do
+          let(:delivered_habit) { tone_habit }
+
+          it 'does not infer a tone correction from a label alone or a correction without its domain' do
+            submit(text: 'That was not helpful.', in_reply_to: 'offline-receipt', domain: 'tone')
+            expect(tone_present?).to be(true)
+            expect(Legion::Gaia::ResponseAttribution.status_for(identity: person)).to include(pending: 1)
+            submit(text: 'Actually, check the exit signs.', in_reply_to: 'offline-receipt',
+                   corrected_constraint: 'Check the exit signs')
+            bind_host
+            expect(tone_present?).to be(true)
+            expect(goal[:outcome]).to be_nil
+          end
+
+          it 'keeps the habit across restart until a correction identifies its domain' do
+            expect(tone_present?).to be(true)
+            submit(text: 'That was not helpful.', in_reply_to: 'offline-receipt')
+            expect(Legion::Gaia::ResponseAttribution.status_for(identity: person)).to include(pending: 1, completed: 0)
+            expect(tone_present?).to be(true)
+            expect(goal[:outcome]).to be_nil
+            bind_host
+            expect(tone_present?).to be(true)
+            submit(text: 'Actually, be more direct.', in_reply_to: 'offline-receipt', domain: 'tone',
+                   corrected_constraint: 'Be more direct')
+            expect(tone_present?).to be(false)
+            expect(tone_present?(conversation: 'other')).to be(true)
+            expect(goal).to include(verified: false, reason: 'unsupported_details')
+          end
         end
 
         it 'withholds unsupported conditions, rejects grades and allows one explicit replacement' do

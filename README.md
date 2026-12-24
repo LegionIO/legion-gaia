@@ -323,6 +323,11 @@ check for independent review alongside other proposals. Approving a check
 cannot create a fact, authorize work or count as feedback. A late result
 cannot revise an already delivered answer or move the check to another turn.
 
+When a reviewed check or a recalled explicit need already covers the
+question, GAIA omits the extra procedure suggested by the question alone.
+A standing priority, a direct instruction or a method supported by earlier
+results still applies. An inferred interest alone cannot suppress guidance.
+
 The schema's `maxLength` counts Unicode code points. It takes the smaller
 of `max_clause_bytes` and `max_evidence_bytes` as a character limit for
 each proposed check (384 by default). GAIA rechecks the complete
@@ -377,6 +382,10 @@ that the person judged its usefulness. A correction or stated preference
 must identify the affected domain to change a preference weight. Thanks,
 general praise and successful tool output cannot rate the length of an
 answer. A verified copy of a linked assistant sentence supplies no vote.
+When an answer includes both a draft and a personal habit, a general
+objection cannot identify which one to change. A correction naming the
+affected domain can still change that habit. The owner can rate the draft
+separately.
 
 Ordinary prose can span lines or contain a colon. GAIA counts it toward
 follow-up learning only when review establishes a signal, preference or
@@ -496,6 +505,12 @@ before rehearsal. GAIA may want to learn whether that check is useful
 every time or only in some venues. She can ask how the musician prepares
 for rehearsal when that subject next comes up. An answer about dinner
 gets no such question.
+
+Before saving or offering the question, GAIA checks it against the same
+observation. The question must identify the topic. If it names only part of
+the topic, it must also name a separate detail from that observation. This
+keeps a question about garden reeds out of a conversation about oboe reeds.
+A paraphrase that shares no identifying words can be withheld.
 
 An explicit statement can leave its intended scope unclear. For example,
 “Lists help when the orchestra is large” can warrant asking which rehearsals
@@ -710,20 +725,23 @@ Each span identifies an exact byte range and digest in a cited passage.
 Knowledge must confirm every span before returning the ordered excerpts.
 GAIA rechecks the owner and live operation before passing them to the
 verifier. The Mind stores citation records and byte ranges without the
-original passages. A requested checklist also uses these ranges on a later
-owner read, when the person asks for that draft, or before a rating.
-Other products retain the ordinary citation check without reading excerpts.
+original passages. A requested checklist or a draft with a mathematical
+limit also uses these ranges on a later owner read, when the person asks
+for that draft, or before a rating. Other products retain the ordinary
+citation check without reading excerpts.
 LegionIO uses `lex-knowledge 0.6.29` or later for this check. Checks run
 outside the Mind's write transaction. A missing verifier, lost access or
 changed revision withholds previously checked work. The owner report
 sets `source_status: "withheld"` and `verified: false` and omits the artifact.
 The original human observation remains intact.
 
-Executive 0.2.15 checks literal commands, identifiers and numeric bounds in
-a requested checklist against the reviewed need, its conditions and the
-confirmed passages. For an item-level request, each line must use its own
-source. The reviewer must still judge meaning, including whether a limit
-expressed in words is a minimum or a maximum. If an older draft contains
+Executive 0.2.16 checks literal commands and identifiers in a requested
+checklist. It also checks mathematical limits such as `≥ 95%` in a title
+or draft, even when the owner requested no particular format. Support must
+come from the reviewed need, its conditions or the confirmed passages.
+For an item-level request, each line must use its own source. The reviewer
+still judges meaning, including whether a limit in words is a minimum or
+a maximum. If an older draft contains
 an unsupported literal, GAIA omits the artifact and reports
 `verified: false`, `review_status: "withheld"` and `reason: "unsupported_details"`.
 The original request remains intact. An owner can retry when the report shows
@@ -731,8 +749,9 @@ The original request remains intact. An owner can retry when the report shows
 
 Direct owner ratings of sourced work require current access to its cited
 documents. The same check applies to a conversation reply rating a requested
-checklist. For other products a reply linked to a confirmed delivery can still
-rate the usefulness of that earlier version after a document changes.
+checklist or a draft with a mathematical limit. For other products a reply
+linked to a confirmed delivery can still rate the usefulness of that earlier
+version after a document changes.
 The rating cannot make an outdated result current again.
 
 An owner read never starts a replacement. If the authenticated source
@@ -765,6 +784,18 @@ The equivalent owner reads are `GET /api/gaia/goals/:goal_id/review` and
 project. Use `plan`, `work` or `verify` as the last path segment. The routes
 accept no query parameters or request body. With route-level RBAC, grant
 `read` on `gaia/goals` for both paths. Each wildcard matches a single segment.
+
+The full standing review can include `goal.selection`. It describes the
+earlier work behind this choice. For example, six earlier checklists may
+have passed verification while all six earned an unhelpful rating. The
+new goal can use a draft and still have no rating of its own.
+
+The summary identifies the earlier approach, the number of verified
+results, helpful and unhelpful counts, and the latest owner judgment.
+Every cited result must match a retained check and an owner rating on
+the same attempt. A later rating cannot fill a gap in the original choice.
+GAIA omits the summary for project and single-stage reviews, mixed methods,
+missing evidence and work that required external sources or a reviewer.
 
 `steps[].turns` preserves the order within each stage. Follow `attempt`
 and `round` to see the question, tool, elapsed milliseconds, result summary
@@ -1017,7 +1048,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.39`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.15`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
+| `lex-agentic-executive 0.2.16`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.5`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
@@ -1278,6 +1309,14 @@ retries after a failed hydration. Automatic familiarity needs the configured
 minimum number of observations and the strength threshold. It does not choose
 a primary recipient. Elapsed identity decay is opt-in. Set a positive
 `identity_decay_interval_seconds` to apply the rate once per elapsed period.
+
+**Existing stores.** Before changing JSON dependencies, test a copy of the
+store with its previous lockfile and the proposed versions. GAIA uses
+serialized values in private lookup keys. For example, the combination of
+`legion-json 1.3.2` and `multi_json 1.20.1` can produce different keys from
+`legion-json 1.3.4`. Verify the same owners, projects and receipts after
+restart. If records disappear or the journal fails to load, keep the original
+store and its working versions together. This release does not convert keys.
 
 Absence review is disabled by default. When enabled, it needs at least
 `min_intervals` measured contact intervals for this person and project

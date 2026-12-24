@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.19] - 2026-12-24
+
+### Added
+- Show the method, verified result count and earlier owner ratings behind a choice in a full standing goal review. Omit the summary if the cited results cannot be confirmed.
+
+### Fixed
+- Avoid a redundant procedure when a reviewed check or a selected explicit need already answers the current question. Preserve established priorities and methods supported by earlier results.
+- Check that a proposed clarification matches its original observation before offering it, including after restart.
+- Keep a general objection to delivered work from suppressing a habit or memory used in the same reply. Preserve explicit corrections and later judgments of the work.
+
+### Changed
+- Require Executive 0.2.16 to check mathematical limits in free-form work. Show the owner why a result was withheld and whether a retry is available. Leave the requested format unset if the person specified none.
+
 ## [0.13.18] - 2026-12-24
 
 ### Fixed

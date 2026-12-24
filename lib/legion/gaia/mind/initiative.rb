@@ -6,6 +6,7 @@ require 'legion/extensions/agentic/learning/outcome_listener/helpers/initiative_
 require 'legion/extensions/agentic/self/personality/helpers/trait_model'
 require 'legion/gaia/mind/goal_context'
 require 'legion/gaia/mind/goal_sources'
+require 'legion/gaia/mind/selection_evidence'
 require 'legion/logging/helper'
 
 module Legion
@@ -16,6 +17,7 @@ module Legion
       module Initiative
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::GoalSources
+        include Legion::Gaia::Mind::SelectionEvidence
 
         # This view lasts for one owner transaction. Only a vote accepted
         # by Executive can change the contact's evidence receipt.
@@ -92,19 +94,10 @@ module Legion
         # the human judgment remain linked in Executive's scoped history.
         # nil means access is paused. An empty list means no eligible votes.
         def approach_feedback(**)
-          return [] unless @context[:pursuit]
+          rated = recent_rated_attempts
+          return unless rated
 
-          learning = Legion::Settings[:gaia][:learning]
-          return unless learning[:enabled] && learning[:pursue_goals]
-
-          providers = Legion::Settings[:extensions][:agentic]
-          return if %i[executive learning self social].any? { |key| providers[key][:enabled] == false }
-
-          history = goal_context.selection_history(history: initiative.history)
-          return [] if history.empty?
-
-          rated = rated_attempts(history: history)
-          groups = rated.last(learning[:evidence][:max_outcomes]).group_by { |row| row[:approach] }
+          groups = rated.group_by { |row| row[:approach] }
           groups.values.sort_by { |rows| -rows.last.dig(:benefit, :order) }.map do |rows|
             feedback_summary(approach: rows.first[:approach], outcomes: rows.map { |row| row.dig(:benefit, :success) })
           end
@@ -152,6 +145,22 @@ module Legion
           records = initiative.goals.reject { |goal| paused?(goal) || replaced_draft?(turn:, goal:) }
           requested = [turn[:requested_goal_id], turn.dig(:direction, :ref)].compact
           screen_sources(records:, requested:)
+        end
+
+        def recent_rated_attempts
+          return [] unless @context[:pursuit]
+
+          learning = Legion::Settings[:gaia][:learning]
+          return unless learning[:enabled] && learning[:pursue_goals]
+
+          providers = Legion::Settings[:extensions][:agentic]
+          return if %i[executive learning self social].any? { |key| providers[key][:enabled] == false }
+
+          history = goal_context.selection_history(history: initiative.history)
+          return [] if history.empty?
+
+          rated = rated_attempts(history: history)
+          rated.last(learning[:evidence][:max_outcomes])
         end
 
         # A person can assess an earlier attempt after reviewing a later one.

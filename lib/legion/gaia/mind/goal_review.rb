@@ -39,7 +39,7 @@ module Legion
           goal = partner.reviewed_goals(goal_ids: [goal_id]).first
           return { available: false, reason: :not_found } unless goal
 
-          view = reviewed_goal(goal:, project:)
+          view = reviewed_goal(goal:, project:, stage:, partner:)
           steps = (stage ? [stage] : stages).map { |name| reviewed_step(goal: goal, stage: name, stages: stages) }
           return { available: false, reason: :contained } unless @store.authorized?(identity: identity,
                                                                                     capability: :read)
@@ -51,7 +51,7 @@ module Legion
         private
 
         # Report required checks without exposing reviewer conversations.
-        def reviewed_goal(goal:, project:)
+        def reviewed_goal(goal:, project:, stage:, partner:)
           view = goal.slice(:id, :status, :stage, :approach, :deliverable, :verified, :outcome, :attempts, :replans,
                             :requires_evidence, :source_status, :requires_review, :review_status, :next_action)
           reason = goal[:reason].to_s
@@ -62,6 +62,10 @@ module Legion
           view[:reason] = reason.to_sym if goal[:requires_review] && %w[missing_review invalid_review].include?(reason)
           view[:scope] = project.nil? ? 'standing' : 'project'
           view[:objective] = goal.fetch(:objective) if project.nil?
+          if project.nil? && stage.nil? && goal[:outcome_ids]
+            selection = partner.selection_evidence(goal: goal)
+            view[:selection] = selection if selection
+          end
           view
         end
 

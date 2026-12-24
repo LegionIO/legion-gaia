@@ -76,6 +76,19 @@ module Legion
           { facts: partner.standing_facts.map { |entry| entry[:id] }, choices: choices }
         end
 
+        # An inferred observation can help answer a question without replacing
+        # a useful check. Preserve established priorities and measured methods.
+        def covered_question?(decision:, turn:, items:, suggestion:, recall:, **)
+          return false unless decision[:reason] == :current_request && !decision[:goal] && !decision[:method]
+          return false if Array(decision[:method_evidence_ids]).any?
+          return false unless suggestion || selected_need?(turn:, items:, recall:)
+
+          signals = Array(turn[:signals]).select do |signal|
+            signal[:domain] == decision[:task] && signal[:focus] == decision[:focus]
+          end
+          signals.any? && signals.all? { |row| row[:kind] == 'question' }
+        end
+
         # Language grounds a suggested check on the current human statement.
         # A linked prior must still be eligible when the answer is rendered.
         # No suggestion becomes a fact, goal, authorization or repeatable note.
@@ -153,6 +166,20 @@ module Legion
         end
 
         private
+
+        # Memory applies the configured confidence policy before recall.
+        # Require the same explicit need and evidence in the selected context.
+        def selected_need?(turn:, items:, recall:)
+          references = Array(turn[:relevant_ids])
+          recall.any? do |row|
+            next false unless row[:source] == 'explicit' && row[:kind] == 'need' && references.include?(row[:id])
+            next false if Array(row[:evidence_ids]).empty?
+
+            items.any? do |item|
+              item[:kind] == 'fact' && item[:fact_id] == row[:id] && item[:source_ids] == row[:evidence_ids]
+            end
+          end
+        end
 
         def approved_choices(standing:, snapshot:, event:)
           # Repeating a preference moves its receipt to the end of the

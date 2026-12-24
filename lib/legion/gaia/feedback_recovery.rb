@@ -175,7 +175,7 @@ module Legion
         reaction = nil if reaction&.dig(:temporary)
         stages = []
         stages << 'priority' if reaction
-        stages << 'correction' if feedback == :negative || receipt.dig(:feedback_evidence, :corrected_constraint)
+        stages << 'correction' if receipt.dig(:feedback_evidence, :source) == 'explicit'
         stages << 'calibration' if types.any?
         stages << 'behavior' if behavior
         plan = {
