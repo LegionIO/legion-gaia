@@ -15,6 +15,9 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
   let(:updated) { human.sub('venue.md and safety.md', 'revised.md') }
   let(:withdrawal) { 'Forget my rehearsal checklist.' }
   let(:request) { 'Show me the full checklist you prepared for the rehearsal.' }
+  let(:draft_title) { 'Rehearsal checklist' }
+  let(:work_ref) { 'p2' }
+  let(:requests) { [] }
   let(:passages) do
     ['The rehearsal stage is clear before the audience enters.', 'The exit signs stay visible during rehearsal.']
   end
@@ -113,7 +116,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
       { action: tool, question: 'What must be checked before the audience enters the rehearsal?' }
     when 'work'
       expect(input.dig(:need, :evidence_requirement)).to eq(requirement)
-      { title: 'Rehearsal checklist', body: bodies.join("\n"), source_quotes: passages }
+      { title: draft_title, body: bodies.join("\n"), source_quotes: passages }
     when 'verify'
       expect(input.dig(:need, :evidence_requirement)).to eq(requirement)
       expected = documents.map { |row| row.slice(:id, :source_label).merge(excerpt: row[:content]) }
@@ -129,6 +132,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
       return { checks: input[:candidates].map { |row| { ref: row[:ref], supported: row[:evidence] == withdrawal } } }
     end
 
+    requests << input
     turn = { domain: 'general', topic:, cues: %w[rehearsal audience], relevant_ids: [],
              preferences: [], signals: [], concepts: [] }
     if [human, updated].include?(input[:human])
@@ -144,7 +148,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
                            cues: [], source: 'explicit', confidence: 0.99, evidence: withdrawal }
     elsif input[:human] == request
       turn[:relevant_ids] = %w[p1 p2]
-      turn[:work_request] = { ref: 'p2', evidence: request }
+      turn[:work_request] = { ref: work_ref, evidence: request }
     end
     turn
   end
@@ -294,6 +298,68 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
     operator[:current] = false
     expect(described_class.advisory_current?(**scope)).to be(false)
     expect(Array(advice(id: 'answer')[:partner_context_items])).not_to include(include(kind: 'artifact'))
+  end
+
+  context 'when a verified draft and its plan have different names' do
+    let(:draft_title) { 'Hall opening card' }
+    let(:request) { 'Show me the saved HALL OPENING CARD.' }
+
+    before do
+      prepare_work
+      bind_host
+      checks.clear
+      requests.clear
+    end
+
+    def ask_by_title
+      submit(text: request, thread: 'return', id: 'card')
+      Array(advice(thread: 'return', id: 'card')[:partner_context_items])
+    end
+
+    it 'identifies the current version in a new conversation and checks its sources again before use' do
+      items = ask_by_title
+      prior = requests.fetch(0).fetch(:prior)
+      expect(prior).to contain_exactly(include(kind: 'need', ref: 'p1'),
+                                       include(kind: 'goal', ref: 'p2', value: draft_title))
+      expect(Legion::JSON.dump(prior)).not_to include(*bodies, *requirement[:references], 'work_revision')
+      expect(checks).to eq([receipts, receipts])
+      expect(items).to include(include(kind: 'artifact',
+                                       text: include(draft_title, *bodies,
+                                                     *requirement[:references])))
+      operator[:current] = false
+      refreshed = advice(thread: 'return', id: 'card')
+      expect(Array(refreshed[:partner_context_items])).not_to include(include(kind: 'artifact'))
+    end
+
+    it 'withholds the title itself when the original documents have changed' do
+      operator[:current] = false
+      expect(ask_by_title).not_to include(include(kind: 'artifact'))
+      expect(checks).to eq([receipts])
+      expect(Array(requests.fetch(0)[:prior])).to be_empty
+    end
+
+    it 'does not disclose the title to a different document owner' do
+      operator[:identity] = 'foreign'
+      expect(ask_by_title).not_to include(include(kind: 'artifact'))
+      expect(Array(requests.fetch(0)[:prior])).to be_empty
+      expect(checks).to be_empty
+    end
+
+    it 'withholds held work even when the owner asks for it by name' do
+      submit(text: withdrawal)
+      expect(ask_by_title).not_to include(include(kind: 'artifact'))
+      expect(Array(requests.last[:prior])).to be_empty
+      expect(checks).to be_empty
+    end
+
+    context 'when the model nominates the need instead of its draft' do
+      let(:work_ref) { 'p1' }
+
+      it 'keeps a relevant concept separate from the selected product' do
+        expect(ask_by_title).not_to include(include(kind: 'artifact'))
+        expect(requests.fetch(0)[:prior]).to include(include(kind: 'goal', value: draft_title))
+      end
+    end
   end
 
   it 'blocks a required draft when the host has no source verifier' do

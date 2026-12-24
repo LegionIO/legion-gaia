@@ -240,6 +240,7 @@ module Legion
             # A reviewer can reject a proposed action but cannot add a new one.
             proof = ask(request: review, stage: :review, **correlation) if review
             turn = reader.reviewed(result: proof)
+            turn = turn.merge(work_revision: view[:work_revision]) if view[:work_revision]
             status = proof && !proof[:success] ? :partial : :interpreted
             view.slice(:policy, :revision, :conversation, :dialogue_anchor)
                 .merge(status: status, reason: proof&.dig(:reason), turn: turn)

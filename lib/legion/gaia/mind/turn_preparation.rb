@@ -94,6 +94,7 @@ module Legion
                                                 state:)
           view = { reader:, revision: partner.revision(conversation: thread), conversation: thread, immediate: }
           view[:dialogue_anchor] = anchor if recent&.any?
+          view[:work_revision] = prior.last[:work_revision] if prior.last&.key?(:work_revision)
           view
         end
 

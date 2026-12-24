@@ -14,7 +14,7 @@ module Legion
         include Legion::Gaia::Mind::TurnPreparation
 
         CONCEPT_OUTCOMES = %w[confirmed rejected corrected forgotten kept].freeze
-        INSIGHTS = %i[topic concepts cues relevant_ids clarification direction requested_goal_id].freeze
+        INSIGHTS = %i[topic concepts cues relevant_ids clarification direction requested_goal_id work_revision].freeze
         WORK_REQUIREMENTS = %i[research_need technical_question technical_target technical_revision
                                verification verification_revision].freeze
 

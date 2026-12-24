@@ -171,7 +171,7 @@ module Legion
 
         # Never consult a document service for unrelated conversation.
         def work_for_turn(turn:)
-          records = initiative.goals.reject { |goal| paused?(goal) }
+          records = initiative.goals.reject { |goal| paused?(goal) || replaced_draft?(turn:, goal:) }
           requested = [turn[:requested_goal_id], turn.dig(:direction, :ref)].compact
           screen_sources(records:, requested:)
         end

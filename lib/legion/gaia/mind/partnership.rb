@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/agentic/memory/partner_knowledge'
-require 'legion/extensions/agentic/attention/helpers/references'
-require 'legion/extensions/agentic/attention/settings'
 require 'legion/extensions/agentic/language/settings'
 require 'legion/extensions/agentic/executive/goal_management'
 require 'legion/extensions/agentic/self/session'
@@ -10,6 +8,7 @@ require 'legion/extensions/agentic/homeostasis/metabolism/helpers/idle_budget'
 require 'legion/extensions/agentic/defense/epistemic_vigilance'
 require 'legion/gaia/mind/initiative'
 require 'legion/gaia/mind/engagement'
+require 'legion/gaia/mind/prior_context'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
@@ -22,6 +21,7 @@ module Legion
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::Initiative
         include Legion::Gaia::Mind::Engagement
+        include Legion::Gaia::Mind::PriorContext
 
         def initialize(store:, state:, context:, references: nil, **)
           @store = store
@@ -87,26 +87,6 @@ module Legion
           decisions = @context.values_at(:preferences, :pending_removals, :question, :reference_choice, :clarifications,
                                          :reference_epoch, :suspended_removals, :clarification_interest)
           @store.digest(parts: [@scope, knowledge, *decisions])
-        end
-
-        def prior(conversation:, content:, **)
-          return [] unless @context[:knowledge]
-
-          language = Legion::Settings[:extensions][:agentic][:language][:partner]
-          attention = Legion::Settings[:extensions][:agentic][:attention][:references]
-          Legion::Extensions::Agentic::Language.validate_partner!(partner: language)
-          Legion::Extensions::Agentic::Attention::Helpers::References.validate!(references: attention)
-          limit = [language[:max_prior], attention[:max_references]].min
-          return [] if limit.zero?
-
-          data = knowledge
-          recent_limit = [language[:max_continuation_references], attention[:max_recent]].min
-          recent = antecedents(data, conversation).uniq
-          recent = [] if recent.size > recent_limit
-          nearby = ranked_references(data: data, content: content, recent: recent, limit: limit)
-          return [] if nearby.empty?
-
-          prior_rows(nearby, recent, limit, language[:max_value_bytes])
         end
 
         def learn(turn:, conversation:, token:, imprint:, delivered: [], **)
@@ -220,48 +200,12 @@ module Legion
 
         private
 
-        def ranked_references(data:, content:, recent:, limit:)
-          rows = (data[:facts] + data[:hypotheses]).reject { |row| held?(row[:id]) }.to_h { |row| [row[:id], row] }
-          cues = Legion::Extensions::Agentic::Attention::Helpers::References.reference_cues(content: content)
-          ids = Legion::Extensions::Agentic::Attention::Helpers::References.rank_references(
-            candidates: rows.values, cues: cues, recent_ids: recent, limit: limit
-          )
-          ids.filter_map do |id|
-            rows[id]&.slice(:id, :kind, :scope, :topic, :value, :source, :cues)&.merge(same_thread: recent.include?(id))
-          end
-        end
-
         def apply_feedback(goals, delivered, minimum, token)
           goals.each_with_index do |goal, index|
             next unless goal[:source] == 'explicit' && goal[:confidence] >= minimum
             next if %w[helpful unhelpful].include?(goal[:action]) && !delivered.include?(goal[:ref])
 
             record_feedback(goal_id: goal[:ref], outcome: goal[:action], token: @store.digest(parts: [token, index]))
-          end
-        end
-
-        # A goal counts against the same disclosure budget as its source.
-        # Truncation must not make an ambiguous "that one" unambiguous.
-        def prior_rows(nearby, recent, limit, max_bytes)
-          goal_limit = Legion::Settings[:gaia][:learning][:context][:max_prior_goals]
-          goals = related_goals(nearby, max_bytes)
-          count = [limit - goal_limit, 1].max
-          rows = (nearby.first(count) + goals.first(goal_limit) + nearby.drop(count)).first(limit)
-          related = goals.filter_map { |goal| goal[:id] if goal[:same_thread] }
-          rows.each { |row| row[:same_thread] = false } unless ((recent + related) - rows.map { |row| row[:id] }).empty?
-          rows
-        end
-
-        def related_goals(nearby, max_bytes)
-          initiative.goals.reverse.filter_map do |goal|
-            next unless %w[active ready].include?(goal[:status]) && !paused?(goal)
-
-            need = nearby.find { |row| row[:id] == goal[:need_id] }
-            next unless need
-
-            objective = goal[:objective]
-            label = objective.bytesize <= max_bytes ? objective : need[:value]
-            need.merge(id: goal[:id], kind: 'goal', value: label)
           end
         end
 

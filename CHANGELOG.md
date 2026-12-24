@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.11] - 2026-12-24
+
+### Fixed
+- Recognize a direct request for a verified draft by its complete title even when the plan describes it differently. Check the owner, project, current permissions and title ambiguity before offering the draft.
+
 ## [0.13.10] - 2026-12-24
 
 ### Added

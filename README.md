@@ -302,12 +302,20 @@ specific work in the current human message. Only then can GAIA select
 the matching verified artifact. It belongs to this answer alone. Reading a
 draft, requesting it and judging it helpful are separate events.
 
+Someone who knows a draft's title can ask for it directly, for example
+“Show me the saved Hall opening card.” GAIA checks all ready titles in
+that person's current project before applying the prior limits. A unique
+match must fit alongside its supporting need. The interpreter sees the
+requested title only for this turn. GAIA checks any required citations
+before offering the title and again before supplying the verified work.
+The usual description from the plan remains available for other requests.
+
 When interpretation is available in time, Language may suggest a concrete
 check for this answer, with a countercheck where useful. It must ground the
 suggestion in the current human request. A named earlier source must still
 be eligible. Directly supported suggestions can use the interpretation
-alone. Language 0.1.34 or later can request an independent review for a
-suggestion even when no other change is pending. The check belongs only to this turn and
+alone. Language can request an independent review for a suggestion even
+when no other change is pending. The check belongs only to this turn and
 cannot create a fact, authorize work or count as feedback. A late result
 cannot revise an already delivered answer or move the check to another turn.
 
@@ -928,7 +936,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.10
+### Minimum companion versions for 0.13.11
 
 | Provider | Supported behavior |
 |----------|--------------------|
@@ -937,7 +945,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-memory 0.2.12`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.33`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, copied-reply checks and answer context |
+| `lex-agentic-language 0.1.35`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.12`, `lex-agentic-homeostasis 0.1.12` | Goal selection, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
