@@ -16,7 +16,7 @@ module Legion
       module GoalReview
         include Legion::Logging::Helper
 
-        TURN_FIELDS = %i[id stage action attempt round status tool question summary assessment current_plan
+        TURN_FIELDS = %i[id stage action attempt round status tool question summary assessment same_model current_plan
                          current_draft duration_ms outcome provided_to].freeze
         REVIEW_STAGE = { 'plan' => 'planning', 'work' => 'drafting', 'verify' => 'verification' }.freeze
 
@@ -36,10 +36,7 @@ module Legion
           goal = partner.reviewed_goals(goal_ids: [goal_id]).first
           return { available: false, reason: :not_found } unless goal
 
-          view = goal.slice(:id, :status, :stage, :approach, :verified, :outcome, :attempts, :replans,
-                            :requires_evidence, :source_status, :next_action)
-          view[:scope] = project.nil? ? 'standing' : 'project'
-          view[:objective] = goal.fetch(:objective) if project.nil?
+          view = reviewed_goal(goal:, project:)
           steps = (stage ? [stage] : stages).map { |name| reviewed_step(goal: goal, stage: name, stages: stages) }
           return { available: false, reason: :contained } unless @store.authorized?(identity: identity,
                                                                                     capability: :read)
@@ -50,29 +47,48 @@ module Legion
 
         private
 
-        # Read a stale source binding before the writer. Executive checks
+        # Report required checks without exposing reviewer conversations.
+        def reviewed_goal(goal:, project:)
+          view = goal.slice(:id, :status, :stage, :approach, :verified, :outcome, :attempts, :replans,
+                            :requires_evidence, :source_status, :requires_review, :review_status, :next_action)
+          reason = goal[:reason].to_s
+          view[:reason] = reason.to_sym if goal[:requires_review] && %w[missing_review invalid_review].include?(reason)
+          view[:scope] = project.nil? ? 'standing' : 'project'
+          view[:objective] = goal.fetch(:objective) if project.nil?
+          view
+        end
+
+        # Read the source binding before the writer. Executive checks
         # that the same draft and receipts still exist at commit.
         def apply_goal_feedback(identity:, project:, goal_id:, outcome:, evidence_id:, confirm:)
-          previous = current = stale = nil
-          if outcome == 'retry'
+          sources = {}
+          prior = nil
+          rating = %w[helpful unhelpful].include?(outcome)
+          if rating || outcome == 'retry'
             previous = @store.read(identity:)
-            current = experience(previous, project) if previous
-            stale = current&.partnership&.stale_sources(goal_id:)
+            current = previous && experience(previous, project)
+            if current
+              sources = current.partnership.feedback_sources(goal_id:)
+              prior = { context_key: current.context[:key], through: previous[:observations] }
+            end
           end
           receipt = @store.feedback(identity:, kind: 'goal', evidence_id:, outcome:, confirm:,
                                     project:) do |state, token|
             profile = experience(state, project)
             next { recorded: false, reason: :project_capacity } unless profile
+            if rating && !profile.partnership.grade_sources_match?(goal_id:, **sources)
+              next { recorded: false, reason: :missing_evidence }
+            end
 
-            result = profile.partnership.record_feedback(goal_id:, outcome: outcome, token:, stale_sources: stale)
+            result = profile.partnership.record_feedback(goal_id:, outcome:, token:, **sources)
             next result if result[:recorded] || !Legion::Gaia::Mind::FEEDBACK.include?(outcome)
 
             profile.agenda.conclude(goal_id: goal_id, kind: outcome, token: token)
           end
-          if stale && receipt[:recorded]
-            discard_turns(identity:, context_key: current.context[:key], through: previous[:observations])
+          if prior && receipt[:recorded] && (sources[:stale_sources] || receipt[:review_retry])
+            discard_turns(identity:, **prior)
           end
-          receipt
+          receipt.except(:review_retry)
         end
 
         # Resolve approved passages once, after worker admission and outside
@@ -165,7 +181,7 @@ module Legion
           end
           selected = pursuit&.dig(:id)
           ids = report[:pursuits].filter_map do |goal|
-            return :withheld if goal[:source_status] == 'withheld'
+            return :withheld if goal.values_at(:source_status, :review_status).include?('withheld')
 
             goal[:id] if goal[:verified] && (previous || selected == goal[:id] || goal[:research])
           end

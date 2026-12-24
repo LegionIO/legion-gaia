@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.13.10] - 2026-12-24
+
+### Added
+- Bind a person's explicit request to challenge a claim to the corresponding goal. Keep any citation requirements and apply the host’s existing Plexus permissions.
+- Show the owner which checks are required or unavailable. Report whether reviewer model IDs match only when the dispatch records identify both models.
+- Keep the confirmed assessment with the verified draft. Allow the owner to replace an invalid older assessment after the reviewer and applicable document checks pass.
+
+### Fixed
+- Withhold prior research narratives when access to a required review is withdrawn.
+- Recheck citations before accepting a direct rating of sourced work. Preserve feedback linked to an earlier confirmed delivery.
+- Keep the first confirmed deferred contact’s original review time across a later neutral turn and restart. Preserve any newer project schedule.
+
 ## [0.13.9] - 2026-12-24
 
 ### Added

@@ -111,7 +111,9 @@ module Legion
           return unless applied[:recorded] && applied[:evidence_changes].any?
 
           key = input.fetch(:interpretation_key)
-          return unless key[:contact_clock] && profile.context.dig(:last_inputs, -1, :id) == input[:event_id]
+          # The accepted interpretation already verifies the original event.
+          # A neutral contact can be newer without having started this clock.
+          return unless key[:contact_clock] && profile.context[:key] == input[:scope]
           return if scheduled_projects(state: state).any? { |row| row[:context_key] == input[:scope] }
 
           remember_idle_clock!(state:, context_key: input[:scope], clock: key[:contact_clock],

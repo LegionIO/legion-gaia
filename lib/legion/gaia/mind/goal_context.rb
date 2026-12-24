@@ -178,7 +178,7 @@ module Legion
                      :prepare_locally
                    end
           evidence = [@scope, goal[:id], action, revisions]
-          evidence << fact[:evidence_requirement] if fact[:evidence_requirement]
+          evidence.concat(fact.values_at(:evidence_requirement, :review_requirement).compact)
           { next_action: action, revision: @store.digest(parts: evidence) }
         end
 

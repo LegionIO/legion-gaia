@@ -305,8 +305,9 @@ draft, requesting it and judging it helpful are separate events.
 When interpretation is available in time, Language may suggest a concrete
 check for this answer, with a countercheck where useful. It must ground the
 suggestion in the current human request. A named earlier source must still
-be eligible. An independent review that is already running can veto the
-suggestion. The check needs no extra call, belongs only to this turn and
+be eligible. Directly supported suggestions can use the interpretation
+alone. Language 0.1.34 or later can request an independent review for a
+suggestion even when no other change is pending. The check belongs only to this turn and
 cannot create a fact, authorize work or count as feedback. A late result
 cannot revise an already delivered answer or move the check to another turn.
 
@@ -592,6 +593,35 @@ research during that stage. Without a grant or with `research.enabled`
 set to `false`, Executive can still work on goals that need no external
 evidence. An offline worker need not load the host or the SDK.
 
+### When a person asks for an independent challenge
+
+A person can ask for a recurring rehearsal checklist and add “Have Plexus
+independently challenge the claim that the checklist guarantees safe
+audience arrival.” After Language confirms that request, the owner’s goal
+shows `requires_review: true`. The requirement applies only to that need.
+The host still controls access to the reviewer.
+
+If the work also requires citations, Executive checks the requested sources
+first. It then asks Plexus the approved question and verifies the completed
+response against the current draft. Executive adds a final line such as
+`[Plexus · disagreement · same model ID]` from the dispatch records. The
+verifier must quote how the draft addresses the challenge. The final line
+alone is insufficient. A disagreement can trigger a separate lookup.
+Only the person’s own judgment counts as a human rating.
+
+Use `legion gaia review GOAL_ID --stage work --json` to inspect the question,
+assessment and receipt references. Where the dispatch records report model
+IDs, `same_model` indicates whether those IDs match. Missing IDs leave the
+field absent. Different IDs alone cannot establish independent reasoning.
+
+If the required check is unavailable, the blocked goal reports
+`missing_review`. A conflicting assessment in the draft results in
+`invalid_review`. Once the issue is resolved, use `legion gaia feedback GOAL_ID retry`
+to request another attempt. An older result with an invalid assessment
+can be replaced while the reviewer and all required sources remain
+available. Withdrawing access to the reviewer sets `review_status: "withheld"`
+and hides the draft. Inspecting a goal never starts another challenge.
+
 ### When the person asks for citations
 
 A musician might ask for a reusable rehearsal checklist and a passage
@@ -622,6 +652,11 @@ outside the Mind's write transaction. A missing verifier, lost access or
 changed revision withholds previously checked work. The owner report
 sets `source_status: "withheld"` and `verified: false` and omits the artifact.
 The original human observation remains intact.
+
+Direct owner ratings of sourced work require current access to its cited
+documents. In conversation, a reply linked to an earlier confirmed delivery
+can still rate how useful that earlier version was after a document changes.
+The rating cannot make an outdated result current again.
 
 An owner read never starts a replacement. If the authenticated source
 check rejects the citation on an otherwise ready draft, the report also
@@ -893,18 +928,18 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.9
+### Minimum companion versions for 0.13.10
 
 | Provider | Supported behavior |
 |----------|--------------------|
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.56`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions, passage selection and sole-expert checks |
-| `lex-agentic-memory 0.2.11`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
+| `lex-agentic-memory 0.2.12`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.31`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requests, copied-reply checks and answer context |
+| `lex-agentic-language 0.1.33`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.11`, `lex-agentic-homeostasis 0.1.12` | Goal selection, stage research, owner review, recovery and backoff |
+| `lex-agentic-executive 0.2.12`, `lex-agentic-homeostasis 0.1.12` | Goal selection, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
@@ -913,7 +948,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 
 PR checks install published dependencies from RubyGems. CI and the dependency
 scan use the same 24 companion revisions under `.ci-dependencies`, including
-`legion-llm 0.16.92` and `lex-llm 0.8.14`.
+the exact commits of `legion-llm` and `lex-llm` specified in the workflow.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.

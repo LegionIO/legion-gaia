@@ -68,29 +68,44 @@ module Legion
           { query: query, matches: matches.freeze }
         end
 
-        # Only a real host rejection for this exact owner can supersede
-        # a verified draft. An offline reader cannot make it retryable.
-        def stale_sources(goal_id:, **)
-          return unless @context[:pursuit]
+        # A direct grade or retry of an invalid review needs current sources.
+        # Replacing stale citations instead needs a confirmed rejected batch.
+        def feedback_sources(goal_id:, **)
+          return {} unless @context[:pursuit]
 
           goal = initiative.goals.find { |row| row[:id] == goal_id }
-          return unless goal && goal[:status] == 'ready' && goal[:verified] && goal[:requires_evidence]
+          return {} unless goal && goal[:status] == 'ready' && goal[:requires_evidence]
+          return {} unless goal[:verified] || review_retry?(goal)
 
           sources = initiative.source_receipts(goal_ids: [goal_id])[goal_id]
-          sources if Legion::Gaia.citation_status(owner: @state[:owner], store: @store, sources:) == :stale
+          status = Legion::Gaia.citation_status(owner: @state[:owner], store: @store, sources:)
+          return { stale_sources: sources } if goal[:verified] && status == :stale
+          return { current_sources: sources } if status == :current
+
+          {}
         end
 
-        def record_feedback(goal_id:, outcome:, token:, stale_sources: nil, **)
+        # The direct owner endpoint has no linked delivery. Confirm the
+        # authorized batch still belongs to this goal at the point of use.
+        def grade_sources_match?(goal_id:, current_sources: nil, **)
+          return true unless @context[:pursuit]
+
+          bound = initiative.source_receipts(goal_ids: [goal_id])[goal_id]
+          !bound || (bound.any? && bound == current_sources)
+        end
+
+        def record_feedback(goal_id:, outcome:, token:, stale_sources: nil, current_sources: nil, **)
           if outcome == 'kept' && @context[:pursuit]
             goal = initiative.goals.find { |entry| entry[:id] == goal_id }
             return retain(goal_id, goal, :goal)
           end
 
-          result = initiative.record_feedback(goal_id:, outcome:, token:, stale_sources:,
+          result = initiative.record_feedback(goal_id:, outcome:, token:, stale_sources:, current_sources:,
                                               select_next: Legion::Settings[:gaia][:learning][:enabled] == true)
           @benefit_token = token if result[:recorded] && %w[helpful unhelpful].include?(outcome)
           retire_reference_revision(token) if result[:recorded] && outcome == 'forgotten'
-          retired = stale_sources || %w[forgotten cancelled unhelpful resolved].include?(outcome)
+          retired = stale_sources || result[:review_retry] ||
+                    %w[forgotten cancelled unhelpful resolved].include?(outcome)
           rotate_dialogue!(token) if result[:recorded] && retired
           result
         end
@@ -161,8 +176,12 @@ module Legion
           screen_sources(records:, requested:)
         end
 
+        def review_retry?(row)
+          row[:requires_review] && row[:reason].to_s == 'invalid_review' && row[:next_action].to_s == 'retry'
+        end
+
         def source_bound?(row:)
-          row[:requires_evidence] && (row[:verified] || row[:research] || row[:stage] == 'verify')
+          row[:requires_evidence] && (row[:verified] || row[:research] || row[:stage] == 'verify' || review_retry?(row))
         end
 
         def screen_sources(records:, requested: nil)
@@ -182,8 +201,8 @@ module Legion
             status = Legion::Gaia.citation_status(owner: @state[:owner], store: @store, sources: proofs[id])
             next row if status == :current
 
-            hidden = row.except(:artifact, :research).merge(verified: false, source_status: 'withheld')
-            hidden[:next_action] = :retry if status == :stale && row[:stage] == 'feedback'
+            hidden = row.except(:artifact, :research, :next_action).merge(verified: false, source_status: 'withheld')
+            hidden[:next_action] = :retry if status == :stale && row[:stage] == 'feedback' && !row[:review_status]
             next hidden unless row.key?(:research_turns)
 
             hidden.merge(research_status: 'withheld', research_turns: [], research_withheld: true)

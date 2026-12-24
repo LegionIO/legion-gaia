@@ -92,7 +92,7 @@ module Legion
         return unless row.is_a?(Hash)
         return if row[:project] || row[:scope].to_s == 'project'
 
-        view = row.slice(*GOAL_FIELDS)
+        view = row.slice(*GOAL_FIELDS).merge(requirement_fields(row:))
         view[:evidence_count] = evidence_count(row: row) if row.key?(:evidence_ids) || row.key?(:evidence_count)
         view.delete(:content) if row[:stage]
         view[:artifact] = row[:artifact].slice(:title, :body) if verified_artifact?(row: row)
@@ -146,6 +146,7 @@ module Legion
         view = project_record(row: row)
         return unless view
 
+        view.merge!(requirement_fields(row:))
         PROJECT_GOAL_LABELS.each do |field, allowed|
           view[field] = row[field] if allowed.include?(row[field])
         end
@@ -154,6 +155,18 @@ module Legion
         view[:domain] = row[:domain] if signals::DOMAINS.include?(row[:domain])
         view[:method] = row[:method] if Legion::Gaia::Mind::Preparation::METHODS.key?(row[:method])
         view
+      end
+
+      # A project can expose the kind of check and its availability without
+      # copying a claim, a document label or a review transcript.
+      def requirement_fields(row:)
+        fields = row.slice(:requires_evidence, :requires_review).select { |_, required| required == true }
+        fields[:source_status] = 'withheld' if row[:source_status] == 'withheld'
+        fields[:review_status] = 'withheld' if row[:review_status] == 'withheld'
+        reason = row[:reason].to_s
+        fields[:reason] = reason.to_sym if fields[:requires_review] && %w[missing_review
+                                                                          invalid_review].include?(reason)
+        fields
       end
 
       def relationship_view(report:, view:)
@@ -186,6 +199,7 @@ module Legion
 
       def verified_artifact?(row:)
         return false if row[:forget_pending] || row[:paused]
+        return false if row.values_at(:source_status, :review_status).include?('withheld')
 
         artifact = row[:artifact]
         row[:verified] == true && %w[ready completed].include?(row[:status].to_s) &&
