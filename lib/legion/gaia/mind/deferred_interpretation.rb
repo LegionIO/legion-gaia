@@ -66,6 +66,7 @@ module Legion
             commit_interpretation!(identity:, state:, input:, interpretation:, references:, &)
           end
           if result[:recorded]
+            discard_turns(identity:, context_key: scope, through: input[:observations]) if result[:history_changed]
             details = result.delete(:reviewed_prose)
             details ||= { confirmed_neutral: true } if neutral_result?(input:, interpretation:, result:)
             cache_reviewed_prose(identity:, conversation_id:, exchange_id:, input:, details:)

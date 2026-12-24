@@ -50,11 +50,11 @@ module Legion
           end
           options = Legion::Settings[:gaia][:learning]
           dream = task[:running] ? :running : :queued if task
-          reasoning = dream_review_enabled? && options[:understand_conversations]
+          reasoning = dream_review_enabled? && options[:understand_conversations] == true
           { dream: dream, operation: goal_wake&.dig(:id), offline: !Legion::Gaia::Mind::Reasoning.enabled?,
-            disabled: !options[:prepare_on_idle] || !private_capability?(capability: :learn),
+            disabled: options[:prepare_on_idle] != true || !private_capability?(capability: :learn),
             reason: reasoning && private_capability?(capability: :reason),
-            pursue: options[:pursue_goals] && private_capability?(capability: :pursue) }
+            pursue: options[:pursue_goals] == true && private_capability?(capability: :pursue) }
         end
 
         def dream_in_flight?(identity:, context_key:, **)

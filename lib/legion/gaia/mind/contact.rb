@@ -3,6 +3,7 @@
 require 'legion/gaia/mind/attachment'
 require 'legion/gaia/mind/bond_evidence'
 require 'legion/gaia/mind/pending_tick'
+require 'legion/gaia/mind/turn_learning'
 require 'legion/logging/helper'
 
 module Legion
@@ -38,12 +39,12 @@ module Legion
 
         def parse_turn(content, content_type, metadata, project, insights)
           parsed = Legion::Extensions::Agentic::Language.partner_signals(
-            content: content, content_type: content_type, source_type: :human_direct,
+            content: content, content_type: content_type, source_type: :human_direct, include_task_source: true,
             **metadata.slice(:domain, :role, :quoted, :forwarded, :document, :tool_call_id, :tool_result, :replayed)
           )
           parsed[:observed_domain] = parsed[:domain]
           parsed = combine(typed: parsed, insights: insights, project_context: !project.nil?)
-          parsed[:preferences].reject! { |pref| pref[:scope] == 'project' && project.nil? }
+          Legion::Gaia::Mind::TurnLearning.resolve_task!(turn: parsed, insights:, project:)
           limits = Legion::Settings[:extensions][:agentic][:language][:partner]
           size = limits.values_at(:max_signal_bytes, :max_input_bytes).min
           ordinary = content.is_a?(String) && content.bytesize <= size && !content.include?('`')

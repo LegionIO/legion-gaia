@@ -130,6 +130,53 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
     expect(Legion::LLM).to have_received(:chat).once
   end
 
+  it 'reports dream and work availability only for explicitly enabled learning switches' do
+    clock = host.idle_clock
+    baseline = report.fetch(:activity).slice(:dream, :work).transform_values { |row| row.slice(:status, :reason) }
+    disabled = { status: :inactive, reason: :disabled }
+    expect(baseline.values).not_to include(disabled)
+
+    paused = {
+      prepare_on_idle: { dream: disabled, work: disabled },
+      understand_conversations: baseline.merge(dream: disabled),
+      pursue_goals: baseline.merge(work: disabled)
+    }
+    paused.each do |flag, inactive|
+      [true, false, 'false', 0].each do |value|
+        activity = Legion::Settings.with_overlay(gaia: { learning: { flag => value } }) { report.fetch(:activity) }
+        observed = activity.slice(:dream, :work).transform_values { |row| row.slice(:status, :reason) }
+        expect(observed).to eq(value == true ? baseline : inactive)
+      end
+    end
+    expect(host.idle_clock).to eq(clock)
+    expect(Legion::LLM).not_to have_received(:chat)
+  end
+
+  it 'rejects a queued review if prepare_on_idle changes to a string' do
+    id = schedule
+    release << true
+    Legion::Settings.with_overlay(gaia: { learning: { prepare_on_idle: 'false' } }) do
+      expect(runner.review(operation_id: id)).to eq(success: false, status: :stale)
+    end
+    expect(Legion::LLM).not_to have_received(:chat)
+    expect(host.idle_clock[:last_dream_completed_at]).to be_nil
+    expect(report.dig(:activity, :dream, :reviews)).to eq(0)
+  end
+
+  it 'withholds the journal and completion clock when preparation stops at acknowledgment' do
+    id = schedule
+    release << true
+    allow(host).to receive(:acknowledge_dream).and_wrap_original do |acknowledge, **args, &save|
+      acknowledge.call(**args) do |clock|
+        Legion::Settings.with_overlay(gaia: { learning: { prepare_on_idle: false } }) { save.call(clock) }
+      end
+    end
+    expect(runner.review(operation_id: id)).to eq(success: false, status: :stale)
+    expect(Legion::LLM).to have_received(:chat).once
+    expect(host.idle_clock[:last_dream_completed_at]).to be_nil
+    expect(report.dig(:activity, :dream, :reviews)).to eq(0)
+  end
+
   it 'discards a superseded check even if the correcting signal has already drained' do
     id = schedule
     outcome = while_narrating(id: id) do

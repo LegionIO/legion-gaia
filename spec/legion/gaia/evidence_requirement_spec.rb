@@ -507,7 +507,8 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
       result = super
       case input[:stage]
       when 'work'
-        expect(input.dig(:observation, :tool)).to eq(plexus)
+        expect(input.fetch(:observation)).to include(tool: plexus, peer_support: 'unresolved')
+        expect(Legion::JSON.dump(input[:observation])).not_to include(discussion)
         result.merge(body: "#{bodies.first} #{note}\n#{bodies.last}")
       when 'verify'
         expect(input.dig(:confirmed_review, :assessment)).to eq(operator.fetch(:assessment, 'agreement'))
@@ -611,7 +612,12 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
           ]
           { title: result.fetch(:title), items: }
         when 'verify'
-          result.merge(deliverable_quotes: operator.fetch(:conditions, conditions))
+          rows = input.fetch(:confirmed_sources).map do |source|
+            { source_quote: source.fetch(:excerpt), check: 'supported', pass_condition: 'supported',
+              implications: 'none' }
+          end
+          rows.last[:implications] = operator.fetch(:implications, 'supported')
+          result.merge(deliverable_quotes: operator.fetch(:conditions, conditions), item_reviews: rows)
         else result
         end
       end
@@ -902,6 +908,16 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
         expect(goal[:requires_evidence]).to be(true)
       end
 
+      it 'withholds the checklist if a current passage fails to support a claimed consequence' do
+        operator[:implications] = 'unsupported'
+        qualify
+        expect(Array.new(3) { IndividualityDemo.idle_tick[:status] }).to eq(%i[planned drafted replan])
+        bind_host
+        expect(goal).to include(verified: false, deliverable: 'checklist', requires_review: true,
+                                requires_evidence: true)
+        expect(goal).not_to have_key(:artifact)
+      end
+
       it 'withholds a cited checklist if verification invents a passage supporting a condition' do
         operator[:conditions] = ['All checks ran successfully.', conditions.last]
         qualify
@@ -925,8 +941,13 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
       expect(original.fetch(:goal)).to include(requires_review: true, requires_evidence: true)
       turns = original.fetch(:steps).first.fetch(:turns)
       expect(turns.map { |row| row[:tool] }).to eq([tool, plexus])
+      review = Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::ResearchReview
+      question = review.question(requirement: constraint)
+      expect(reviews.first).to start_with(question)
+      expect(reviews.first).to include(*passages, *requirement.fetch(:references))
       expect(turns.last).to include(status: 'observed', current_draft: true, assessment: 'agreement',
-                                    same_model: true, question: reviews.first, provided_to: ['work'])
+                                    same_model: true, question:, provided_to: ['work'])
+      expect(Legion::JSON.dump(turns)).not_to include(*passages)
       expect(Legion::JSON.dump(original)).not_to include(discussion, 'call-0', 'sample-engine-a')
       expect(described_class.goal_review(**lookup, identity: 'other')).to include(reason: :not_found)
       expect(described_class.goal_review(**lookup, project: 'other')).to include(reason: :not_found)

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.23] - 2026-12-24
+
+### Fixed
+- Accept a current, explicitly reviewed change to a numeric limit in the queued Learning job. Invalidate advice based on the old limit. Keep late or unrelated interpretations from replacing a requirement.
+- Recheck the idle preparation setting before accepting or recording a dream. A disabled or invalid setting leaves the completion clock unchanged.
+- Derive buffer depth and emptiness from the same observation.
+- Use the current request to select a relevant preference. A mention in a status update does not establish the task. Requires Language 0.1.45.
+- Check the source passage, condition and consequences per item. Include the approved excerpts in a required challenge and preserve previously accepted layout reviews. Requires Executive 0.2.20.
+
 ## [0.13.22] - 2026-12-24
 
 ### Added

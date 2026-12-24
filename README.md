@@ -396,6 +396,11 @@ objection cannot identify which one to change. A correction naming the
 affected domain can still change that habit. The owner can rate the draft
 separately.
 
+An explicit task takes priority over incidental subject words. A request to
+review a patch that fixes a bug can use a learned review preference. A
+status update alone does not warrant that advice. A confirmed question can
+clarify which task applies without changing the standing preference.
+
 Ordinary prose can span lines or contain a colon. GAIA counts it toward
 follow-up learning only when review establishes a signal, preference or
 accepted fact on that same contact. A predicted topic alone is insufficient.
@@ -405,6 +410,12 @@ applying a result. A conflicting result is stale. Independent evidence in
 other conversations can still commit. A queue refusal, expired job or restart
 can leave the base contact without an interpretation. The queued reader lives
 only in memory. Unfinished, journaled feedback can be recovered after restart.
+
+An explicit change to a numeric limit can replace the earlier amount after
+a successful review. The worker rechecks the owner, scope, current need
+and revision. A late result cannot overwrite a correction. Advice based on
+the old limit expires when the correction commits. The first question after a
+correction may receive no advice until GAIA selects the updated evidence.
 
 If an interpretation is already running, a neutral follow-up can finish
 first. GAIA can still record the original explicit need when it can verify
@@ -1077,7 +1088,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.22
+### Minimum companion versions for 0.13.23
 
 | Provider | Supported behavior |
 |----------|--------------------|
@@ -1086,9 +1097,9 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-memory 0.2.16`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.39`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
+| `lex-agentic-language 0.1.45`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.18`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
+| `lex-agentic-executive 0.2.20`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.5`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |

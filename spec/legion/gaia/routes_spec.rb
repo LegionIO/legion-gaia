@@ -52,6 +52,32 @@ RSpec.describe Legion::Gaia::Routes do
     build_route_context(gaia_up: true, params: params, env: env, body: body)
   end
 
+  describe 'GET /api/gaia/buffer' do
+    let(:route) do
+      capture_route(registration: :register_buffer_route, verb: :get, path: '/api/gaia/buffer')
+    end
+
+    it 'derives emptiness from one depth read even when the buffer drains immediately' do
+      buffer = Legion::Gaia::SensoryBuffer.new
+      buffer.push(signal: { source_type: :ambient })
+      allow(Legion::Gaia).to receive(:sensory_buffer).and_return(buffer)
+      expect(buffer).to(receive(:size).once.and_wrap_original { |read| read.call.tap { buffer.drain } })
+      ctx = build_route_context(gaia_up: true)
+      ctx.define_singleton_method(:gaia_buffer_max_size) { 10 }
+      expect(ctx.instance_exec(&route)[:body]).to eq(depth: 1, empty: false, max_size: 10)
+      expect(buffer).to be_empty
+    end
+
+    it 'keeps an absent buffer empty and a stopped host unavailable' do
+      allow(Legion::Gaia).to receive(:sensory_buffer).and_return(nil)
+      ctx = build_route_context(gaia_up: true)
+      ctx.define_singleton_method(:gaia_buffer_max_size) { 10 }
+      expect(ctx.instance_exec(&route)[:body]).to eq(depth: 0, empty: true, max_size: 10)
+      stopped = build_route_context(gaia_up: false)
+      expect(catch(:halt) { stopped.instance_exec(&route) }.first).to eq(503)
+    end
+  end
+
   describe '.authenticated_identity' do
     it 'uses the host-issued human ID without a separate login check' do
       local = owner_env(identity: 'system:local-reader')

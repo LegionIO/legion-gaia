@@ -4,6 +4,7 @@ require 'securerandom'
 require 'timeout'
 require 'legion/extensions/agentic/language/partner_insights'
 require 'legion/extensions/extinction/containment'
+require 'legion/gaia/mind/deferred_condition'
 require 'legion/gaia/version'
 require 'legion/json'
 require 'legion/llm'
@@ -239,11 +240,11 @@ module Legion
 
             # A reviewer can reject a proposed action but cannot add a new one.
             proof = ask(request: review, stage: :review, **correlation) if review
-            turn = reader.reviewed(result: proof)
+            turn = reader.reviewed(result: proof, include_task_source: true)
             turn = turn.merge(work_revision: view[:work_revision]) if view[:work_revision]
-            status = proof && !proof[:success] ? :partial : :interpreted
-            view.slice(:policy, :revision, :conversation, :dialogue_anchor)
-                .merge(status: status, reason: proof&.dig(:reason), turn: turn)
+            data = view.slice(:policy, :revision, :conversation, :dialogue_anchor)
+            data.merge!(Legion::Gaia::Mind::DeferredCondition.reviewed(view:, review:, proof:, turn:))
+            data.merge!(status: proof && !proof[:success] ? :partial : :interpreted, reason: proof&.dig(:reason), turn:)
           rescue Legion::JSON::ParseError => e
             handle_exception(e, level: :warn, operation: 'gaia.mind.interpret')
             { status: :offline }

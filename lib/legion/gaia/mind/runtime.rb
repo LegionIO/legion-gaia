@@ -143,9 +143,8 @@ module Legion
         end
 
         def idle_dream(identity:, context_key:, **)
-          unless understand? && Legion::Gaia::BondRegistry.lifecycle_ready? && Legion::Settings[:gaia][:learning][:prepare_on_idle]
-            return
-          end
+          return unless understand? && Legion::Gaia::BondRegistry.lifecycle_ready?
+          return unless Legion::Settings[:gaia][:learning][:prepare_on_idle] == true
 
           policy = Legion::Extensions::Extinction::Containment.status(agent_id: @agent_id)
           return unless policy[:available] && policy[:level].zero?

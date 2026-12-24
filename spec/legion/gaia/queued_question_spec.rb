@@ -17,12 +17,14 @@ RSpec.describe Legion::Gaia, 'a previously interpreted question during queued le
   let(:rule) do
     'el lector anterior rechaza como máximo 7 de cada 1000 registros de la cola escritos por la versión candidata'
   end
-  let(:source) { "En cada #{topic}, necesito que #{rule.sub('rechaza', 'rechace')}." }
+  let(:source) { "En cada #{topic}, necesito que #{rule.sub('rechaza', 'rechace').sub('espera', 'espere')}." }
   let(:replacement) { rule.sub('máximo 7', 'máximo 3') }
   let(:change) { "Corrijo el requisito de la #{topic}: en lugar de 7, #{replacement.sub('rechaza', 'debe rechazar')}." }
   let(:refusal) { "No quiero cambiar de 7 a 3 por cada 1000 registros el límite de rechazos en la #{topic}." }
   let(:withdrawal) { "Olvida el requisito de la #{topic} sobre los rechazos del lector anterior." }
   let(:nominate) { true }
+  let(:approve_change) { true }
+  let(:during_review) { [] }
 
   before do
     allow(worker).to receive_messages(hosted?: true, available?: true)
@@ -56,9 +58,11 @@ RSpec.describe Legion::Gaia, 'a previously interpreted question during queued le
   end
 
   def vote(input)
+    during_review.shift&.call if input[:human] == change
     checks = input[:candidates].map do |row|
       expected = { source => 'assert', change => 'correct', withdrawal => 'forget' }[input[:human]]
       allowed = row[:group] == 'concepts' && row[:evidence] == input[:human] && row.dig(:proposal, :action) == expected
+      allowed = false if expected == 'correct' && !approve_change
       { ref: row[:ref], supported: allowed }
     end
     { checks: checks }
@@ -159,6 +163,161 @@ RSpec.describe Legion::Gaia, 'a previously interpreted question during queued le
     finish('other')
     observe('same', project: 'north')
     expect(facts('same')).to contain_exactly(include(text: include(rule)))
+  end
+
+  context 'when a new statement gives only a revised amount' do
+    let(:change) { "En cada #{topic}, necesito que #{replacement.sub('rechaza', 'rechace').sub('espera', 'espere')}." }
+
+    [%w[7 3], %w[3 7]].each do |prior, revised|
+      context "when the maximum moves from #{prior} to #{revised}" do
+        let(:rule) { super().sub('máximo 7', "máximo #{prior}") }
+        let(:replacement) { rule.sub("máximo #{prior}", "máximo #{revised}") }
+
+        [true, false].each do |wait|
+          it "retires the earlier link and requires a fresh nomination with waiting #{wait}" do
+            establish
+            observe('delivered')
+            offer = advice(thread: 'delivered', id: 'delivered')
+            expect(deliver(offer, 'delivered')).to include(recorded: true)
+            expect(finish('delivered')).to include(success: true)
+            link = { identity: person, response_id: 'reply-delivered' }
+            expect(described_class.response_conversation(**link)).to eq('delivered')
+            calls.clear
+
+            Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: wait } }) do
+              update = observe('revise', text: change)
+              if wait
+                expect(update).to include(interpretation_status: :interpreted, learned: true)
+                expect(jobs).not_to have_key('revise')
+              else
+                expect(update).to include(interpretation_status: :queued, learned: false)
+                expect(calls).to be_empty
+                expect(report[:concepts]).to contain_exactly(include(value: rule))
+                expect(finish('revise')).to include(success: true, status: :learned)
+                expect(finish('revise')).to include(success: false, status: :stale)
+              end
+            end
+
+            expect(calls.size).to eq(2)
+            expect(calls.last[:candidates]).to contain_exactly(
+              include(prior: include(value: rule), proposal: include(action: 'correct', value: replacement))
+            )
+            expect(described_class.response_conversation(**link)).to be_nil
+            expect(report[:observations]).to eq(4)
+            event = Digest::SHA256.hexdigest(Legion::JSON.dump(%w[input revise revise]))
+            expect(report[:concepts]).to contain_exactly(include(value: replacement, evidence_ids: [event]))
+            restart
+            expect(observe('recheck')).to include(interpretation_status: :queued)
+            expect(facts('recheck')).to be_empty
+            expect(finish('recheck')).to include(success: true)
+            observe('repeat')
+            expect(facts('repeat')).to contain_exactly(include(text: include(replacement)))
+          end
+        end
+      end
+    end
+
+    [
+      ['el lector anterior espera como máximo 10 ms antes de volver a consultar la cola', '10 ms', '8 ms'],
+      ['el lector anterior rechaza como máximo 12% de los registros de la cola', '12%', '9%']
+    ].each do |condition, previous, updated|
+      context "when #{previous} changes to #{updated}" do
+        let(:rule) { condition }
+        let(:replacement) { rule.sub(previous, updated) }
+
+        it 'retains the new limit through an independent queued review and restart' do
+          establish
+          expect(observe('revise', text: change)).to include(interpretation_status: :queued, learned: false)
+          expect(finish('revise')).to include(success: true, status: :learned)
+          expect(calls.last[:candidates]).to contain_exactly(include(prior: include(value: rule),
+                                                                     proposal: include(value: replacement)))
+          restart
+          expect(report[:concepts]).to contain_exactly(include(value: replacement))
+        end
+      end
+    end
+
+    context 'when the proposed revision also changes units' do
+      let(:rule) { 'el lector anterior rechaza como máximo 7% de los registros de la cola' }
+      let(:replacement) { rule.sub('7%', '3‰') }
+
+      it 'does not reinterpret a different unit as an amount-only edit' do
+        establish
+        expect(observe('change-units', text: change)).to include(interpretation_status: :queued)
+        expect(finish('change-units')).to include(success: false, status: :stale)
+        restart
+        expect(report[:concepts]).to contain_exactly(include(value: rule))
+      end
+    end
+
+    context 'when a Japanese limit has no spaces around the number' do
+      let(:topic) { '印刷前の待ち時間' }
+      let(:rule) { '印刷前の待ち時間は最大10秒とする' }
+      let(:replacement) { rule.sub('10秒', '8秒') }
+      let(:source) { "毎回の試し刷りでは#{rule}必要がある。" }
+      let(:change) { "次回から毎回の試し刷りでは#{replacement}必要がある。" }
+      let(:question) { '試し刷りのときの印刷前の待ち時間はどのくらいですか？' }
+
+      it 'updates just the amount and keeps the readback in the same language' do
+        establish
+        expect(observe('shorter', text: change)).to include(interpretation_status: :queued)
+        expect(finish('shorter')).to include(success: true, status: :learned)
+        restart
+        expect(report[:concepts]).to contain_exactly(include(value: replacement))
+      end
+    end
+
+    it 'rejects a stale result after the owner replaces the same rule during review' do
+      establish
+      expect(observe('pending', text: change)).to include(interpretation_status: :queued)
+      current_rule = rule.sub('máximo 7', 'máximo 5')
+      during_review << lambda do
+        applied = described_class.record_concept_feedback(
+          identity: person, concept_id: report[:concepts].first[:id], evidence_id: 'owner',
+          outcome: 'corrected', replacement: current_rule
+        )
+        expect(applied).to include(recorded: true)
+      end
+      expect(finish('pending')).to include(success: false, status: :stale)
+      expect(during_review).to be_empty
+      restart
+      expect(report[:concepts]).to contain_exactly(include(value: current_rule))
+    end
+
+    it 'refuses a queued edit after a later contact in the same scope' do
+      establish
+      observe('pending', text: change)
+      observe('latest', text: '¿A qué hora llega el tren?')
+      expect(finish('pending')).to include(success: false, status: :stale)
+      expect(report[:concepts]).to contain_exactly(include(value: rule))
+    end
+
+    context 'with a negative independent verdict' do
+      let(:approve_change) { false }
+
+      it 'keeps the original entry without teaching the replacement' do
+        establish
+        original = report[:concepts]
+        expect(observe('vetoed', text: change)).to include(interpretation_status: :queued)
+        expect(finish('vetoed')).to include(success: true, status: :interpreted)
+        expect(calls.last[:candidates]).to contain_exactly(include(proposal: include(action: 'correct')))
+        expect(report[:concepts]).to eq(original)
+      end
+    end
+
+    context 'with an inverted reading of the quantities' do
+      let(:replacement) { rule.sub('7 de cada 1000', '1000 de cada 7') }
+      let(:change) { source.sub('máximo 7', 'máximo 3') }
+
+      it 'keeps a mismatched numerator and denominator out of the standing rule' do
+        establish
+        original = report[:concepts]
+        expect(observe('incorrect', text: change)).to include(interpretation_status: :queued)
+        expect(finish('incorrect')).to include(success: true, status: :interpreted)
+        expect(calls.size).to eq(1)
+        expect(report[:concepts]).to eq(original)
+      end
+    end
   end
 
   it 'retires the earlier nomination on correction and waits for the revised condition to be linked' do

@@ -1025,7 +1025,8 @@ module Legion
       end
 
       def idle_context(schedule_dream: false, **)
-        return unless learning_active? && @persistence_ready && Legion::Settings[:gaia][:learning][:prepare_on_idle]
+        return unless learning_active? && @persistence_ready
+        return unless Legion::Settings[:gaia][:learning][:prepare_on_idle] == true
 
         idle = @registry.next_idle_context
         return unless idle && mind
@@ -1129,6 +1130,8 @@ module Legion
           next { recorded: false } unless understand? && current_policy?(dream)
 
           pursue = dream[:policy] && work_policy_revision == dream[:policy]
+          next { recorded: false } unless Legion::Settings[:gaia][:learning][:prepare_on_idle] == true
+
           active.commit_review(identity: owner, context_key: context[:context_key], dream: dream,
                                clock: clock, entry: entry, pursue: pursue)
         end

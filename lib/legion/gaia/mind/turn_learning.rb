@@ -24,6 +24,21 @@ module Legion
               Legion::Extensions::Agentic::Learning::TurnJobs.hosted?
           end
 
+          # A reviewed question may disambiguate incidental topics. It cannot
+          # choose between two competing requests or replace a literal control.
+          def resolve_task!(turn:, insights:, project:, **)
+            turn[:preferences].reject! { |pref| pref[:scope] == 'project' && project.nil? }
+            source = turn.delete(:task_source)
+            task = insights&.dig(:reviewed_task) if %i[mention ambiguous].include?(source)
+            if task
+              turn[:observed_domain] = task
+              turn[:domain] = task
+            elsif %i[conflict ambiguous].include?(source)
+              turn[:domain] = 'general'
+              turn[:signals].reject! { |row| row[:kind] == 'question' && row[:domain] == 'general' }
+            end
+          end
+
           def valid_result?(result:, key:, **)
             return false unless result.is_a?(Hash)
 
@@ -37,7 +52,9 @@ module Legion
             when :partial
               failure_reason?(result: result) && valid_turn?(turn: turn) && assertions_only?(turn: turn)
             when :interpreted
-              !result[:reason] && valid_turn?(turn: turn) && ordinary_additions?(turn: turn)
+              return false if result[:reason] || !valid_turn?(turn: turn)
+
+              ordinary_additions?(turn: turn) || result[:condition].is_a?(Legion::Gaia::Mind::DeferredCondition)
             else
               false
             end
@@ -65,7 +82,6 @@ module Legion
           end
 
           # A reviewed style revocation also needs an exact active target at commit.
-          # No other removal or response grade can arrive via a deferred annotation.
           def ordinary_additions?(turn:, **)
             additions = turn[:concepts].all? { |row| row.is_a?(Hash) && %w[assert support].include?(row[:action]) }
             return false unless additions
@@ -165,6 +181,10 @@ module Legion
             next stale unless active.equal?(mind) && understand? && learning_job_available?
 
             applied = active.apply_interpretation(**subject, input:, interpretation: result, &current)
+            if applied[:recorded] && applied[:history_changed]
+              discard_project_inputs(identity: subject[:identity], context_key: input[:scope])
+            end
+
             log.info("[gaia] action=apply_interpretation conversation_id=#{subject[:conversation_id]} " \
                      "exchange_id=#{subject[:exchange_id]} recorded=#{applied[:recorded]} " \
                      "status=#{result[:status]} reason=#{applied[:reason] || result[:reason]} " \
