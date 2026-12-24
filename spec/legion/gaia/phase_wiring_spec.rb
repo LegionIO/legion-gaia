@@ -9,6 +9,60 @@ RSpec.describe Legion::Gaia::PhaseWiring do
     { trace_id: id, domain_tags: tags, content_payload: content, strength: strength, associated_traces: [] }
   end
 
+  it 'uses the same scoped handler for positional and named runner maps' do
+    provider = Object.new
+    def provider.filter_signals(signals:, **) = { filtered: signals }
+
+    runners = { Attention_Attention: provider }
+    legacy = described_class.build_phase_handlers(runners, identity: 'owner')
+    named = described_class.build_phase_handlers(runner_instances: runners, identity: 'owner')
+    expect(legacy.keys).to eq(named.keys)
+    [legacy, named].each do |handlers|
+      signals = [{ value: 'fixture' }]
+      result = phase_call(handlers: handlers, phase: :sensory_processing, signals: signals, identity: 'owner')
+      expect(result).to include(status: :completed, filtered: signals)
+      refused = phase_call(handlers: handlers, phase: :sensory_processing, signals: signals, identity: 'other')
+      expect(refused).to include(status: :unavailable, reason: :identity_mismatch)
+    end
+  end
+
+  it 'accepts the original positional results without changing explicit evidence or reflection' do
+    results = { prediction_engine: { confidence: 0.75 } }
+    options = { identity: 'owner', conversation_id: 'thread', signals: [{ value: 'fixture' }] }
+    legacy = described_class.build_cognitive_state(results, **options)
+    expect(legacy).to eq(described_class.build_cognitive_state(prior_results: results, **options))
+    expect(legacy.dig(:prediction, :confidence)).to eq(0.75)
+    expect(legacy.dig(:curiosity, :top_question)).to eq('fixture')
+    revised = described_class.build_cognitive_state({}, prior_results: results, previous_reflection: { health: 0.5 })
+    expect(revised).to include(prediction: { confidence: 0.75 }, reflection: { health: 0.5 })
+  end
+
+  it 'resolves the same registered provider for positional and keyword calls' do
+    stub_const('Legion::ExamplePhase::Runners::Fixture', Module.new)
+    expect(described_class.resolve_runner_class(:ExamplePhase, :Fixture)).to be(Legion::ExamplePhase::Runners::Fixture)
+    expect(described_class.resolve_runner_class(ext_sym: :ExamplePhase, runner_sym: :Fixture))
+      .to be(Legion::ExamplePhase::Runners::Fixture)
+    expect { described_class.resolve_runner_class(:ExamplePhase) }.to raise_error(ArgumentError)
+    expect { described_class.build_phase_handlers }.to raise_error(ArgumentError)
+    expect { described_class.build_cognitive_state }.to raise_error(ArgumentError)
+  end
+
+  it 'preserves positional phase results from the registry and tick history' do
+    mapping = { ext: :Attention, runner: :Attention, fn: :filter_signals }
+    expect(described_class.mappings_for(mapping)).to eq(described_class.mappings_for(value: mapping))
+    results = [{ success: false, error: :storage_failed }, { success: true, count: 1 }]
+    combined = described_class.normalize_phase_result(results)
+    expect(combined).to eq(described_class.normalize_phase_result(value: results))
+    expect(described_class.normalize_prior_results({ fixture: results })).to eq(fixture: combined)
+    expect(described_class.phase_status(combined)).to eq(:failed)
+    expect(described_class.meaningful_result?(combined)).to be(false)
+    expect(described_class.phase_status(success: false)).to eq(:failed)
+    expect(described_class.phase_status(result: nil, success: false)).to eq(:skipped)
+    expect(described_class.phase_status({ deferred: true }, success: false)).to eq(:deferred)
+    expect(described_class.normalize_phase_result(value: nil, success: true)).to be_nil
+    expect { described_class.phase_status }.to raise_error(ArgumentError)
+  end
+
   def memory_provider(traces:, **)
     Class.new do
       attr_reader :ranked_ids, :calls
@@ -352,6 +406,8 @@ RSpec.describe Legion::Gaia::PhaseWiring do
         context: { identity: 'alice', prior_results: { memory_audit: { traces: entries } } }
       )
       expect(args).to include(skip: true, reason: :no_related_candidates)
+      expect(described_class.association_args(identity: 'alice', prior_results: { memory_audit: { traces: entries } }))
+        .to eq(args)
     end
 
     it 'permits ordinary public knowledge lookup even when an unrelated memory is strong' do

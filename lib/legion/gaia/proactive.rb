@@ -32,7 +32,7 @@ module Legion
             metadata: { proactive: true, target_user: user_id }
           )
 
-          result = registry.deliver(output_frame: output)
+          result = registry.deliver(output_frame: output, expected_adapter: adapter)
           outcome = normalize_delivery_outcome(
             result,
             status_key: :sent,
@@ -40,7 +40,7 @@ module Legion
             channel_id: channel_id,
             user_id: user_id
           )
-          unless delivery_success?(outcome)
+          unless outcome[:sent]
             log.error("Proactive.send_message failed error=#{delivery_failure_label(outcome)}")
             return outcome
           end
@@ -75,7 +75,7 @@ module Legion
                        content_type: content_type
                      )
                    end
-          if delivery_success?(result)
+          if result[:sent]
             log.info('Proactive.send_to_user completed')
           else
             log.error("Proactive.send_to_user failed error=#{delivery_failure_label(result)}")
@@ -143,17 +143,7 @@ module Legion
             metadata: { proactive: true, target_user: user_id, start_conversation: true }
           )
 
-          # Direct messages are an optional capability of channel plugins.
-          result = if adapter.respond_to?(:deliver_proactive)
-                     direct = adapter.method(:deliver_proactive)
-                     if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: direct, name: :output_frame)
-                       direct.call(output_frame: frame)
-                     else
-                       direct.call(frame)
-                     end
-                   else
-                     registry.deliver(output_frame: frame)
-                   end
+          result = registry.deliver(output_frame: frame, expected_adapter: adapter)
           outcome = normalize_delivery_outcome(
             result,
             status_key: :started,
@@ -161,7 +151,7 @@ module Legion
             channel_id: channel_id,
             user_id: user_id
           )
-          unless delivery_success?(outcome)
+          unless outcome[:started]
             log.error("Proactive.start_conversation failed error=#{delivery_failure_label(outcome)}")
             return outcome
           end

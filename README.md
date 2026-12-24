@@ -174,6 +174,12 @@ to a positive, finite number of seconds. Tick owns the timer and rejects invalid
 periods before scheduling. Read completion from the Executive task or the owner's
 report. The job does not put partner data, prompts or model responses in its arguments.
 
+Integrations can call `Legion::Gaia::PhaseWiring.build_phase_handlers(runner_instances: runners)`
+and `build_cognitive_state(prior_results: results)` or pass each map positionally.
+The same compatibility applies to runner lookup, associations and phase results.
+An explicit named input takes precedence over a positional value. Each registry
+keeps its own reflection history and applies the same owner checks to both forms.
+
 ### First contact and startup
 
 `Legion::Gaia.status[:coldstart]` describes the **installation**. On boot
@@ -1704,6 +1710,13 @@ receives the original frame. An adapter implementing `deliver(rendered)`
 receives its translated content. Use `output_frame:` and `rendered_content:`
 for the corresponding named inputs. Dispatch selects the argument form before
 invocation so a failed send cannot cause a duplicate attempt.
+
+`Legion::Gaia::Proactive.send_message`, `send_to_user` and `start_conversation`
+use that same registry. GAIA starts enabled adapters at boot. If you register
+an adapter manually, start it before sending. A stopped adapter or a changed
+registration prevents the callback. A failed or pending response, including
+HTTP 202, leaves `sent` or `started` false. When sending across channels,
+check `results` for individual outcomes before considering another attempt.
 
 ## Notification Gate
 

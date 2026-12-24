@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.15] - 2026-12-24
+
+### Fixed
+- Accept the original positional PhaseWiring calls alongside named inputs for runner lookup, handler construction, cognitive state, associations and phase results. Extra metadata cannot replace a supplied result.
+- Check the registered adapter before direct sends and conversation starts. A stopped or replaced adapter receives no callback. Failed, pending and conflicting responses stay unconfirmed, including HTTP 202. A partial delivery preserves the successful channels.
+
 ## [0.13.14] - 2026-12-24
 
 ### Fixed

@@ -167,14 +167,17 @@ module Legion
         normalized[:channel_id] ||= channel_id
         normalized[:delivered] = delivery_confirmed?(result: result)
         unless normalized[:delivered]
-          normalized[:success] = false if normalized.key?(:success)
+          %i[success sent started ok].each { |key| normalized[key] = false if normalized.key?(key) }
           normalized[:reason] ||= :unconfirmed_delivery unless normalized[:error]
         end
         normalized
       end
 
       def delivery_confirmed?(result:)
-        return false if result[:error]
+        return false if result[:error] || result[:accepted] == false || result[:started] == false
+
+        # Accepted for later processing is still awaiting delivery.
+        return false if result[:status].to_s == '202' || result[:pending] == true || result[:queued] == true
 
         flags = result.slice(:delivered, :success, :ok, :sent)
         return false unless flags.values.all?(true)
