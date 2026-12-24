@@ -343,6 +343,81 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
     expect(goal).to include(outcome: 'helpful', source_status: 'withheld')
   end
 
+  context 'when the human requests exact passages alongside individual checklist items' do
+    let(:question) { 'Quote a passage from venue.md or safety.md beside every check. Use both manuals.' }
+    let(:human) { "#{need} #{question}" }
+    let(:requirement) do
+      { source: 'venue.md or safety.md', references: %w[venue.md safety.md], scope: 'item', display: 'verbatim' }
+    end
+    let(:conditions) { ['The stage is clear when checked.', 'The exit signs are unobstructed.'] }
+
+    def interpret(input:, **)
+      return super unless input[:human] == human
+
+      if input[:candidates]
+        ref = input.fetch(:coverage_ref)
+        return { coverage: operator.fetch(:coverage, 'quoted_each_item'), checks: [{ ref:, supported: true }] }
+      end
+      result = super
+      item = result.fetch(:concepts).first
+      item[:evidence_requirement] = { source_phrase: '', coverage: 'quoted_each_item',
+                                      references: requirement[:references], evidence: question }
+      item[:deliverable_requirement] = [{ format: 'checklist', criteria: [], evidence: need }]
+      result
+    end
+
+    def answer(input:, **)
+      result = super
+      case input[:stage]
+      when 'work'
+        items = bodies.each_with_index.map do |check, idx|
+          { check:, pass_condition: conditions[idx], source_quote: passages[idx] }
+        end
+        { title: draft_title, items: }
+      when 'verify'
+        rows = passages.map do |source_quote|
+          { source_quote:, check: 'supported', pass_condition: 'supported', implications: 'none' }
+        end
+        result.merge(quotes: bodies, item_reviews: rows)
+      else result
+      end
+    end
+
+    it 'rechecks each span after restart and includes it only in the requested answer' do
+      original = prepare_work
+      expect(original[:artifact][:body]).not_to include(*passages)
+      bind_host
+      submit(text: request, id: 'requested')
+      result = advice(id: 'requested')
+      display = result.fetch(:partner_context_items).find { |row| row[:kind] == 'artifact' }
+      rows = display.fetch(:text).lines.drop(1)
+      expect(rows.size).to eq(passages.size)
+      passages.each_with_index do |quote, index|
+        expect(rows[index]).to include(bodies[index], requirement[:references][index], quote)
+      end
+      view = described_class.goal_review(identity: person, goal_id: original[:id])
+      expect(Legion::JSON.dump(view)).not_to include(*passages)
+      snapshot = Legion::Data::Model::Local::Gaia::Mind.on(database: db).select_map(:snapshot).join
+      expect(snapshot).not_to include(*passages)
+      expect(goal[:artifact]).to eq(original[:artifact])
+    end
+
+    it 'discards the pending display if authorization ends after the passage check' do
+      prepare_work
+      submit(text: request, id: 'pending')
+      operator[:finish] = false
+      expect(Array(advice(id: 'pending')[:partner_context_items])).not_to include(include(kind: 'artifact'))
+      expect(goal).not_to have_key(:artifact)
+    end
+
+    it 'withholds the work when review confirms only a request for labels' do
+      operator[:coverage] = 'each_item'
+      submit(text: human)
+      expect(report[:pursuits]).to be_empty
+      expect(queries).to be_empty
+    end
+  end
+
   context 'when the draft has a numerical bound but no requested format' do
     let(:bodies) { ['Is the stage clearance ≥ 95% before the audience enters?', super().last] }
 

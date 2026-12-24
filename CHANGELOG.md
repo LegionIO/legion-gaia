@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.13.24] - 2026-12-24
+
+### Fixed
+- Keep each declined Coldstart document associated with its original need across restart, changes to other approvals and subsequent answers.
+- Recheck a verified previous exchange before grading replies to older deliveries. Keep copied passages and uncertain judgments pending. Preserve the existing Boolean echo check for callers.
+
+### Changed
+- Require Language 0.1.48, Memory 0.2.18 and Executive 0.2.21. Keep compatible readers installed when rolling back a writer after a checklist with exact quotations has been stored.
+
+### Added
+- Display exact cited passages only for the requested verified checklist after checking the current owner and source grant. Keep activity, review and unrelated turns unchanged.
+
 ## [0.13.23] - 2026-12-24
 
 ### Fixed

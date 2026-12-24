@@ -2,6 +2,7 @@
 
 require 'digest/sha2'
 require 'legion/extensions/agentic/language/partner_insights'
+require 'legion/gaia/response_attribution/journal'
 require 'legion/json'
 require 'legion/logging/helper'
 
@@ -13,10 +14,14 @@ module Legion
       module Artifacts
         include Legion::Logging::Helper
 
-        def delivered_goals(identity:, conversation_id:, context_key:, dialogue_scope: nil, comment: nil, **links)
+        ASSISTANT_SPAN_FORMAT = 1
+
+        def delivered_goals(identity:, conversation_id:, context_key:, dialogue_scope: nil, comment: nil,
+                            require_spans: false, **links)
           return [] unless identifier(value: conversation_id)
 
           ids = with_pending_delivery(identity:, context_key:, conversation_id:, dialogue_scope:, **links) do |receipt|
+            next if require_spans && !current_spans?(receipt:)
             next if comment && !independent_comment?(receipt:, comment:)
 
             artifact_ids(receipt:, context_key:)
@@ -24,26 +29,60 @@ module Legion
           Array(ids)
         end
 
-        # The first stored span covers the entire delivered reply. Compare
-        # presentation variants only after that exact, scoped proof matches.
-        # The supplied text is never returned or passed to interpretation.
         def replayed_echo?(identity:, conversation_id:, context_key:, dialogue_scope:, response_id:, reply:, limit:,
                            comment:, **)
-          return false unless reply.is_a?(String) && reply.valid_encoding? && reply.bytesize.between?(1, limit)
-          return false unless [Encoding::UTF_8, Encoding::US_ASCII].include?(reply.encoding)
+          replay_comparison(identity:, conversation_id:, context_key:, dialogue_scope:, response_id:, reply:, limit:,
+                            comment:) == true
+        end
+
+        # Only unversioned pending deliveries can need the host's existing
+        # prompt and reply pair after the GAIA turn cache has been cleared.
+        def needs_rendered_pair?(identity:, conversation_id:, context_key:, dialogue_scope:, response_id:, **)
+          with_pending_delivery(identity:, conversation_id:, context_key:, dialogue_scope:, response_id:) do |receipt|
+            !receipt.key?(:assistant_span_format)
+          end == true
+        end
+
+        # A failed lookup supplies no judgment. A verified nonmatch can
+        # proceed to ordinary review but never authorizes a grade on its own.
+        def replay_comparison(identity:, conversation_id:, context_key:, dialogue_scope:, response_id:, reply:, limit:,
+                              comment:, **)
+          return unless reply.is_a?(String) && reply.valid_encoding? && reply.bytesize.between?(1, limit)
+          return unless [Encoding::UTF_8, Encoding::US_ASCII].include?(reply.encoding)
 
           spans_limit = Legion::Settings[:gaia][:learning][:attribution][:max_artifact_spans]
           with_pending_delivery(identity:, conversation_id:, context_key:, dialogue_scope:, response_id:) do |receipt|
             spans = receipt[:assistant_spans]
-            next false unless spans.is_a?(Array) && spans.size.between?(1, spans_limit)
-            next false unless spans.all? { |value| value.is_a?(String) && Journal::DIGEST.match?(value) }
-            next false unless spans.first == span_digest(receipt:, text: reply.strip)
+            next unless comparable_spans?(receipt:, limit: spans_limit)
+
+            # Older writers stored either exact or normalized fingerprints.
+            # In the latter case require the whole reply and every original
+            # span in order. The current reader may identify additional spans.
+            unless spans.first == span_digest(receipt:, text: reply.strip)
+              observed = assistant_spans(receipt:, text: reply, limit: spans_limit, bytes: limit)
+              next unless observed.first == spans.first && observed.intersection(spans) == spans
+            end
 
             Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.echo_match?(text: reply, comment:)
-          end == true
+          end
         end
 
         private
+
+        def current_spans?(receipt:)
+          receipt.key?(:assistant_span_format) && comparable_spans?(receipt:)
+        end
+
+        def comparable_spans?(receipt:, limit: Legion::Settings[:gaia][:learning][:attribution][:max_artifact_spans])
+          if receipt.key?(:assistant_span_format) && !receipt[:assistant_span_format].eql?(ASSISTANT_SPAN_FORMAT)
+            return false
+          end
+
+          spans = receipt[:assistant_spans]
+          return false unless spans.is_a?(Array) && spans.size.between?(1, limit)
+
+          spans.all? { |value| value.is_a?(String) && Legion::Gaia::ResponseAttribution::Journal::DIGEST.match?(value) }
+        end
 
         def artifact_ids(receipt:, context_key:)
           Array(receipt.dig(:selected, :adjustments)).filter_map do |entry|
@@ -70,7 +109,8 @@ module Legion
           spans = enabled ? assistant_spans(receipt:, text: yield, limit:, bytes:) : []
           return delivery if spans.empty? && artifact_ids(receipt:, context_key: receipt[:context_key]).empty?
 
-          receipts[id] = receipt.merge(assistant_spans: spans.freeze).freeze
+          receipts[id] =
+            receipt.merge(assistant_spans: spans.freeze, assistant_span_format: ASSISTANT_SPAN_FORMAT).freeze
           delivery
         end
 
@@ -92,12 +132,10 @@ module Legion
         # Legacy callers can still report applied IDs. A present but empty
         # proof indicates an incomplete comparison, so no vote is admitted.
         def independent_comment?(receipt:, comment:)
-          return true unless receipt.key?(:assistant_spans)
+          return true unless receipt.key?(:assistant_spans) || receipt.key?(:assistant_span_format)
+          return false unless comparable_spans?(receipt:)
 
           spans = receipt[:assistant_spans]
-          limit = Legion::Settings[:gaia][:learning][:attribution][:max_artifact_spans]
-          return false unless spans.is_a?(Array) && spans.size.between?(1, limit)
-          return false unless spans.all? { |value| value.is_a?(String) && Journal::DIGEST.match?(value) }
 
           comparable = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.echo_text(text: comment)
           return false unless comparable

@@ -59,14 +59,14 @@ module Legion
         # independence. Keep the receipt open and preserve explicit corrections.
         def missing_reply_comparison?(receipt:, observation:)
           return false unless observation[:host_reply] && observation[:in_reply_to] && observation[:assistant_echo].nil?
-          return false if receipt.key?(:assistant_spans) || observation[:corrected_constraint]
+          return false if current_spans?(receipt:) || observation[:corrected_constraint]
           return false if observation[:explicit_feedback] == :correction && Array(observation[:target_domains]).any?
 
-          artifact_ids(receipt:, context_key: receipt[:context_key]).empty?
+          true
         end
 
         def feedback_receipt(claim:, observation:)
-          receipt = copy(value: claim[:receipt].except(:assistant_spans))
+          receipt = copy(value: claim[:receipt].except(:assistant_spans, :assistant_span_format))
           receipt.merge!(status: 'claimed', feedback_id: claim[:feedback_id])
           log.debug do
             "[gaia] action=claim_feedback advisory_id=#{receipt[:advisory_id]} feedback_id=#{claim[:feedback_id]} " \

@@ -85,7 +85,7 @@ module Legion
             content:, prior: prior, recent_turns: recent || [],
             domain: params[:domain], content_type: frame.content_type,
             previous_response: params[:in_reply_to] && previous_response, source_type: :human_direct,
-            project_context: !params[:project].nil?, clarification: clarification
+            project_context: !params[:project].nil?, clarification: clarification, quoted_checklists: true
           )
           immediate = immediate_interpretation?(reader:, params:, previous_response:, recent:, identity:, profile:,
                                                 state:)
@@ -94,7 +94,8 @@ module Legion
             view[:question_need] = partner.question_need(frame:, prior:, anchor:)
           end
           view[:dialogue_anchor] = anchor if recent&.any?
-          view[:assistant_echo] = copied || reply_echo(params:, recent:, previous_response:, comment: content)
+          view[:assistant_echo] =
+            copied.nil? ? reply_echo(params:, recent:, previous_response:, comment: content) : copied
           view[:work_revision] = prior.last[:work_revision] if prior.last&.key?(:work_revision)
           view
         end

@@ -172,7 +172,7 @@ module Legion
 
       def persist_delivery(store:, owner:, change:, id:)
         durable = with_log_context(:record_applied) { persist(store:, identity: owner, change:) }
-        receipt = copy(value: change.owners.dig(owner, :receipts, id).except(:assistant_spans))
+        receipt = copy(value: change.owners.dig(owner, :receipts, id).except(:assistant_spans, :assistant_span_format))
         log.info("[gaia] action=record_applied durable=#{durable} advisory_id=#{id} " \
                  "conversation_id=#{receipt[:conversation_id]} exchange_id=#{receipt[:exchange_id]} " \
                  "response_id=#{receipt[:response_id]}", **receipt.slice(:conversation_id, :exchange_id, :response_id))

@@ -2,6 +2,7 @@
 
 require 'legion/extensions/agentic/self/initiative'
 require 'legion/extensions/agentic/social/initiative'
+require 'legion/gaia/mind/reference_choices'
 require 'legion/gaia/visible_growth'
 require 'legion/logging/helper'
 
@@ -12,6 +13,7 @@ module Legion
       # a grant. A reply can change use of that grant, never create one.
       module Clarification
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::ReferenceChoices
 
         def clarification(turn:, conversation:, imprint:, **)
           return unless questions_enabled? && turn && @context[:knowledge] && !@context[:question]
@@ -73,13 +75,6 @@ module Legion
           return false unless questions_enabled? && !@context[:question] && !withdrawal_pending?
 
           current_subject?(item: item)
-        end
-
-        def rejected_reference?(fact:, candidates:, **)
-          choice = @context[:reference_choice]
-          return false unless choice && choice[:fact_id] == fact[:id] && choice[:use_reference] == false
-
-          choice[:support_key] == support_key(fact: fact, candidates: candidates)
         end
 
         private
@@ -189,14 +184,18 @@ module Legion
           return row[:reason] == 'needs_confirmation' if item[:decision] == 'hypothesis'
           return false unless item[:decision] == 'reference' && !row[:reason] && item[:support_key]
 
-          support_key(fact: row) == item[:support_key]
+          candidates = bootstrap_support(fact: row)
+          return false unless support_key(fact: row, candidates:) == item[:support_key]
+
+          yield candidates if block_given?
+          true
         end
 
-        def matched_question(question:, conversation:, reply:, **)
+        def matched_question(question:, conversation:, reply:, **, &)
           return unless question && questions_enabled? && question[:conversation] == conversation
           return unless Legion::Gaia::Mind::Store.valid_id?(value: reply)
           return unless question[:dialogue_scope] == (@state[:history_epoch] || @state[:generation])
-          return unless current_subject?(item: question)
+          return unless current_subject?(item: question, &)
           return {} if question[:reply] == @store.digest(parts: [@scope, reply])
 
           inquiry_reply(question: question, reply: reply)
@@ -211,7 +210,8 @@ module Legion
             clear_question!
             return
           end
-          return unless matched_question(question: question, conversation: conversation, reply: reply)
+          candidates = []
+          return unless matched_question(question:, conversation:, reply:) { |rows| candidates = rows }
 
           answer = turn[:clarification]
           return unless %w[confirmed declined dismissed withdrawn].include?(answer)
@@ -221,15 +221,15 @@ module Legion
           if %w[dismissed withdrawn].include?(answer)
             contact(row, answer)
           else
-            record_choice!(question: question, accepted: answer == 'confirmed')
+            record_choice!(question:, accepted: answer == 'confirmed', candidates:)
             contact(row, 'declined') if answer == 'declined'
           end
           true
         end
 
-        def record_choice!(question:, accepted:)
+        def record_choice!(question:, accepted:, candidates:)
           if question[:decision] == 'reference'
-            @context[:reference_choice] = question.slice(:fact_id, :support_key).merge(use_reference: accepted)
+            record_reference_choice!(question:, accepted:, candidates:)
           else
             # An answer to a question shows interest. Only independent human
             # evidence can corroborate a tentative interpretation.
@@ -254,7 +254,7 @@ module Legion
         end
 
         def valid_question?
-          return false unless valid_choice? && valid_interest?
+          return false unless valid_choice? && valid_interest? && valid_declines?
 
           question = @context[:question]
           return true unless @context.key?(:question)

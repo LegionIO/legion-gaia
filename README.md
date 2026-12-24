@@ -567,6 +567,13 @@ GAIA uses only a current grant for the same agent, owner and project. Revocation
 removes that support. The model receives neither the document
 text nor the grant identifier from this check.
 
+For example, a guide can put a return manifest ahead of a freight roster.
+“Which items should I check on a return manifest?” can recall the need.
+“Show me the prepared return manifest diagnostic questions.” can also
+bring the matching verified draft into the reply. Revoking the guide
+leaves the human need and any independently prepared questions in place.
+Cancel the goal to withdraw that work.
+
 For an untried method, `gaia.learning.ask_for_confirmation` can favor a question
 while Coldstart is learning from the first observations. An explicitly allowed
 live Mesh capability can favor another available method. Configure the requester,
@@ -739,6 +746,20 @@ each check, its pass condition and its exact supporting quote together.
 If current evidence is missing, the workflow cannot release a verified
 draft. The owner can still inspect the failed attempt.
 
+When a person asks for the exact passage beside each checklist item, both
+interpretation and review must confirm the request. For example, “Every
+Friday I need a rehearsal checklist. Quote the supporting passage from
+venue.md or safety.md beside each check and use both manuals.” The
+registered reader checks the current revision and the excerpt for every
+item again when the person requests the finished work. The answer may show
+the passages. The general activity feed, review pages and unrelated
+turns retain the labels. An ordinary request for citations still uses labels.
+
+Upgrade Language to 0.1.48, Memory to 0.2.18 and Executive to 0.2.21
+before running GAIA 0.13.24. Keep the newer readers when rolling back
+a writer. Memory 0.2.17 rejects a snapshot containing the new display
+field. The newer reader preserves existing facts and their identifiers.
+
 The optional `current_source:` argument to `Legion::Gaia.boot` lets the host
 validate up to eight citation records at a time. It receives `worker_id:`,
 `authorized_owner:` and `sources:`. Each record identifies the source,
@@ -876,6 +897,24 @@ process. Operator bindings survive restart and are rechecked at use. Removal,
 expiry, replacement or an ownership mismatch withdraws their influence.
 A document cannot create a human need, supply a personal preference or expand
 an agent’s authority.
+
+If GAIA asks whether to consult approved material, reply while the same
+approvals are current. Starting in 0.13.24, a reviewed “no” excludes the
+documents matched to that question from planning for that need and project.
+Moving or reapproving identical content preserves the refusal. New content
+needs its own approval. Other needs and projects keep their own choices.
+
+For example, after you decline two guides, accepting a third leaves both
+earlier refusals in place. Declining it adds it to the list. Lowering
+`extensions.coldstart.max_candidates` preserves the history. GAIA remembers
+up to 128 distinct declined documents per need. Beyond that, it suspends
+reference review for that need until you revise it.
+
+Older profiles kept only the latest reference choice per project and a
+combined digest. For a saved refusal, GAIA cannot identify the individual
+files. It skips reference review for that need, even after new approvals,
+until you revise the need. Confirming the same need leaves the refusal
+in place. Upgrading cannot recover an earlier choice already overwritten.
 
 For a local release check, approve a second JSON file with
 `purpose: :release_check`. It must name the same `release_review` task and focus
@@ -1088,18 +1127,18 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.23
+### Minimum companion versions for 0.13.24
 
 | Provider | Supported behavior |
 |----------|--------------------|
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.56`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions, passage selection and sole-expert checks |
-| `lex-agentic-memory 0.2.16`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
+| `lex-agentic-memory 0.2.18`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.45`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
+| `lex-agentic-language 0.1.48`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.20`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
+| `lex-agentic-executive 0.2.21`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.5`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |

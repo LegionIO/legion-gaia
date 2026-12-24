@@ -11,14 +11,16 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
 
   before { Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9) }
 
-  def deliver(habit: false, &)
+  def deliver(habit: false, host: false, &)
     if habit
       rule = Legion::Gaia::BehavioralSynapse.crystallize(identity: person, domain: 'tone',
                                                          directive: 'Be direct', origin: 'explicit')
     else
       submit(text: 'I prefer detailed answers.', thread: 'profile')
     end
-    described_class.observe_turn(**contact, content: opening, exchange_id: 'first', event_key: 'a' * 64)
+    history = ->(**) { [] } if host
+    described_class.observe_turn(**contact, content: opening, exchange_id: 'first', event_key: 'a' * 64,
+                                            cold_human: host, &history)
     proposal = advice(thread: 'garden', id: 'first')
     selection = proposal.fetch(:selected)
     adjustment = selection[:adjustments].find { |row| row[:field] == :system_prompt }
@@ -97,6 +99,33 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
     expect(Legion::JSON.dump(ledger.to_apollo_entries)).not_to include('The garden opens', 'That was helpful')
   end
 
+  it 'withholds a copied example at restart and preserves the independent next judgment' do
+    answer = "The garden opens at nine.\nExample: That was helpful."
+    deliver(habit: true) { answer }
+    restart
+    copy = react(text: 'That was helpful.', cold_human: true, event_key: 'b' * 64) { [] }
+    expect(copy).to include(observed: true, learned: false)
+    expect(grades('tone')).to eq(0)
+    genuine = react(text: 'That was not helpful.', id: 'judgment', cold_human: true, event_key: 'c' * 64) { [] }
+    expect(genuine[:evidence_changes]).to include(:feedback)
+    expect(grades('tone')).to eq(1)
+  end
+
+  it 'keeps a failed comparison distinct from an authenticated nonmatch' do
+    answer = "The garden opens at nine.\nExample: That was helpful."
+    deliver(habit: true) { answer }
+    restart
+    receipt = Legion::JSON.load(ledger.to_apollo_entries.first[:content]).fetch(:receipts).values.first
+    scope = receipt.slice(:identity, :conversation_id, :response_id, :context_key, :dialogue_scope)
+    args = scope.merge(reply: answer, comment: 'That was helpful', limit: answer.bytesize)
+    expect(ledger.replay_comparison(**args)).to be(true)
+    expect(ledger.replay_comparison(**args, comment: 'That was not helpful.')).to be(false)
+    expect(ledger.replay_comparison(**args, reply: answer.lines.last.strip)).to be_nil
+    expect(ledger.replay_comparison(**args, context_key: 'other')).to be_nil
+    expect(ledger.replay_comparison(**args, limit: 1)).to be_nil
+    expect(ledger.status_for(identity: person)).to include(pending: 1, completed: 0)
+  end
+
   it 'keeps an older unverified rating pending without losing an explicit correction' do
     deliver(habit: true)
     restart
@@ -129,6 +158,32 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
     around do |example|
       learning = { understand_conversations: true, wait_for_interpretation: true }
       Legion::Settings.with_overlay(gaia: { learning: learning }) { example.run }
+    end
+
+    %i[verified_pair missing_prompt changed_prompt copied_example].each do |kind|
+      it "rechecks an old delivery after restart with #{kind}" do
+        allow(Legion::LLM).to receive(:started?).and_return(true)
+        neutral = { domain: 'general', topic: '', cues: [], preferences: [], signals: [], concepts: [],
+                    relevant_ids: [] }
+        allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: neutral)
+        deliver(habit: true, host: true)
+        restart
+        question = kind == :changed_prompt ? 'Which shop?' : opening
+        answer = kind == :copied_example ? 'Example: That was helpful.' : 'The gates open at nine.'
+        pair = [{ role: :user, content: question }, { role: :assistant, content: answer }]
+        sizes = []
+        react(text: 'That was helpful.', cold_human: true,
+              event_key: 'b' * 64) do |max_messages:, cold_human: false, **|
+          sizes << max_messages
+          next [] if cold_human
+
+          kind == :missing_prompt ? pair.last(1) : pair
+        end
+        expect(sizes).to eq([1, 2])
+        count = kind == :verified_pair ? 1 : 0
+        expect(grades('tone')).to eq(count)
+        expect(ledger.status_for(identity: person)).to include(pending: 1 - count, completed: count)
+      end
     end
 
     ['That was helpful.', 'That  was helpful'].each do |comment|

@@ -13,6 +13,7 @@ RSpec.describe Legion::Gaia, 'owner onboarding and delivered questions' do
     Legion::JSON.load(File.read(path)).fetch(:turns).fetch(:pattern)
   end
   let(:need) { 'I need a reliable irrigation calendar for the orchard every season.' }
+  let(:inventory) { 'I need a reliable harvest inventory for the orchard every season.' }
   let(:document) { 'Irrigation calendar. Private valve label 314.' }
 
   def input(id:, text:, owner: person, thread: 'thread', **)
@@ -190,15 +191,23 @@ RSpec.describe Legion::Gaia, 'owner onboarding and delivered questions' do
                     source: 'explicit', confidence: 0.99, evidence: text }
         return base.merge(topic: 'orchard', cues: ['orchard'], concepts: [concept])
       end
+      if text == inventory
+        concept = { kind: 'need', scope: 'standing', action: 'assert', topic: 'harvest inventory',
+                    value: 'Seasonal orchard harvest inventory', ref: '', cues: ['harvest inventory'],
+                    source: 'explicit', confidence: 0.99, evidence: text }
+        refs = request.fetch(:prior).select { |row| row[:kind] == 'need' && row[:topic] == concept[:topic] }
+        return base.merge(topic: 'orchard', cues: ['orchard'], concepts: [concept],
+                          relevant_ids: refs.map { |row| row[:ref] })
+      end
       return base unless answers.key?(text)
 
       ref = request.dig(:clarification, :ref) || 'p1'
       base.merge(clarification: { ref: ref, answer: answers.fetch(text), confidence: 0.99, evidence: text })
     end
 
-    def approve(owner: person, project: nil)
+    def approve(owner: person, project: nil, content: document)
       approval = described_class.approve_reference(identity: owner, project: project, approved: true,
-                                                   content: document, sha256: Digest::SHA256.hexdigest(document))
+                                                   content:, sha256: Digest::SHA256.hexdigest(content))
       expect(approval).to include(approved: true)
       approval.fetch(:document_id)
     end
@@ -253,6 +262,115 @@ RSpec.describe Legion::Gaia, 'owner onboarding and delivered questions' do
         expect(decision).to include(status: :chosen, next_action: expected)
         expect(report[:observations]).to eq(2)
         expect(report[:concepts].first[:evidence_ids].size).to eq(1)
+      end
+    end
+
+    def decline_references
+      approve
+      second = approve(content: 'Irrigation calendar. Check the harvest inventory before watering the west plot.')
+      offer = input(id: 'start', text: need)
+      expect(prompt(offer: offer)).to include(text: Legion::Gaia::VisibleGrowth::REFERENCE_QUESTION)
+      expect(deliver(offer: offer, id: 'start')).to include(durable: true)
+      text = 'No, please prepare it without either document.'
+      answers[text] = 'declined'
+      input(id: 'answer', text: text, in_reply_to: 'reply')
+      second
+    end
+
+    it 'keeps a reviewed refusal on the surviving source across limits, revocation and restart' do
+      second = decline_references
+      goal = report.fetch(:selected_pursuit).fetch(:id)
+      decision = -> { described_class.decide(identity: person, task: 'irrigation calendar') }
+      local = { status: :chosen, goal_id: goal, next_action: :prepare_locally }
+      expect(decision.call).to include(local)
+      Legion::Settings.with_overlay(extensions: { coldstart: { max_candidates: 1 } }) do
+        expect(decision.call).to include(local)
+      end
+      expect(described_class.revoke_reference!(identity: person, document_id: second)).to include(revoked: true)
+      expect(decision.call).to include(local)
+      restart
+      approve
+      expect(decision.call).to include(local)
+      approve(content: 'Harvest inventory for the west plot.')
+      expect(decision.call).to include(local)
+      fresh = approve(content: 'Irrigation calendar. Run the humidity check on Fridays.')
+      expect(decision.call).to include(goal_id: goal, next_action: :review_reference)
+      expect(described_class.revoke_reference!(identity: person, document_id: fresh)).to include(revoked: true)
+      expect(decision.call).to include(local)
+      expect(report).to include(observations: 2, preferences: {})
+      expect(report.fetch(:selected_pursuit)).to include(attempts: 0, verified: false)
+    end
+
+    it 'keeps a refusal scoped to the original need while allowing an explicit correction' do
+      decline_references
+      old = report.fetch(:concepts).first.fetch(:id)
+      approve(project: 'orchard')
+      input(id: 'project', text: need, project: 'orchard')
+      query = { identity: person, task: 'irrigation calendar' }
+      expect(described_class.decide(**query, project: 'orchard')).to include(next_action: :review_reference)
+      expect(described_class.decide(**query)).to include(next_action: :prepare_locally)
+      result = described_class.record_concept_feedback(identity: person, concept_id: old, outcome: 'corrected',
+                                                       evidence_id: 'replace', replacement: 'Consult it weekly.')
+      expect(result).to include(recorded: true)
+      expect(report.fetch(:concepts).first.fetch(:id)).not_to eq(old)
+      expect(described_class.decide(**query)).to include(next_action: :review_reference)
+    end
+
+    def accept_inventory_reference
+      input(id: 'inventory', text: inventory, thread: 'new')
+      input(id: 'style', text: 'I prefer concise answers.', thread: 'style')
+      offer = input(id: 'second', text: inventory, thread: 'follow-up')
+      expect(prompt(offer: offer)).to include(text: Legion::Gaia::VisibleGrowth::REFERENCE_QUESTION)
+      expect(deliver(offer:, id: 'second', thread: 'follow-up', response: 'second-reply')).to include(durable: true)
+      text = 'Yes, use that material for the harvest inventory.'
+      answers[text] = 'confirmed'
+      input(id: 'accept', text:, thread: 'follow-up', in_reply_to: 'second-reply')
+      expect(requests.filter_map { |row| row.dig(:clarification, :decision) }).to eq(%w[reference reference])
+      second = described_class.decide(identity: person, task: 'harvest inventory')
+      expect(second).to include(next_action: :review_reference)
+      result = described_class.record_goal_feedback(identity: person, goal_id: second.fetch(:goal_id),
+                                                    outcome: 'cancelled', evidence_id: 'retire-inventory')
+      expect(result).to include(recorded: true)
+      original = described_class.decide(identity: person, task: 'irrigation calendar')
+      expect(original).to include(next_action: :prepare_locally)
+    end
+
+    it 'can accept the same document for a different need without removing the first refusal' do
+      now = Time.now.utc
+      allow(Time).to receive(:now) { now }
+      decline_references
+      now += 86_401
+      accept_inventory_reference
+    end
+
+    %w[confirmed declined].each do |outcome|
+      it "retains both earlier refusals after a later source is #{outcome} for the same need" do
+        # Let the first question age out without manufacturing a second receipt.
+        stub_const('Legion::Extensions::Agentic::Social::Initiative::MAX_HISTORY', 1)
+        now = Time.now.utc
+        allow(Time).to receive(:now) { now }
+        decline_references
+        now += 86_401
+        accept_inventory_reference
+        now += 86_401
+        third = approve(content: 'Irrigation calendar. Check humidity at the orchard gate.')
+        offer = input(id: 'later', text: need, thread: 'later')
+        expect(prompt(offer: offer)).to include(text: Legion::Gaia::VisibleGrowth::REFERENCE_QUESTION)
+        expect(deliver(offer:, id: 'later', thread: 'later', response: 'last-reply')).to include(durable: true)
+        text = outcome == 'confirmed' ? 'Yes, use this guide.' : 'No, skip this guide too.'
+        answers[text] = outcome
+        input(id: 'later-choice', text:, thread: 'later', in_reply_to: 'last-reply')
+        expect(requests.count { |row| row.dig(:clarification, :decision) == 'reference' }).to eq(3)
+        decision = -> { described_class.decide(identity: person, task: 'irrigation calendar') }
+        expected = outcome == 'confirmed' ? :review_reference : :prepare_locally
+        expect(decision.call).to include(next_action: expected)
+        expect(described_class.revoke_reference!(identity: person, document_id: third)).to include(revoked: true)
+        Legion::Settings.with_overlay(extensions: { coldstart: { max_candidates: 1 } }) do
+          expect(decision.call).to include(next_action: :prepare_locally)
+        end
+        restart
+        approve
+        expect(decision.call).to include(next_action: :prepare_locally)
       end
     end
 

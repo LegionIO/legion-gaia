@@ -222,7 +222,7 @@ module Legion
         def revise_contacts(row, outcome)
           clear_question! if @context.dig(:question, :fact_id) == row[:id]
           @context.delete(:clarification_interest) if @context.dig(:clarification_interest, :fact_id) == row[:id]
-          @context.delete(:reference_choice) if @context.dig(:reference_choice, :fact_id) == row[:id]
+          clear_reference_choice!(fact_id: row[:id]) unless outcome == 'confirmed'
           case outcome
           when 'corrected' then contact(row, 'corrected')
           when 'rejected' then contact(row, 'declined')

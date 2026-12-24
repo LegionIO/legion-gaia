@@ -103,8 +103,9 @@ module Legion
 
         # Executive owns the checked product and its exact citation spans.
         # The host reauthorizes one batch per selected goal. Only identifiers
-        # and the verdict can leave this read.
-        def checked_sources(goal_ids:)
+        # and the verdict can leave this read except for the directly requested
+        # answer, which can include verified passages for that request alone.
+        def checked_sources(goal_ids:, delivery: nil)
           return {} if goal_ids.empty?
 
           checks = {}
@@ -112,13 +113,20 @@ module Legion
             checks[goal_id] = { spans:, verify: }
           end
           batches.to_h do |id, sources|
-            status = Legion::Gaia.citation_status(owner: @state[:owner], store: @store, sources:,
-                                                  **checks.fetch(id, {}))
-            [id, { status:, sources: }]
+            check = checks.fetch(id, {})
+            display = nil
+            if id == delivery && check[:verify]
+              verifier = check.fetch(:verify)
+              check = check.merge(verify: ->(texts:) { verifier.call(texts:) { |item| display = item } })
+            end
+            status = Legion::Gaia.citation_status(owner: @state[:owner], store: @store, sources:, **check)
+            result = { status:, sources: }
+            result[:artifact] = display if status == :current && display
+            [id, result]
           end
         end
 
-        def screen_sources(records:, requested: nil)
+        def screen_sources(records:, requested: nil, delivery: nil)
           ids = records.filter_map do |row|
             next unless source_bound?(row:)
 
@@ -127,13 +135,18 @@ module Legion
           return records if ids.empty?
 
           visible = requested ? ids & requested : ids
-          proofs = checked_sources(goal_ids: visible)
+          proofs = checked_sources(goal_ids: visible, delivery:)
           records.map do |row|
             id = row[:id] || row[:goal_id]
             next row unless ids.include?(id)
 
             status = proofs.dig(id, :status)
-            next row if status == :current
+            if status == :current
+              display = proofs.dig(id, :artifact)
+              next row.merge(artifact: display) if id == delivery && display && row[:verified] && row[:artifact]
+
+              next row
+            end
 
             withheld_goal(row:, status:)
           end

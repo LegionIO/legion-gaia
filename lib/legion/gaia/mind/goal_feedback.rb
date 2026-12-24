@@ -19,19 +19,39 @@ module Legion
           recent = recent_dialogue(state:, thread:, params:, limits: language, anchor:) do |**bounds|
             rows = yield(**bounds)
             next rows unless bounds[:cold_human] && params[:in_reply_to]
-            next rows unless rows in [{ role: :assistant, content: String => reply, **nil }]
 
-            copied = Legion::Gaia::ResponseAttribution.replayed_echo?(
-              identity:, conversation_id: params[:conversation_id], context_key: anchor[:scope],
-              dialogue_scope: state[:history_epoch] || state[:generation], response_id: params[:in_reply_to],
-              reply:, limit: bounds[:max_bytes], comment: frame.content
-            )
+            scope = { identity:, conversation_id: params[:conversation_id], context_key: anchor[:scope],
+                      dialogue_scope: state[:history_epoch] || state[:generation], response_id: params[:in_reply_to] }
+            case rows
+            in [{ role: :assistant, content: String => reply, **nil }]
+              copied = Legion::Gaia::ResponseAttribution.replay_comparison(**scope, reply:, limit: bounds[:max_bytes],
+                                                                                    comment: frame.content)
+            in [] if language[:max_recent_messages] >= 2 && Legion::Gaia::ResponseAttribution.needs_rendered_pair?(**scope)
+              pair = yield(max_messages: 2, max_bytes: bounds[:max_bytes])
+              copied = rendered_pair_echo(pair:, state:, thread:, params:, anchor:, bytes: bounds[:max_bytes],
+                                          comment: frame.content)
+            else
+              next rows
+            end
             []
           end
           [recent, copied, anchor]
         end
 
-        def prior_artifacts(identity:, metadata:, context_key:, dialogue:, comment: nil)
+        # The host's normal reader verifies the delivery and both message
+        # signatures. Match the prompt again against this owner's last input.
+        # Neither row can enter interpretation after a restart.
+        def rendered_pair_echo(pair:, state:, thread:, params:, anchor:, bytes:, comment:, **)
+          return unless pair in [{ role: :user, content: String => question, **nil },
+                                 { role: :assistant, content: String => reply, **nil }]
+          return unless [Encoding::UTF_8, Encoding::US_ASCII].include?(reply.encoding)
+          return unless question.bytesize + reply.bytesize <= bytes && reply.valid_encoding? && !reply.strip.empty?
+          return if resume_human(state:, thread:, params:, anchor:, bytes:) { [pair.first] }.empty?
+
+          Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.echo_match?(text: reply, comment:)
+        end
+
+        def prior_artifacts(identity:, metadata:, context_key:, dialogue:, comment: nil, require_spans: false)
           links = metadata.values_at(:advisory_id, :in_reply_to, :response_exchange_id).compact
           return [] if links.empty? || !links.all? { |id| Legion::Gaia::Mind::Store.valid_id?(value: id) }
 
@@ -39,7 +59,7 @@ module Legion
           # explicit response exchange can identify the earlier delivery.
           Legion::Gaia::ResponseAttribution.delivered_goals(
             identity: identity, conversation_id: metadata[:conversation_id], context_key: context_key,
-            dialogue_scope: dialogue, comment:, advisory_id: metadata[:advisory_id],
+            dialogue_scope: dialogue, comment:, require_spans:, advisory_id: metadata[:advisory_id],
             in_reply_to: metadata[:in_reply_to], exchange_id: metadata[:response_exchange_id]
           )
         end
@@ -80,8 +100,9 @@ module Legion
           return {} if stale_view?(interpretation, profile.partnership, thread)
 
           dialogue = state[:history_epoch] || state[:generation]
+          require_spans = metadata[:cold_human] && metadata[:in_reply_to] && interpretation[:assistant_echo].nil?
           delivered = prior_artifacts(identity:, metadata:, context_key: profile.context[:key], dialogue:,
-                                      comment: content)
+                                      comment: content, require_spans:)
           (ids & delivered).to_h do |id|
             [id, profile.partnership.feedback_sources(goal_id: id, linked_rating: true).slice(:current_sources)]
           end

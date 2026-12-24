@@ -43,9 +43,7 @@ module Legion
           return [] unless @references && fact && !held?(fact[:id])
 
           candidates = @references.call(owner: @state[:owner], scope: reference_scope, cues: reference_cues(fact:))
-          return [] if rejected_reference?(fact: fact, candidates: candidates)
-
-          candidates
+          permitted_references(fact:, candidates:)
         end
 
         def valid?(**)
@@ -86,6 +84,7 @@ module Legion
 
           decisions = @context.values_at(:preferences, :pending_removals, :question, :reference_choice, :clarifications,
                                          :reference_epoch, :suspended_removals, :clarification_interest)
+          decisions << @context[:reference_declines] if @context.key?(:reference_declines)
           @store.digest(parts: [@scope, knowledge, *decisions])
         end
 
