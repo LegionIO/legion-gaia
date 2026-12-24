@@ -777,6 +777,7 @@ module Legion
                                       conversation_id: conversation_id, exchange_id: exchange_id,
                                       project: frame.metadata[:project])
           end
+          lesson = lesson.merge(interpretation.to_h.slice(:assistant_echo))
         elsif identity && !mark_pipeline_observation(identity: identity, exchange_id: exchange_id, kind: :input)
           return { ingested: false, learned: false, reason: :duplicate, session_id: session&.id }
         end
@@ -1571,7 +1572,8 @@ module Legion
         run_partner_deep_learning(
           identity_str,
           observation.merge(dialogue_scope: lesson[:dialogue_scope], trace_status: lesson[:trace_status],
-                            clarification_answered: lesson[:clarification_answered])
+                            clarification_answered: lesson[:clarification_answered],
+                            assistant_echo: lesson[:assistant_echo])
         )
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.observe_interlocutor')
@@ -1619,11 +1621,14 @@ module Legion
       end
 
       def evaluate_calibration(observation)
+        return { graded: false, reason: :assistant_echo } if observation[:assistant_echo]
+
         identity = observation[:identity]
         recover_feedback(identity: identity)
+        scope = nil
         feedback = Legion::Extensions::Agentic::Social::Calibration.feedback(
           content: observation[:content], content_type: observation[:content_type]
-        )
+        ) { |judgment| scope = judgment }
         if feedback == :neutral && !observation[:corrected_constraint] && !observation[:reaction]
           return { graded: false, reason: :neutral }
         end
@@ -1631,7 +1636,7 @@ module Legion
           return { graded: false, reason: :missing_correlation }
         end
 
-        observation = observation.merge(explicit_feedback: feedback)
+        observation = observation.merge(explicit_feedback: feedback, feedback_scope: scope)
         store = apollo_local_store
         claim = Legion::Gaia::ResponseAttribution.claim_feedback(
           identity: identity, observation: observation, store: store
@@ -1649,19 +1654,25 @@ module Legion
         { graded: false, reason: :calibration_failed }
       end
 
-      # Avoid assigning generic response sentiment to every applied decision.
-      # Explicit human preferences can change on their own, without a receipt.
+      # One preference in a system prompt does not make a response-level
+      # acknowledgment a judgment of that preference. Require its domain.
       def calibration_targets(receipt, observation)
         sources = applied_sources_for_receipt(receipt: receipt)
-        if observation[:corrected_constraint] && observation[:domain]
-          sources = sources.select { |source| source[:domain].to_s == observation[:domain].to_s }
-        end
-        return sources if sources.one? && sources.first[:source].to_s != 'mind'
+        correction = observation[:corrected_constraint] && observation[:domain]
+        domains = correction ? [correction.to_s] : Array(observation[:target_domains]).map(&:to_s)
+        sources = sources.select { |source| domains.include?(source[:domain].to_s) } if correction
+        return sources if single_review?(sources:, correction:, observation:)
 
-        domains = Array(observation[:target_domains])
         sources.select do |source|
-          source[:field].to_s == 'working_preference' && domains.include?(source[:domain])
+          preference = source[:type].to_s == 'preference' || source[:field].to_s == 'working_preference'
+          preference && domains.include?(source[:domain].to_s)
         end
+      end
+
+      def single_review?(sources:, correction:, observation:, **)
+        return false unless sources.one? && %w[synapse trace].include?(sources.first[:type].to_s)
+
+        correction || observation[:feedback_scope] == :usefulness
       end
 
       def calibration_outcome(reaction_score)

@@ -94,8 +94,20 @@ module Legion
                                                 state:)
           view = { reader:, revision: partner.revision(conversation: thread), conversation: thread, immediate: }
           view[:dialogue_anchor] = anchor if recent&.any?
+          view[:assistant_echo] = true if copied_reply?(params:, recent:, previous_response:, comment: frame.content)
           view[:work_revision] = prior.last[:work_revision] if prior.last&.key?(:work_revision)
           view
+        end
+
+        # Compare only a linked, verified answer. Nothing from that reply
+        # enters the contact record or the calibration journal.
+        def copied_reply?(params:, recent:, previous_response:, comment:, **)
+          return false unless params[:in_reply_to] && !params[:corrected_constraint]
+
+          last = recent&.last
+          reply = last&.dig(:role) == :assistant ? last[:content] : previous_response
+          source = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding
+          source.each_assistant_span(text: reply).include?(comment.strip)
         end
 
         # A link can be ordinary conversation. Resolve changes to remembered

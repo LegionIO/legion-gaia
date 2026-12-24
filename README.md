@@ -372,6 +372,12 @@ An explicit helpful or unhelpful judgment on delivered work adds
 `feedback` to the contact's `evidence_changes` only after Executive
 records it. A generic thank-you leaves that rating open.
 
+A linked reply can rate a single delivered habit when Social confirms
+that the person judged its usefulness. A correction or stated preference
+must identify the affected domain to change a preference weight. Thanks,
+general praise and successful tool output cannot rate the length of an
+answer. A verified copy of a linked assistant sentence supplies no vote.
+
 Ordinary prose can span lines or contain a colon. GAIA counts it toward
 follow-up learning only when review establishes a signal, preference or
 accepted fact on that same contact. A predicted topic alone is insufficient.
@@ -1012,7 +1018,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.15`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
-| `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
+| `lex-agentic-social 0.2.5`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.14`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries, changes to conversation limits and durable containment |
 | `legion-llm 0.16.92`, `lex-llm 0.8.14` | Authenticated turn ingestion, standing profiles, turn-specific guidance, confirmed artifact delivery and structured inference metadata |

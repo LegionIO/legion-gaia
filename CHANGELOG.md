@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.17] - 2026-12-24
+
+### Fixed
+- Calibrate a delivered preference only when the reply identifies its domain. Leave a receipt open after a courtesy response or a verified copy of the assistant's words. Use Social 0.2.5 to distinguish a direct usefulness judgment on one delivered habit from a general acknowledgment. Preserve explicit reviews of delivered work.
+
 ## [0.13.16] - 2026-12-24
 
 ### Fixed

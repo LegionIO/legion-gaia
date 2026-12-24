@@ -31,9 +31,10 @@ module Legion
           return { claimed: false, reason: :invalid_constraint } unless receipt
 
           receipt[:effects] = yield(copy(value: receipt), claim[:sequence]) if block_given?
-          # A courtesy reply with no applicable effect leaves the draft
-          # available for a later, specific judgment on this same delivery.
-          if receipt.dig(:effects, :remaining) == [] && artifact_ids(receipt:, context_key: receipt[:context_key]).any?
+          # An unassigned comment must leave the receipt available for a
+          # later, specific judgment. Preserve non-comment ledger operations.
+          if receipt.dig(:effects, :remaining) == [] &&
+             (observation[:content] || artifact_ids(receipt:, context_key: receipt[:context_key]).any?)
             return { claimed: false, reason: :no_applicable_feedback }
           end
 
