@@ -420,11 +420,20 @@ module Legion
 
       # The host owns its authenticated corpus principal. A reference label
       # or an opaque GAIA owner key cannot authorize a corpus read.
-      def citation_status(store:, owner:, sources:, **)
-        valid = check_sources(store:, owner:, sources:)
+      def citation_status(store:, owner:, sources:, spans: nil, verify: nil, **)
+        if spans || verify
+          evidence = Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::SourceEvidence
+          return :unavailable unless verify && evidence.valid_spans?(spans:, sources:)
+        end
+
+        valid = check_sources(store:, owner:, sources:, spans:)
+        return :stale if valid == false
+        return :unavailable if verify && !valid.is_a?(Array)
+
+        valid = verify.call(texts: valid) if verify
         return :current if valid == true
 
-        valid == false ? :stale : :unavailable
+        valid == false ? :unsupported_details : :unavailable
       end
 
       def advisory_current?(advisory_id:, identity:, conversation_id:, exchange_id:, context_key:, agent_id: nil,
@@ -701,10 +710,18 @@ module Legion
         return unless confirmed && authorized_owner.call(identity: confirmed)
         return valid unless spans
 
-        quotes if valid == true
+        confirmed_passages(valid:, quotes:)
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: :check_goal_citations)
         nil
+      end
+
+      # A rejection before the provider found any passages is a stale
+      # binding. A grant lost after yielding text authorizes no replacement.
+      def confirmed_passages(valid:, quotes:)
+        return false if valid == false && quotes.nil?
+
+        quotes if valid == true
       end
 
       def citation_access?(store:, owner:, &ready)

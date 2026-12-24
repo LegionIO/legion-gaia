@@ -547,11 +547,11 @@ drop its rollout check when 0.2.7 becomes the minimum version.
 
 If the only approved specialist for a chosen approach leaves, the scheduled
 worker checks whether Apollo knows another expert on that exact topic.
-For a confirmed loss, the draft must include an independent way to check
-the result. The reviewer must quote that passage separately. For example,
-the rehearsal checklist could ask the musician to compare the packed
-equipment against a second inventory. That suggestion earns no credit for
-actually doing the check.
+For a confirmed loss, the draft must include an independent check and
+say when to use it. A rehearsal checklist could say “If the usual review
+is unavailable → compare the packed equipment with a second inventory.”
+The reviewer must quote the entire conditional line separately. The
+suggestion earns no credit for actually doing the check.
 
 Only a recent Mesh departure and matching shared expertise qualify.
 A missed heartbeat, unrelated topic or missing data connection leaves
@@ -704,16 +704,29 @@ Each span identifies an exact byte range and digest in a cited passage.
 Knowledge must confirm every span before returning the ordered excerpts.
 GAIA rechecks the owner and live operation before passing them to the
 verifier. The Mind stores citation records and byte ranges without the
-original passages. Ordinary owner reads never request excerpts.
+original passages. A requested checklist also uses these ranges on a later
+owner read, when the person asks for that draft, or before a rating.
+Other products retain the ordinary citation check without reading excerpts.
 LegionIO uses `lex-knowledge 0.6.29` or later for this check. Checks run
 outside the Mind's write transaction. A missing verifier, lost access or
 changed revision withholds previously checked work. The owner report
 sets `source_status: "withheld"` and `verified: false` and omits the artifact.
 The original human observation remains intact.
 
+Executive 0.2.15 checks literal commands, identifiers and numeric bounds in
+a requested checklist against the reviewed need, its conditions and the
+confirmed passages. For an item-level request, each line must use its own
+source. The reviewer must still judge meaning, including whether a limit
+expressed in words is a minimum or a maximum. If an older draft contains
+an unsupported literal, GAIA omits the artifact and reports
+`verified: false`, `review_status: "withheld"` and `reason: "unsupported_details"`.
+The original request remains intact. An owner can retry when the report shows
+`next_action: "retry"`.
+
 Direct owner ratings of sourced work require current access to its cited
-documents. In conversation, a reply linked to an earlier confirmed delivery
-can still rate how useful that earlier version was after a document changes.
+documents. The same check applies to a conversation reply rating a requested
+checklist. For other products a reply linked to a confirmed delivery can still
+rate the usefulness of that earlier version after a document changes.
 The rating cannot make an outdated result current again.
 
 An owner read never starts a replacement. If the authenticated source
@@ -997,7 +1010,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.36`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.14`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
+| `lex-agentic-executive 0.2.15`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |

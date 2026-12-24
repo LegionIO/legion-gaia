@@ -32,19 +32,6 @@ module Legion
           nil
         end
 
-        def prior_artifacts(identity:, metadata:, context_key:, dialogue:, comment: nil)
-          links = metadata.values_at(:advisory_id, :in_reply_to, :response_exchange_id).compact
-          return [] if links.empty? || !links.all? { |id| Legion::Gaia::Mind::Store.valid_id?(value: id) }
-
-          # The current exchange identifies the new human event. Only the
-          # explicit response exchange can identify the earlier delivery.
-          Legion::Gaia::ResponseAttribution.delivered_goals(
-            identity: identity, conversation_id: metadata[:conversation_id], context_key: context_key,
-            dialogue_scope: dialogue, comment:, advisory_id: metadata[:advisory_id],
-            in_reply_to: metadata[:in_reply_to], exchange_id: metadata[:response_exchange_id]
-          )
-        end
-
         def turn_key(identity, conversation, exchange)
           [@store.owner_key(identity: identity), @store.digest(parts: [conversation, exchange])]
         end
@@ -175,6 +162,7 @@ module Legion
                            interpretation:)
           identity, conversation_id, project = origin.values_at(:identity, :conversation, :project)
           turn = nil
+          ratings = linked_ratings(identity:, project:, metadata:, content:, interpretation:)
           result = @store.update(identity:, event:, replay_key: metadata[:event_key], retry_digest:) do |state, token|
             prior = legacy_input(**origin, state: state)
             next prior if prior
@@ -192,7 +180,7 @@ module Legion
             turn[:bond] = @standing_profile.before_contact(store: @store, state: state)
             evidence = profile.partner_evidence
             receipt = accept_turn(identity:, state:, profile:, token:, turn:, content:, conversation:, interpretation:,
-                                  metadata:)
+                                  metadata:, ratings:)
             remember_human!(profile:, state:, turn:, metadata:, retry_digest:, interpretation:, receipt:)
             changes = profile.evidence_changes(previous: evidence)
             remember_contact_clock!(state:, turn:, metadata:, changes:)
@@ -201,13 +189,14 @@ module Legion
           [result, turn]
         end
 
-        def accept_turn(identity:, state:, profile:, token:, turn:, content:, conversation:, interpretation:, metadata:)
+        def accept_turn(identity:, state:, profile:, token:, turn:, content:, conversation:, interpretation:, metadata:,
+                        ratings:)
           epoch = state[:history_epoch]
           dialogue = epoch || state[:generation]
           context = profile.context
           scope = context[:key]
           queued = queued_interpretation?(interpretation: interpretation, profile: profile, conversation: conversation)
-          delivered = prior_artifacts(identity:, metadata:, context_key: scope, dialogue:, comment: content)
+          delivered = delivered_ratings(ratings:, identity:, metadata:, context_key: scope, dialogue:, comment: content)
           previous = profile.imprint
           status = profile.accept(turn: turn, token: token, conversation: conversation, awaiting_review: queued,
                                   received_at: metadata[:received_at])

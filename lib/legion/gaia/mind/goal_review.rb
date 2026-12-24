@@ -6,6 +6,8 @@ require 'legion/extensions/agentic/executive/goal_management/initiative_claims'
 require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/extensions/knowledge/helpers/approved_sources'
 require 'legion/gaia/mind/experience'
+require 'legion/gaia/mind/goal_feedback'
+require 'legion/gaia/mind/goal_sources'
 require 'legion/logging/helper'
 
 module Legion
@@ -15,6 +17,7 @@ module Legion
       # sees only the observations used to produce the verified work.
       module GoalReview
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::GoalFeedback
 
         TURN_FIELDS = %i[id stage action attempt round status tool question summary assessment same_model current_plan
                          current_draft duration_ms outcome provided_to].freeze
@@ -52,43 +55,14 @@ module Legion
           view = goal.slice(:id, :status, :stage, :approach, :deliverable, :verified, :outcome, :attempts, :replans,
                             :requires_evidence, :source_status, :requires_review, :review_status, :next_action)
           reason = goal[:reason].to_s
+          if reason == 'unsupported_details'
+            view.delete(:next_action)
+            view.merge!(Legion::Gaia::Mind::GoalSources.detail_fields(row: goal))
+          end
           view[:reason] = reason.to_sym if goal[:requires_review] && %w[missing_review invalid_review].include?(reason)
           view[:scope] = project.nil? ? 'standing' : 'project'
           view[:objective] = goal.fetch(:objective) if project.nil?
           view
-        end
-
-        # Read the source binding before the writer. Executive checks
-        # that the same draft and receipts still exist at commit.
-        def apply_goal_feedback(identity:, project:, goal_id:, outcome:, evidence_id:, confirm:)
-          sources = {}
-          prior = nil
-          rating = %w[helpful unhelpful].include?(outcome)
-          if rating || outcome == 'retry'
-            previous = @store.read(identity:)
-            current = previous && experience(previous, project)
-            if current
-              sources = current.partnership.feedback_sources(goal_id:)
-              prior = { context_key: current.context[:key], through: previous[:observations] }
-            end
-          end
-          receipt = @store.feedback(identity:, kind: 'goal', evidence_id:, outcome:, confirm:,
-                                    project:) do |state, token|
-            profile = experience(state, project)
-            next { recorded: false, reason: :project_capacity } unless profile
-            if rating && !profile.partnership.grade_sources_match?(goal_id:, **sources)
-              next { recorded: false, reason: :missing_evidence }
-            end
-
-            result = profile.partnership.record_feedback(goal_id:, outcome:, token:, **sources)
-            next result if result[:recorded] || !Legion::Gaia::Mind::FEEDBACK.include?(outcome)
-
-            profile.agenda.conclude(goal_id: goal_id, kind: outcome, token: token)
-          end
-          if prior && receipt[:recorded] && (sources[:stale_sources] || receipt[:review_retry])
-            discard_turns(identity:, **prior)
-          end
-          receipt.except(:review_retry)
         end
 
         # Resolve approved passages once, after worker admission and outside

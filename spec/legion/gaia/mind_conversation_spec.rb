@@ -2248,7 +2248,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     let(:peer) do
       rule.slice(:agent_id, :node).merge(generation: 1, status: 'online', capabilities: [rule[:capability]])
     end
-    let(:other_check) { '☐ ¿Se ha comparado el inventario con una segunda lista de material antes de salir?' }
+    let(:other_check) { 'Si falta la revisión habitual → ¿Coincide el inventario con la segunda lista de material?' }
     let(:sole_expert) { { present: true } }
     let(:lookups) { [] }
 
@@ -2309,6 +2309,15 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :drafted)
       expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :retry)
       expect(report[:selected_pursuit]).to include(stage: 'verify', verified: false)
+      expect(report[:pursuits].first).not_to have_key(:artifact)
+    end
+
+    it 'requires the availability condition in the quoted alternative' do
+      unconditional = other_check.split(' → ').last
+      examples[:work][:body] += "\n#{unconditional}"
+      examples[:verify][:alternative_quotes] = [unconditional]
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :drafted)
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :retry)
       expect(report[:pursuits].first).not_to have_key(:artifact)
     end
 

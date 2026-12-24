@@ -16,6 +16,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
   let(:withdrawal) { 'Forget my rehearsal checklist.' }
   let(:request) { 'Show me the full checklist you prepared for the rehearsal.' }
   let(:draft_title) { 'Rehearsal checklist' }
+  let(:rating) { 'The rehearsal checklist was helpful when I checked the stage.' }
   let(:work_ref) { 'p2' }
   let(:requests) { [] }
   let(:passages) do
@@ -70,7 +71,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
       expect(Digest::SHA256.hexdigest(quote)).to eq(span[:digest])
       quote
     end
-    yield quotes
+    yield operator.fetch(:quotes, quotes)
     operator.fetch(:finish, true)
   end
 
@@ -128,9 +129,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
   end
 
   def interpret(input:, **)
-    if input[:candidates]
-      return { checks: input[:candidates].map { |row| { ref: row[:ref], supported: row[:evidence] == withdrawal } } }
-    end
+    return candidate_checks(input:) if input[:candidates]
 
     requests << input
     turn = { domain: 'general', topic:, cues: %w[rehearsal audience], relevant_ids: [],
@@ -146,11 +145,27 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
       turn[:relevant_ids] = ['p1']
       turn[:concepts] << { kind: 'need', topic: '', value: '', action: 'forget', ref: 'p1', scope: 'standing',
                            cues: [], source: 'explicit', confidence: 0.99, evidence: withdrawal }
+    elsif input[:human] == rating
+      link_rating(input:, turn:)
     elsif input[:human] == request
       turn[:relevant_ids] = %w[p1 p2]
       turn[:work_request] = { ref: work_ref, evidence: request }
     end
     turn
+  end
+
+  def candidate_checks(input:)
+    votes = input[:candidates].map do |row|
+      { ref: row[:ref], supported: [withdrawal, rating].include?(row[:evidence]) }
+    end
+    { checks: votes }
+  end
+
+  def link_rating(input:, turn:)
+    ref = input[:prior].find { |row| row[:kind] == 'goal' }.fetch(:ref)
+    turn[:relevant_ids] = [ref]
+    turn[:concepts] << { kind: 'goal', topic: '', value: '', action: 'helpful', ref:, scope: 'standing',
+                         cues: [], source: 'explicit', confidence: 0.99, evidence: rating }
   end
 
   def goal
@@ -165,6 +180,18 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
     expect(queries).to eq([requirement[:references]])
     expect(checks).to include(receipts)
     goal
+  end
+
+  def acknowledge_work
+    submit(text: request, id: 'offer')
+    proposal = advice(id: 'offer')
+    artifact = proposal.fetch(:partner_context_items).find { |row| row[:kind] == 'artifact' }
+    applied = { delivery_status: :returned, conversation_id: 'c', exchange_id: 'offer',
+                response_id: 'offline-receipt', adjustment_ids: [artifact.fetch(:id)],
+                context_key: proposal[:selected].fetch(:context_key) }
+    described_class.record_response_applied(advisory_id: proposal[:advisory_id], identity: person, applied:) do
+      artifact.fetch(:text)
+    end
   end
 
   def grant(text)
@@ -298,6 +325,16 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
     operator[:current] = false
     expect(described_class.advisory_current?(**scope)).to be(false)
     expect(Array(advice(id: 'answer')[:partner_context_items])).not_to include(include(kind: 'artifact'))
+  end
+
+  it 'preserves a linked rating of an earlier delivery without an explicit checklist requirement' do
+    prepare_work
+    acknowledge_work
+    operator[:current] = false
+    checks.clear
+    submit(text: rating, in_reply_to: 'offline-receipt')
+    expect(checks).to be_empty
+    expect(goal).to include(outcome: 'helpful', source_status: 'withheld')
   end
 
   context 'when a verified draft and its plan have different names' do
@@ -564,6 +601,117 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
           .to include(include(kind: 'artifact', text: "#{draft_title}\n#{body}"))
         expect(report[:preferences]).to be_empty
         expect(report[:observations]).to eq(4)
+      end
+
+      def prepare_checklist
+        qualify
+        expect(Array.new(3) { IndividualityDemo.idle_tick[:status] }).to eq(%i[planned drafted ready])
+        goal.fetch(:id)
+      end
+
+      it 'requires the exact authenticated spans and completed permission checks after restart' do
+        id = prepare_checklist
+        bind_host
+        stages.clear
+        checks.clear
+        expect(goal).to include(verified: true, artifact: include(body: include(*conditions)))
+        expect(checks).to eq([receipts])
+        operator[:quotes] = passages.reverse
+        expect(goal).to include(verified: false, source_status: 'withheld')
+        expect(goal.keys).not_to include(:artifact, :next_action)
+        command = { identity: person, goal_id: id, outcome: 'retry', evidence_id: 'retry-invalid' }
+        expect(described_class.record_goal_feedback(**command)).to include(recorded: false)
+        operator.delete(:quotes)
+        operator[:finish] = false
+        expect(goal.keys).not_to include(:artifact, :next_action)
+        expect(described_class.record_goal_feedback(**command)).to include(recorded: false)
+        operator[:finish] = true
+        expect(goal[:verified]).to be(true)
+        expect(stages).to be_empty
+      end
+
+      [true, false].each do |current|
+        it "checks the delivered checklist before accepting a linked rating when access is #{current}" do
+          prepare_checklist
+          acknowledge_work
+          bind_host
+          operator[:current] = current
+          checks.clear
+          submit(text: rating, in_reply_to: 'other-response')
+          expect(checks).to be_empty
+          submit(text: rating, in_reply_to: 'offline-receipt')
+          expect(checks).to eq([receipts])
+          expect(goal[:outcome]).to eq(current ? 'helpful' : nil)
+        end
+      end
+
+      context 'with a saved checklist that predates operational detail checks' do
+        let(:conditions) { ['The stage is cleared within 45 seconds.', super().last] }
+        let(:verifier) { Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::ChecklistEvidence }
+
+        before do
+          # Simulate the earlier decision only. Exercise the actual verifier
+          # and the host's current source grant on every subsequent read.
+          allow(verifier).to receive(:supported?).and_return(true)
+          @prior_id = prepare_checklist
+          acknowledge_work
+          allow(verifier).to receive(:supported?).and_call_original
+          bind_host
+          stages.clear
+          checks.clear
+        end
+
+        it 'withholds unsupported conditions, rejects grades and allows one explicit replacement' do
+          lookup = { identity: person, goal_id: @prior_id }
+          item = goal
+          expect(checks).to eq([receipts])
+          expect(item).to include(verified: false, review_status: 'withheld', reason: 'unsupported_details',
+                                  next_action: :retry)
+          expect(item.keys).not_to include(:artifact, :review_basis, :research)
+          review = described_class.goal_review(**lookup)
+          expect(review.fetch(:goal)).to include(reason: :unsupported_details, next_action: :retry)
+          expect(review[:research_withheld]).to be(true)
+          expect(Legion::JSON.dump(review)).not_to include(*passages, conditions.first)
+          expect(action).to eq(:retry)
+          command = lookup.merge(evidence_id: 'withheld', outcome: 'retry')
+          expect(described_class.record_goal_feedback(**command, outcome: 'helpful'))
+            .to include(recorded: false, reason: :unsupported_details)
+          expect(described_class.record_goal_feedback(**command)).to include(recorded: true)
+          expect(described_class.record_goal_feedback(**command)).to include(recorded: false, reason: :duplicate)
+          expect(goal[:id]).not_to eq(@prior_id)
+          expect(goal).to include(status: 'active', stage: 'plan', requires_evidence: true, requires_review: true)
+          expect(stages).to be_empty
+        end
+
+        it 'refuses an earlier linked rating and does not return the draft by name' do
+          submit(text: rating, in_reply_to: 'offline-receipt')
+          expect(checks).to eq([receipts])
+          expect(goal[:outcome]).to be_nil
+          submit(text: request, id: 'review')
+          expect(Array(advice(id: 'review')[:partner_context_items])).not_to include(include(kind: 'artifact'))
+          expect(Legion::JSON.dump(requests.last)).not_to include(conditions.first, *passages)
+        end
+
+        it 'gives withdrawal and current permissions precedence over replacement' do
+          command = { identity: person, goal_id: @prior_id, outcome: 'retry', evidence_id: 'retry-held' }
+          operator[:identity] = 'foreign'
+          expect(goal.keys).not_to include(:artifact, :next_action)
+          response = described_class.record_goal_feedback(**command, unsupported_sources: receipts)
+          expect(response).to include(recorded: false)
+          operator[:identity] = person
+          policy = { agentic: { executive: { goal_management: { research: { tools: { plexus: false } } } } } }
+          Legion::Settings.with_overlay(extensions: policy) do
+            expect(goal.keys).not_to include(:artifact, :next_action)
+            expect(described_class.record_goal_feedback(**command)).to include(recorded: false)
+          end
+          submit(text: withdrawal)
+          bind_host
+          checks.clear
+          expect(goal).to include(paused: true)
+          expect(goal.keys).not_to include(:artifact, :next_action)
+          expect(described_class.record_goal_feedback(**command)).to include(recorded: false)
+          expect(checks).to be_empty
+        end
       end
 
       it 'does not combine corrections to two different needs in the same input' do

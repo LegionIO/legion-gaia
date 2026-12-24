@@ -134,6 +134,29 @@ RSpec.describe Legion::Gaia::Disclosure do
     expect(project).to eq(standing.merge(scope: 'project', evidence_count: 0))
   end
 
+  it 'offers a scoped retry only for eligible withheld checklists' do
+    row = { id: 'c' * 64, deliverable: 'checklist', review_status: 'withheld', verified: false,
+            reason: 'unsupported_details', next_action: 'retry', status: 'ready', stage: 'feedback',
+            artifact: { title: 'old', body: 'private' }, review_basis: 'private',
+            deliverable_requirement: { format: 'checklist', criteria: ['private'] } }
+    completed = row.merge(status: 'completed', stage: 'closed')
+    rows = [row, completed, row.merge(paused: true), row.merge(forget_pending: true),
+            row.merge(deliverable: 'memo'), row.merge(reason: 'private'), row.merge(source_status: 'withheld')]
+    allow(Legion::Gaia).to receive(:mind_report).and_return({ available: true, pursuits: rows })
+    records = described_class.owner_records(identity: 'alice', project: 'stage')[:pursuits]
+    expect(records.first).to eq(row.slice(:id, :deliverable, :review_status, :verified, :status, :stage)
+                                   .merge(scope: 'project', reason: :unsupported_details, next_action: :retry,
+                                          evidence_count: 0))
+    expect(records[1]).to include(reason: :unsupported_details)
+    expect(records[1]).not_to have_key(:next_action)
+    records.drop(2).each { |hidden| expect(hidden.keys).not_to include(:reason, :next_action) }
+    standing = described_class.owner_records(identity: 'alice')[:pursuits]
+    expect(standing[1]).to include(reason: :unsupported_details)
+    expect(standing[1].keys).not_to include(:next_action, :review_basis, :artifact)
+    expect(standing[2].keys).not_to include(:next_action, :reason, :review_basis)
+    expect(Legion::JSON.dump(records)).not_to include('private')
+  end
+
   it 'discloses only supported requirement labels on a blocked project record' do
     row = { id: 'b' * 64, requires_evidence: 'not a flag', source_status: 'sensitive', review_status: 'private',
             requires_review: true, reason: 'missing_review', status: 'blocked', deliverable: 'arbitrary wording' }

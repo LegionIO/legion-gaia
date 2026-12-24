@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.16] - 2026-12-24
+
+### Fixed
+- Recheck a requested checklist against the owner's current cited passages before showing it or accepting a rating. Withhold unsupported operating details even on a previously verified draft. A read never starts work. The owner can explicitly retry an eligible withheld draft once.
+- Keep scope, pending withdrawals and review permissions in force. A linked reply can rate a supported checklist without storing the source text.
+
+### Changed
+- Require Executive 0.2.15 so the same evidence rules apply during verification and after restart. If a specialist is unavailable, the reviewer must quote both the condition and the proposed alternative.
+
 ## [0.13.15] - 2026-12-24
 
 ### Fixed

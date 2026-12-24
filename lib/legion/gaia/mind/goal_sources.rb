@@ -1,0 +1,120 @@
+# frozen_string_literal: true
+
+module Legion
+  module Gaia
+    class Mind
+      # The partnership owns the scoped snapshot and Executive owns the
+      # source bindings. Check only the requested work.
+      module GoalSources
+        # Both owner views expose the same reason. A finished goal can
+        # explain the omission without inviting another attempt.
+        def self.detail_fields(row:, **)
+          return {} unless row[:reason].to_s == 'unsupported_details' && row[:review_status] == 'withheld'
+          return {} unless row[:verified] == false && row[:deliverable] == 'checklist'
+          return {} if row[:source_status] == 'withheld' || row[:paused] || row[:forget_pending]
+          return { reason: :unsupported_details } if row[:status] == 'completed' && row[:stage] == 'closed'
+          return {} unless row[:status] == 'ready' && row[:stage] == 'feedback' && row[:next_action].to_s == 'retry'
+
+          { reason: :unsupported_details, next_action: :retry }
+        end
+
+        # A direct grade or retry of an invalid review needs current sources.
+        # Replacing stale citations instead needs a confirmed rejected batch.
+        def feedback_sources(goal_id:, checklist_only: false, **)
+          return {} unless @context[:pursuit]
+
+          goal = initiative.goals.find { |row| row[:id] == goal_id }
+          return {} unless feedback_check?(goal:, checklist_only:)
+
+          checked = checked_sources(goal_ids: [goal_id])[goal_id]
+          return {} unless checked
+
+          sources, status = checked.values_at(:sources, :status)
+          return { unsupported_sources: sources } if status == :unsupported_details && goal[:verified]
+          return { stale_sources: sources } if goal[:verified] && status == :stale
+          return { current_sources: sources } if status == :current
+
+          {}
+        end
+
+        # The direct owner endpoint has no linked delivery. Confirm the
+        # authorized batch still belongs to this goal at the point of use.
+        def grade_sources_match?(goal_id:, current_sources: nil, **)
+          return true unless @context[:pursuit]
+
+          bound = initiative.source_receipts(goal_ids: [goal_id])[goal_id]
+          !bound || (bound.any? && bound == current_sources)
+        end
+
+        private
+
+        def feedback_check?(goal:, checklist_only:)
+          return false unless goal && goal[:status] == 'ready' && goal[:requires_evidence]
+          return false if checklist_only && goal[:deliverable] != 'checklist'
+
+          goal[:verified] || review_retry?(goal)
+        end
+
+        def review_retry?(row)
+          row[:requires_review] && row[:reason].to_s == 'invalid_review' && row[:next_action].to_s == 'retry'
+        end
+
+        def source_bound?(row:)
+          row[:requires_evidence] && (row[:verified] || row[:research] || row[:stage] == 'verify' || review_retry?(row))
+        end
+
+        # Executive owns the checked product and its exact citation spans.
+        # The host reauthorizes one batch per selected goal. Only identifiers
+        # and the verdict can leave this read.
+        def checked_sources(goal_ids:)
+          return {} if goal_ids.empty?
+
+          checks = {}
+          batches = initiative.source_receipts(goal_ids:) do |goal_id:, spans:, verify:, **|
+            checks[goal_id] = { spans:, verify: }
+          end
+          batches.to_h do |id, sources|
+            status = Legion::Gaia.citation_status(owner: @state[:owner], store: @store, sources:,
+                                                  **checks.fetch(id, {}))
+            [id, { status:, sources: }]
+          end
+        end
+
+        def screen_sources(records:, requested: nil)
+          ids = records.filter_map do |row|
+            next unless source_bound?(row:)
+
+            row[:id] || row[:goal_id]
+          end
+          return records if ids.empty?
+
+          visible = requested ? ids & requested : ids
+          proofs = checked_sources(goal_ids: visible)
+          records.map do |row|
+            id = row[:id] || row[:goal_id]
+            next row unless ids.include?(id)
+
+            status = proofs.dig(id, :status)
+            next row if status == :current
+
+            withheld_goal(row:, status:)
+          end
+        end
+
+        def withheld_goal(row:, status:)
+          hidden = row.except(:artifact, :research, :review_basis, :next_action).merge(verified: false)
+          if status == :unsupported_details
+            hidden.merge!(review_status: 'withheld', reason: 'unsupported_details')
+            hidden[:next_action] = :retry if row[:stage] == 'feedback' && !row[:paused] && !row[:forget_pending]
+          else
+            hidden[:source_status] = 'withheld'
+            hidden[:next_action] = :retry if status == :stale && row[:stage] == 'feedback' && !row[:review_status]
+          end
+          return hidden unless row.key?(:research_turns)
+
+          hidden.merge(research_status: 'withheld', research_turns: [], research_withheld: true)
+        end
+      end
+    end
+  end
+end

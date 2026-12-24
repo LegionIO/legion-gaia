@@ -5,6 +5,7 @@ require 'legion/apollo/local'
 require 'legion/gaia/tracker_persistence'
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/agentic/memory/partner_knowledge'
+require 'legion/gaia/mind/goal_sources'
 require 'legion/gaia/mind/preparation'
 
 module Legion
@@ -92,7 +93,9 @@ module Legion
         return unless row.is_a?(Hash)
         return if row[:project] || row[:scope].to_s == 'project'
 
-        view = row.slice(*GOAL_FIELDS).merge(requirement_fields(row:))
+        view = row.slice(*GOAL_FIELDS)
+        view = view.except(:reason, :next_action, :review_basis) if row[:reason].to_s == 'unsupported_details'
+        view.merge!(requirement_fields(row:))
         view[:evidence_count] = evidence_count(row: row) if row.key?(:evidence_ids) || row.key?(:evidence_count)
         view.delete(:content) if row[:stage]
         view[:artifact] = row[:artifact].slice(:title, :body) if verified_artifact?(row: row)
@@ -166,6 +169,7 @@ module Legion
         fields[:source_status] = 'withheld' if row[:source_status] == 'withheld'
         fields[:review_status] = 'withheld' if row[:review_status] == 'withheld'
         reason = row[:reason].to_s
+        fields.merge!(Legion::Gaia::Mind::GoalSources.detail_fields(row:)) if reason == 'unsupported_details'
         fields[:reason] = reason.to_sym if fields[:requires_review] && %w[missing_review
                                                                           invalid_review].include?(reason)
         fields

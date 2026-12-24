@@ -203,9 +203,15 @@ module Legion
         def apply_feedback(goals, delivered, minimum, token)
           goals.each_with_index do |goal, index|
             next unless goal[:source] == 'explicit' && goal[:confidence] >= minimum
-            next if %w[helpful unhelpful].include?(goal[:action]) && !delivered.include?(goal[:ref])
 
-            record_feedback(goal_id: goal[:ref], outcome: goal[:action], token: @store.digest(parts: [token, index]))
+            proof = {}
+            if %w[helpful unhelpful].include?(goal[:action])
+              next unless delivered.include?(goal[:ref])
+
+              proof = delivered.fetch(goal[:ref]) if delivered.is_a?(Hash)
+            end
+            record_feedback(goal_id: goal[:ref], outcome: goal[:action],
+                            token: @store.digest(parts: [token, index]), **proof)
           end
         end
 
