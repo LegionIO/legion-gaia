@@ -127,9 +127,9 @@ module Legion
           key = turn_key(identity, conversation_id, exchange_id)
           @turns.update do |current|
             row = current[key]
-            next current unless row && (row[:delimited] || details.keys == [:direction])
-            next current unless row.values_at(:generation, :key, :input_id) ==
-                                input.values_at(:generation, :scope, :event_id)
+            next current unless row && (row[:delimited] || details.keys == [:direction] || details[:confirmed_neutral])
+            next current unless row.values_at(:generation, :key, :input_id, :interpretation_revision) ==
+                                input.values_at(:generation, :scope, :event_id, :interpretation_revision)
 
             rows = current.merge(key => ::Ractor.make_shareable(row.merge(details), copy: true))
             discard_domain_counts!(turns: rows, key: key, delayed: true) if details.key?(:domain)

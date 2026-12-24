@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.14] - 2026-12-24
+
+### Fixed
+- Preserve an explicit need from an interpretation already in progress when every later contact in the same owner and project has finished without changing evidence. Keep corrections, cancellation and revoked authority effective.
+
 ## [0.13.13] - 2026-12-24
 
 ### Fixed

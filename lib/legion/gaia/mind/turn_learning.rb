@@ -2,6 +2,7 @@
 
 require 'legion/extensions/agentic/learning/turn_jobs'
 require 'legion/gaia/mind/engagement'
+require 'legion/gaia/mind/neutral_successors'
 require 'legion/gaia/mind/reasoning'
 require 'legion/logging/helper'
 
@@ -116,6 +117,7 @@ module Legion
           end
 
           subject = scope.merge(identity: identity, project: project).transform_values { |value| value&.dup&.freeze }
+          input = input.merge(original_bond: Legion::Gaia::Mind::NeutralSuccessors.relationship(identity:))
           operation = ->(current: nil) { interpret_contact(subject:, input:, view:, &current) }
           receipt = Legion::Extensions::Agentic::Learning::TurnJobs.submit(
             principal: scheduled_principal, operation: operation,

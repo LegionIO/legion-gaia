@@ -71,7 +71,7 @@ module Legion
         registered
       end
 
-      def entry(identity:, **)
+      def entry(identity:, recover: true, **)
         current = @ledger.get
         store = current.store
         value = snapshot(value: current.bonds[identity.to_s])
@@ -79,7 +79,7 @@ module Legion
           return unless familiarity_readable?(store: store)
           return unless current.generation.equal?(@ledger.get.generation) && !blocked?(identity: identity)
         end
-        return value if value || !store
+        return value if value || !store || !recover
 
         # A first accepted turn may have committed before the first tracker
         # flush. The private owner digest is only resolved for this principal.
@@ -104,10 +104,10 @@ module Legion
       end
 
       # Legion LLM's advisory step passes the caller identity positionally.
-      def partner?(caller_identity = nil, identity: caller_identity, **)
+      def partner?(caller_identity = nil, identity: caller_identity, recover: true, **)
         return false if identity.nil? || blocked?(identity: identity)
 
-        value = entry(identity: identity)
+        value = entry(identity:, recover:)
         return false unless value && value[:bond] == :partner
 
         value[:strength].to_f >= Legion::Settings[:gaia][:partner][:partner_threshold]

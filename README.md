@@ -376,6 +376,14 @@ other conversations can still commit. A queue refusal, expired job or restart
 can leave the base contact without an interpretation. The queued reader lives
 only in memory. Unfinished, journaled feedback can be recovered after restart.
 
+If an interpretation is already running, a neutral follow-up can finish
+first. GAIA can still record the original explicit need when it can verify
+every intervening contact for that person and project. Each must have
+finished without changing evidence. Missing history, a pending interpretation,
+a correction or lost authority keeps the older result from taking effect.
+Any retained need belongs to the original contact. It cannot change the
+later reply or add another observation.
+
 If a provider fails before interpretation, the latest contact records
 `offline` and the reported reason. A failed independent review records
 `partial` and can retain a directly supported assertion. It cannot approve a
@@ -972,7 +980,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.13
+### Minimum companion versions for 0.13.14
 
 | Provider | Supported behavior |
 |----------|--------------------|

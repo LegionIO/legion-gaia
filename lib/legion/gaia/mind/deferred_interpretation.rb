@@ -3,6 +3,7 @@
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/extinction/containment'
 require 'legion/gaia/mind/experience'
+require 'legion/gaia/mind/neutral_successors'
 require 'legion/gaia/mind/store'
 require 'legion/gaia/mind/turn_learning'
 require 'legion/logging/helper'
@@ -14,6 +15,7 @@ module Legion
       # can add evidence once while the original project and authority hold.
       module DeferredInterpretation
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::NeutralSuccessors
 
         def interpretation_current?(identity:, input:, **, &)
           unless interpretation_authorized?(identity:, input:, &)
@@ -61,19 +63,11 @@ module Legion
 
           references = interpretation[:turn] ? turn_references(identity: identity, key: scope) : nil
           result = @store.update(identity: identity, event: ['interpretation', token]) do |state, _|
-            profile, mode = interpretation_profile(state:, input:, references:)
-            unless profile && interpretation_authorized?(identity:, input:, &)
-              next { recorded: false, reason: :stale_interpretation }
-            end
-
-            applied = record_interpretation!(profile:, token:, key:, result: interpretation, mode:)
-            confirm_contact_clock!(state:, input:, profile:, applied:)
-            next { recorded: false, reason: :stale_interpretation } if block_given? && !yield
-
-            applied
+            commit_interpretation!(identity:, state:, input:, interpretation:, references:, &)
           end
           if result[:recorded]
             details = result.delete(:reviewed_prose)
+            details ||= { confirmed_neutral: true } if neutral_result?(input:, interpretation:, result:)
             cache_reviewed_prose(identity:, conversation_id:, exchange_id:, input:, details:)
             log.info do
               "[gaia] #{context} status=recorded execution=deferred " \
