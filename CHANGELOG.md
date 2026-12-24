@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.18] - 2026-12-24
+
+### Fixed
+- Compare a linked comment with the rendered answer using Language 0.1.39's Unicode, spacing and sentence-ending rules. Preserve exact comparisons for existing draft receipts after restart. Keep answer text out of the journal.
+
 ## [0.13.17] - 2026-12-24
 
 ### Fixed

@@ -106,8 +106,7 @@ module Legion
 
           last = recent&.last
           reply = last&.dig(:role) == :assistant ? last[:content] : previous_response
-          source = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding
-          source.each_assistant_span(text: reply).include?(comment.strip)
+          Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.echo_match?(text: reply, comment:)
         end
 
         # A link can be ordinary conversation. Resolve changes to remembered

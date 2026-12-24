@@ -90,22 +90,26 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
       Legion::Settings.with_overlay(gaia: { learning: learning }) { example.run }
     end
 
-    it 'does not grade a verified assistant sentence repeated by the user' do
-      allow(Legion::LLM).to receive(:started?).and_return(true)
-      neutral = { domain: 'general', topic: '', cues: [], preferences: [], signals: [], concepts: [], relevant_ids: [] }
-      allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: neutral)
-      deliver(habit: true)
-      requested = false
-      result = react(text: 'That was helpful.', event_key: 'b' * 64) do |**|
-        requested = true
-        [{ role: :user, content: opening }, { role: :assistant, content: "The gates open at nine.\nThat was helpful." }]
+    ['That was helpful.', 'That  was helpful'].each do |comment|
+      it "does not grade a verified assistant sentence repeated as #{comment.inspect}" do
+        allow(Legion::LLM).to receive(:started?).and_return(true)
+        neutral = { domain: 'general', topic: '', cues: [], preferences: [], signals: [], concepts: [],
+                    relevant_ids: [] }
+        allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: neutral)
+        deliver(habit: true)
+        requested = false
+        result = react(text: comment, event_key: 'b' * 64) do |**|
+          requested = true
+          [{ role: :user, content: opening },
+           { role: :assistant, content: "The gates open at nine.\nThat was helpful." }]
+        end
+        expect(requested).to be(true)
+        expect(result).to include(observed: true, learned: false, evidence_changes: [])
+        expect(grades('tone')).to eq(0)
+        expect(ledger.status_for(identity: person)).to include(pending: 1, completed: 0)
+        expect(react(text: 'That was not helpful.', id: 'negative')[:evidence_changes]).to include(:feedback)
+        expect(grades('tone')).to eq(1)
       end
-      expect(requested).to be(true)
-      expect(result).to include(observed: true, learned: false, evidence_changes: [])
-      expect(grades('tone')).to eq(0)
-      expect(ledger.status_for(identity: person)).to include(pending: 1, completed: 0)
-      expect(react(text: 'That was not helpful.', id: 'negative')[:evidence_changes]).to include(:feedback)
-      expect(grades('tone')).to eq(1)
     end
   end
 end

@@ -58,8 +58,12 @@ module Legion
           return [] unless text.is_a?(String) && text.bytesize.between?(1, bytes)
 
           spans = {}
-          Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.each_assistant_span(text:) do |part|
-            spans[span_digest(receipt:, text: part)] = true
+          source = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding
+          source.each_assistant_span(text:) do |part|
+            comparable = source.echo_text(text: part)
+            next unless comparable
+
+            spans[span_digest(receipt:, text: comparable)] = true
             return [] if spans.size > limit
           end
           spans.keys
@@ -69,14 +73,18 @@ module Legion
         # proof indicates an incomplete comparison, so no vote is admitted.
         def independent_comment?(receipt:, comment:)
           return true unless receipt.key?(:assistant_spans)
-          return false unless comment.is_a?(String) && comment.valid_encoding?
 
           spans = receipt[:assistant_spans]
           limit = Legion::Settings[:gaia][:learning][:attribution][:max_artifact_spans]
           return false unless spans.is_a?(Array) && spans.size.between?(1, limit)
           return false unless spans.all? { |value| value.is_a?(String) && Journal::DIGEST.match?(value) }
 
-          !spans.include?(span_digest(receipt:, text: comment.strip))
+          comparable = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.echo_text(text: comment)
+          return false unless comparable
+
+          # Older receipts contain only an exact digest. Check it too without
+          # retaining another digest or reconstructing the prior reply.
+          [comparable, comment.strip].uniq.none? { |text| spans.include?(span_digest(receipt:, text:)) }
         end
 
         def span_digest(receipt:, text:)

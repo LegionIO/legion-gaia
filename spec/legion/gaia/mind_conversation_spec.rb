@@ -506,6 +506,43 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(report[:pursuits].first).to include(status: 'completed', outcome: 'helpful')
     end
 
+    it 'leaves a delivered draft open across restart after equivalent copies and accepts an independent review' do
+      expect(acknowledge(name: :checklist, response_id: 'answered') { delivery }).to include(durable: true)
+      restart
+      copies = { decomposed: sentence.unicode_normalize(:nfd), spacing: sentence.gsub(' ', '  '),
+                 punctuation: sentence.delete_suffix('.'),
+                 combined: sentence.chop.unicode_normalize(:nfd).gsub(' ', "\u00A0") }
+      copies.each do |id, text|
+        expect(assess(text:, id:)).to include(observed: true, learned: false, evidence_changes: [])
+        expect(report[:pursuits].first).to include(status: 'ready')
+      end
+      expect(assess(text: independent, id: :independent)).to include(learned: true, evidence_changes: [:feedback])
+      expect(report[:pursuits].first).to include(status: 'completed', outcome: 'helpful')
+    end
+
+    it 'preserves exact copies on receipts written before normalized comparisons' do
+      source = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding
+      allow(source).to receive(:echo_text) { |text:, **| text.strip }
+      expect(acknowledge(name: :checklist, response_id: 'answered') { delivery }).to include(durable: true)
+      allow(source).to receive(:echo_text).and_call_original
+      restart
+      expect(assess(text: sentence, id: :legacy)).to include(observed: true, learned: false, evidence_changes: [])
+      expect(assess(text: independent, id: :independent)).to include(learned: true, evidence_changes: [:feedback])
+    end
+
+    it 'preserves meaningful changes to quantities, expressions, units and negation in a comment' do
+      line = 'Las piezas miden 2.5 cm y 3 + 4 = 7.'
+      result = acknowledge(name: :checklist, response_id: 'answered') { "#{delivery}\n#{line}" }
+      expect(result).to include(durable: true)
+      restart
+      scope = result.fetch(:receipt).slice(:identity, :conversation_id, :context_key, :dialogue_scope, :response_id)
+      ledger = Legion::Gaia::ResponseAttribution
+      expect(ledger.delivered_goals(**scope, comment: line.chop)).to be_empty
+      [line.sub('2.5', '25'), line.sub('+', '-'), line.sub('cm', 'mm'), line.sub('miden', 'no miden')].each do |text|
+        expect(ledger.delivered_goals(**scope, comment: text).size).to eq(1)
+      end
+    end
+
     it 'keeps the comparison when the operator later increases the input limit' do
       policy = { agentic: { language: { partner: { max_input_bytes: sentence.bytesize - 1 } } } }
       result = Legion::Settings.with_overlay(extensions: policy) do
@@ -517,7 +554,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(report[:pursuits].first).to include(status: 'ready')
     end
 
-    ['Thanks!', 'That was not helpful.'].each do |comment|
+    ['Thanks!', 'That was not helpful.', 'That  was not helpful'].each do |comment|
       it "keeps the delivery open across restart after #{comment.inspect} adds no independent feedback" do
         response = acknowledge(name: :checklist, response_id: 'answered') { "#{delivery}\nThat was not helpful." }
         expect(response).to include(recorded: true, durable: true)

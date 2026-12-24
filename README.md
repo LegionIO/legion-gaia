@@ -965,9 +965,10 @@ correction must match the owner, project and delivered answer.
 For a requested draft, the host may supply the final rendered reply in a
 block to `record_response_applied` after confirming delivery. GAIA checks
 the receipt before reading the block. It retains only scoped digests of
-the reply and its sentences. Copying an assistant sentence verbatim
-cannot count as a helpful or unhelpful rating, even after restart. A
-person can still add a new observation about the same draft.
+the reply and its sentences. On new receipts, changing Unicode composition,
+spacing or a sentence's final period cannot turn a copied sentence into a
+rating, even after restart. Older receipts still support exact comparisons.
+A person can add a new observation about the same draft.
 
 When a client supplies a previous response ID without a conversation, the host
 can resolve it against one pending delivery in the same project and dialogue.
@@ -1014,7 +1015,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-memory 0.2.13`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.36`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
+| `lex-agentic-language 0.1.39`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.15`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
