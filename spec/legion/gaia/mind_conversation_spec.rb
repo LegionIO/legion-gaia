@@ -461,6 +461,33 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(report[:pursuits].first).to include(status: 'ready')
     end
 
+    ['Thanks!', 'That was not helpful.'].each do |comment|
+      it "keeps the delivery open across restart after #{comment.inspect} adds no independent feedback" do
+        response = acknowledge(name: :checklist, response_id: 'answered') { "#{delivery}\nThat was not helpful." }
+        expect(response).to include(recorded: true, durable: true)
+        reply = { identity: person, conversation_id: 'checklist', in_reply_to: 'answered' }
+        first = Legion::Gaia.observe_turn(**reply, content: comment, exchange_id: 'before')
+        expect(first).to include(observed: true, learned: false, evidence_changes: [])
+        expect(report[:pursuits].first).to include(status: 'ready')
+        restart
+        expect(Legion::Gaia.response_conversation(identity: person, response_id: 'answered')).to eq('checklist')
+        text = 'La lista de cañas del oboe no me ayudó.'
+        add_reference_turn(key: :negative, text:, action: 'unhelpful')
+        rating = Legion::Gaia.observe_turn(**reply, content: text, exchange_id: 'negative')
+        expect(rating).to include(learned: true, evidence_changes: [:feedback])
+        expect(report[:pursuits].first).to include(outcome: 'unhelpful')
+      end
+    end
+
+    it 'still records a genuine correction and retires the corrected delivery' do
+      expect(acknowledge(name: :checklist, response_id: 'answered') { delivery }).to include(durable: true)
+      result = Legion::Gaia.observe_turn(identity: person, conversation_id: 'checklist', in_reply_to: 'answered',
+                                         content: 'That was wrong.', exchange_id: 'correction')
+      expect(result).to include(observed: true, learned: true, evidence_changes: [:feedback])
+      restart
+      expect(Legion::Gaia.response_conversation(identity: person, response_id: 'answered')).to be_nil
+    end
+
     it 'reads the final reply once for a confirmed write and never for a failed or duplicate write' do
       offer = advice(id: 'checklist', thread: 'checklist')
       item = offer.fetch(:partner_context_items).find { |row| row[:kind] == 'artifact' }

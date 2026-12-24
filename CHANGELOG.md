@@ -13,6 +13,7 @@
 - Stop a deferred interpretation if Learning cancels the job or replaces the runner, including during inference or a pending commit.
 - Report a learned feedback change when a person explicitly rates a delivered draft and Executive accepts the rating.
 - Reject an exact copy of the assistant’s reply or a sentence from it as a rating of the requested draft, even after a restart. Store only bounded, delivery-specific digests. Requires `legion-llm >= 0.16.92` and `lex-agentic-language >= 0.1.31`.
+- Leave a draft open for a specific rating after a courtesy reply with no applicable feedback. Keep copied sentences out of correction records too.
 - Preserve a pending withdrawal if the same need is stated again with a different document. The owner can still confirm removal using the original ID.
 
 ## [0.13.7] - 2026-12-24

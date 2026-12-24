@@ -31,6 +31,12 @@ module Legion
           return { claimed: false, reason: :invalid_constraint } unless receipt
 
           receipt[:effects] = yield(copy(value: receipt), claim[:sequence]) if block_given?
+          # A courtesy reply with no applicable effect leaves the draft
+          # available for a later, specific judgment on this same delivery.
+          if receipt.dig(:effects, :remaining) == [] && artifact_ids(receipt:, context_key: receipt[:context_key]).any?
+            return { claimed: false, reason: :no_applicable_feedback }
+          end
+
           change = commit_claim(identity: owner, claim: claim, receipt: receipt, observation: observation,
                                 limit: policy[:max_corrections])
           return { claimed: false, reason: :unmatched } unless change
@@ -123,6 +129,12 @@ module Legion
           receipt = match[:receipt]
           if receipt.fetch(:context_key, 'global') != observation.fetch(:context_key, 'global')
             return { claimed: false, reason: :context_mismatch }
+          end
+
+          # A copied sentence cannot supply a correction or grade.
+          comment = observation[:content]
+          if comment && !observation[:corrected_constraint] && !independent_comment?(receipt:, comment:)
+            return { claimed: false, reason: :unconfirmed_comment }
           end
           if observation[:reaction] && !applied_priority?(receipt: receipt, reaction: observation[:reaction])
             return { claimed: false, reason: :unapplied_priority }
