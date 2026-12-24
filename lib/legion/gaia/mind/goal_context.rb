@@ -177,7 +177,9 @@ module Legion
                    else
                      :prepare_locally
                    end
-          { next_action: action, revision: @store.digest(parts: [@scope, goal[:id], action, revisions]) }
+          evidence = [@scope, goal[:id], action, revisions]
+          evidence << fact[:evidence_requirement] if fact[:evidence_requirement]
+          { next_action: action, revision: @store.digest(parts: evidence) }
         end
 
         # Only the evidence, permissions and thresholds used in the current
@@ -234,9 +236,8 @@ module Legion
           return unless Legion::Gaia.private_capability?(capability: :pursue)
           return unless Legion::Gaia.memory_snapshot_scope(owner: @owner)
 
-          row = Legion::Extensions::Detect::Helpers::EnvironmentChanges.current_for_goal(
-            agent_id: @store.agent_id, topic: topic
-          )
+          source = Legion::Extensions::Detect::Helpers::EnvironmentChanges
+          row = source.current_for_goal(agent_id: @store.agent_id, topic:)
           return unless row && row[:action] == :verify_installation
 
           row if Legion::Gaia.current_mind_store?(store: @store) && Legion::Gaia.memory_snapshot_scope(owner: @owner)

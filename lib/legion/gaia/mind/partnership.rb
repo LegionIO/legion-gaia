@@ -42,7 +42,7 @@ module Legion
         def bootstrap_support(fact:, **)
           return [] unless @references && fact && !held?(fact[:id])
 
-          candidates = @references.call(owner: @state[:owner], scope: reference_scope, cues: reference_cues(fact))
+          candidates = @references.call(owner: @state[:owner], scope: reference_scope, cues: reference_cues(fact:))
           return [] if rejected_reference?(fact: fact, candidates: candidates)
 
           candidates
@@ -107,8 +107,7 @@ module Legion
         def learn(turn:, conversation:, token:, imprint:, delivered: [], **)
           language = Legion::Settings[:extensions][:agentic][:language][:partner]
           Legion::Extensions::Agentic::Language.validate_partner!(partner: language)
-          minimum = language[:min_action_confidence]
-          concepts = process_removals(turn, minimum)
+          concepts = process_removals(turn, language[:min_action_confidence])
           goals, claims = concepts.partition { |item| item[:kind] == 'goal' }
           references = Array(turn[:relevant_ids])
           return if concepts.empty? && references.empty? && !@context[:knowledge]
@@ -118,7 +117,8 @@ module Legion
           rotate_dialogue!(token) if turn[:withdrawal] || changed
           turn[:concepts] = claims
           @context[:knowledge] = Legion::Extensions::Agentic::Memory::PartnerKnowledge.observe(
-            state: @context[:knowledge], scope: @scope, conversation: conversation, turn: turn, evidence_id: token
+            state: @context[:knowledge], scope: @scope, conversation:, turn:, evidence_id: token,
+            held_ids: held_knowledge_ids
           )
           log.debug do
             "[gaia] action=stage_knowledge scope=#{@context[:key]} event_id=#{token} claims=#{claims.size} " \
@@ -126,7 +126,7 @@ module Legion
           end
           connect_preferences!(token)
           initiative.reconcile!
-          apply_feedback(goals, delivered, minimum, token)
+          apply_feedback(goals, delivered, language[:min_action_confidence], token)
           refresh(imprint: imprint)
         end
 
@@ -151,9 +151,10 @@ module Legion
                                             reference_scope: reference_scope)
         end
 
-        def report(**)
+        def report(check_sources: false, **)
           evidence = knowledge
           records = @context[:pursuit] ? initiative.goals : []
+          records = screen_sources(records: records, requested: check_sources ? nil : [])
           { concepts: mark_pending(evidence[:facts]), hypotheses: mark_pending(evidence[:hypotheses]),
             pursuits: mark_pending(records), understanding: @context[:understanding],
             selected_pursuit: records.find { |record| record[:status] == 'active' && !paused?(record) } }
@@ -166,7 +167,7 @@ module Legion
         def recalled(turn:, conversation:, **)
           return { recall: [], artifacts: [] } unless @context[:knowledge] && turn
 
-          artifacts = initiative.goals.reject { |goal| paused?(goal) }
+          artifacts = work_for_turn(turn:)
           ids = Array(turn[:relevant_ids])
           direct = artifacts.filter_map { |goal| goal[:need_id] if ids.include?(goal[:id]) }
           query = turn.merge(relevant_ids: direct | ids)
@@ -192,7 +193,7 @@ module Legion
                                                                       !safe_replacement?(replacement)
 
           changed = Legion::Extensions::Agentic::Memory::PartnerKnowledge.feedback(
-            state: current, scope: @scope, id: id, outcome: outcome, evidence_id: token, replacement: replacement
+            state: current, scope: @scope, id:, outcome:, evidence_id: token, replacement:, held_ids: held_knowledge_ids
           )
           return { recorded: false, reason: :unchanged } if changed == current
 

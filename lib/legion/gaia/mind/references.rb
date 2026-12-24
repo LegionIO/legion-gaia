@@ -131,7 +131,7 @@ module Legion
           grants = references_for(owner: @store.owner_key(identity: identity), scope: partner.reference_scope,
                                   grants: [])
           matches = Legion::Extensions::Apollo::Helpers::ReferenceEvidence.reference_evidence(
-            scope: partner.reference_scope, references: grants, cues: [fact[:topic], *fact[:cues]].uniq,
+            scope: partner.reference_scope, references: grants, cues: partner.reference_cues(fact:),
             &Legion::Extensions::Knowledge::Helpers::LocalReference.method(:matches)
           )
           latest = reference_partner(identity, project)

@@ -36,7 +36,8 @@ module Legion
           goal = partner.reviewed_goals(goal_ids: [goal_id]).first
           return { available: false, reason: :not_found } unless goal
 
-          view = goal.slice(:id, :status, :stage, :approach, :verified, :outcome, :attempts, :replans)
+          view = goal.slice(:id, :status, :stage, :approach, :verified, :outcome, :attempts, :replans,
+                            :requires_evidence, :source_status, :next_action)
           view[:scope] = project.nil? ? 'standing' : 'project'
           view[:objective] = goal.fetch(:objective) if project.nil?
           steps = (stage ? [stage] : stages).map { |name| reviewed_step(goal: goal, stage: name, stages: stages) }
@@ -48,6 +49,30 @@ module Legion
         end
 
         private
+
+        # Read a stale source binding before the writer. Executive checks
+        # that the same draft and receipts still exist at commit.
+        def apply_goal_feedback(identity:, project:, goal_id:, outcome:, evidence_id:, confirm:)
+          if outcome == 'retry'
+            previous = @store.read(identity:)
+            current = experience(previous, project) if previous
+            stale = current&.partnership&.stale_sources(goal_id:)
+          end
+          receipt = @store.feedback(identity:, kind: 'goal', evidence_id:, outcome:, confirm:,
+                                    project:) do |state, token|
+            profile = experience(state, project)
+            next { recorded: false, reason: :project_capacity } unless profile
+
+            result = profile.partnership.record_feedback(goal_id:, outcome: outcome, token:, stale_sources: stale)
+            next result if result[:recorded] || !Legion::Gaia::Mind::FEEDBACK.include?(outcome)
+
+            profile.agenda.conclude(goal_id: goal_id, kind: outcome, token: token)
+          end
+          if stale && receipt[:recorded]
+            discard_turns(identity:, context_key: current.context[:key], through: previous[:observations])
+          end
+          receipt
+        end
 
         # Resolve approved passages once, after worker admission and outside
         # SQLite. The lease carries opaque matches and the revision of the
@@ -139,6 +164,8 @@ module Legion
           end
           selected = pursuit&.dig(:id)
           ids = report[:pursuits].filter_map do |goal|
+            return :withheld if goal[:source_status] == 'withheld'
+
             goal[:id] if goal[:verified] && (previous || selected == goal[:id] || goal[:research])
           end
           return if ids.empty?

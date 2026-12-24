@@ -130,7 +130,7 @@ module Legion
         profile = experience(state, project)
         return { available: false, reason: :project_capacity } unless profile
 
-        summary = profile.report(seeds: seeds).merge(profile.partnership.report)
+        summary = profile.report(seeds: seeds).merge(profile.partnership.report(check_sources: true))
         count = reference_count(scope: profile.partnership.reference_scope, owner: state[:owner])
         summary[:bootstrap] = { scope: :relationship, references: count, preferences: seeds.size }
         if conversation_id && @registry
@@ -224,16 +224,7 @@ module Legion
           return { recorded: false, reason: :invalid_feedback }
         end
 
-        receipt = @store.feedback(identity: identity, kind: 'goal', evidence_id: evidence_id,
-                                  outcome: outcome, confirm: confirm, project: project) do |state, token|
-          profile = experience(state, project)
-          next { recorded: false, reason: :project_capacity } unless profile
-
-          result = profile.partnership.record_feedback(goal_id: goal_id, outcome: outcome.to_s, token: token)
-          next result if result[:recorded] || !FEEDBACK.include?(outcome.to_s)
-
-          profile.agenda.conclude(goal_id: goal_id, kind: outcome.to_s, token: token)
-        end
+        receipt = apply_goal_feedback(identity:, project:, goal_id:, outcome: outcome.to_s, evidence_id:, confirm:)
         message = "[gaia] action=record_goal_feedback goal_id=#{goal_id} outcome=#{outcome} " \
                   "evidence_id=#{evidence_id} recorded=#{receipt[:recorded]} reason=#{receipt[:reason]}"
         receipt[:recorded] || receipt[:reason] == :duplicate ? log.info(message) : log.warn(message)

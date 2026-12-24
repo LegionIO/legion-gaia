@@ -27,7 +27,7 @@ module Legion
 
         def project_dream(identity:, state:, profile:, context_key:, pursue:, **)
           partner = profile.partnership
-          report = partner.report
+          report = partner.report(check_sources: true)
           plan = profile.agenda.review
           agenda = dream_agenda(profile: profile, goal: plan[:selected])
           review, = dream_review(profile: profile, goal: plan[:selected], owner: state[:owner], evidence: agenda,

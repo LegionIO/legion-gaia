@@ -20,11 +20,12 @@ module Legion
           return result unless result[:status] == :chosen
 
           action = goal_plan(goal_id: result[:goal_id]).fetch(:next_action)
+          result = screen_sources(records: [result]).first if result[:requires_evidence] && result[:research]
           log.debug do
             "[gaia] action=choose_initiative scope=#{@context[:key]} goal_id=#{result[:goal_id]} " \
               "stage=#{result[:stage]} next_action=#{action}"
           end
-          result.merge(next_action: action)
+          result.merge(next_action: result.fetch(:next_action, action))
         end
 
         # One owner snapshot, one Executive review. Only a plan with an
@@ -32,10 +33,22 @@ module Legion
         def reviewed_goals(goal_ids:, **)
           return [] unless @context[:pursuit] && goal_ids.any?
 
-          initiative.goal_reviews(goal_ids: goal_ids) do |goal:|
+          records = initiative.goal_reviews(goal_ids: goal_ids) do |goal:|
             current = goal_context.plan(goal: goal)
             current[:revision] if current && current[:next_action] == :review_reference
           end
+          screen_sources(records:)
+        end
+
+        # A named source narrows the search to the requested documents.
+        # Matching an approved passage can guide research but cannot satisfy
+        # the requirement for a current, attributable tool receipt.
+        def reference_cues(fact:, **)
+          requirement = fact[:evidence_requirement]
+          return [fact[:topic], *fact[:cues]].compact.uniq unless requirement
+
+          labels = requirement.fetch(:references)
+          labels.empty? ? [requirement.fetch(:source)] : labels
         end
 
         # Bind only the current need's admitted evidence. A later retraction
@@ -46,21 +59,34 @@ module Legion
           fact = current[:concepts].find { |row| row[:id] == need }
           return unless fact
 
-          query = @store.digest(parts: [@state[:owner], reference_scope, reference_cues(fact)])
+          query = @store.digest(parts: [@state[:owner], reference_scope, reference_cues(fact:)])
           matches = bootstrap_support(fact: fact).map { |item| item.slice(:document_id, :id).freeze }
           { query: query, matches: matches.freeze }
         end
 
-        def record_feedback(goal_id:, outcome:, token:, **)
+        # Only a real host rejection for this exact owner can supersede
+        # a verified draft. An offline reader cannot make it retryable.
+        def stale_sources(goal_id:, **)
+          return unless @context[:pursuit]
+
+          goal = initiative.goals.find { |row| row[:id] == goal_id }
+          return unless goal && goal[:status] == 'ready' && goal[:verified] && goal[:requires_evidence]
+
+          sources = initiative.source_receipts(goal_ids: [goal_id])[goal_id]
+          sources if Legion::Gaia.citation_status(owner: @state[:owner], store: @store, sources:) == :stale
+        end
+
+        def record_feedback(goal_id:, outcome:, token:, stale_sources: nil, **)
           if outcome == 'kept' && @context[:pursuit]
             goal = initiative.goals.find { |entry| entry[:id] == goal_id }
             return retain(goal_id, goal, :goal)
           end
 
-          result = initiative.record_feedback(goal_id: goal_id, outcome: outcome, token: token,
+          result = initiative.record_feedback(goal_id:, outcome:, token:, stale_sources:,
                                               select_next: Legion::Settings[:gaia][:learning][:enabled] == true)
           retire_reference_revision(token) if result[:recorded] && outcome == 'forgotten'
-          rotate_dialogue!(token) if result[:recorded] && %w[forgotten cancelled unhelpful resolved].include?(outcome)
+          retired = stale_sources || %w[forgotten cancelled unhelpful resolved].include?(outcome)
+          rotate_dialogue!(token) if result[:recorded] && retired
           result
         end
 
@@ -123,7 +149,41 @@ module Legion
 
         private
 
-        def reference_cues(fact) = [fact[:topic], *fact[:cues]].compact.uniq
+        # Never consult a document service for unrelated conversation.
+        def work_for_turn(turn:)
+          records = initiative.goals.reject { |goal| paused?(goal) }
+          requested = [turn[:requested_goal_id], turn.dig(:direction, :ref)].compact
+          screen_sources(records:, requested:)
+        end
+
+        def source_bound?(row:)
+          row[:requires_evidence] && (row[:verified] || row[:research] || row[:stage] == 'verify')
+        end
+
+        def screen_sources(records:, requested: nil)
+          ids = records.filter_map do |row|
+            next unless source_bound?(row:)
+
+            row[:id] || row[:goal_id]
+          end
+          return records if ids.empty?
+
+          visible = requested ? ids & requested : ids
+          proofs = visible.empty? ? {} : initiative.source_receipts(goal_ids: visible)
+          records.map do |row|
+            id = row[:id] || row[:goal_id]
+            next row unless ids.include?(id)
+
+            status = Legion::Gaia.citation_status(owner: @state[:owner], store: @store, sources: proofs[id])
+            next row if status == :current
+
+            hidden = row.except(:artifact, :research).merge(verified: false, source_status: 'withheld')
+            hidden[:next_action] = :retry if status == :stale && row[:stage] == 'feedback'
+            next hidden unless row.key?(:research_turns)
+
+            hidden.merge(research_status: 'withheld', research_turns: [], research_withheld: true)
+          end
+        end
 
         # A person can assess an earlier attempt after reviewing a later one.
         def rated_attempts(history:, **)

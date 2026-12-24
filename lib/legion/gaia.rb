@@ -5,6 +5,7 @@ require 'legion/json'
 require 'legion/logging'
 require 'legion/logging/helper'
 require 'legion/apollo/local'
+require 'legion/extensions/agentic/executive/goal_management/helpers/source_evidence'
 require 'legion/extensions/agentic/social/calibration'
 require 'legion/extensions/mesh/helpers/preference_profile'
 require 'legion/extensions/tick'
@@ -91,7 +92,7 @@ module Legion
         end
       end
 
-      def boot(mode: nil, agent_id: nil, research: nil, **)
+      def boot(mode: nil, agent_id: nil, research: nil, current_source: nil, **)
         Legion::Gaia::Settings.normalize!(values: Legion::Settings[:gaia])
         agent_id = configured_agent_id(agent_id)
         validate_agent!(agent_id)
@@ -107,6 +108,7 @@ module Legion
         if router_mode?
           boot_router
         else
+          @current_source = current_source
           initialize_mind(agent_id)
           boot_agent
         end
@@ -416,6 +418,15 @@ module Legion
         end
       end
 
+      # The host owns its authenticated corpus principal. A reference label
+      # or an opaque GAIA owner key cannot authorize a corpus read.
+      def citation_status(store:, owner:, sources:, **)
+        valid = check_sources(store:, owner:, sources:)
+        return :current if valid == true
+
+        valid == false ? :stale : :unavailable
+      end
+
       def advisory_current?(advisory_id:, identity:, conversation_id:, exchange_id:, context_key:, agent_id: nil,
                             delivered: false, **)
         return false unless [advisory_id, conversation_id, exchange_id, context_key].all? do |value|
@@ -657,6 +668,69 @@ module Legion
 
       private
 
+      def check_sources(store:, owner:, sources:, spans: nil, &ready)
+        provider = @current_source
+        evidence = Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::SourceEvidence
+        return unless provider && evidence.valid_batch?(sources:)
+        return unless citation_access?(store:, owner:, &ready)
+
+        confirmed = nil
+        authorized_owner = lambda do |identity:, **|
+          next false unless Legion::Gaia::Mind::Store.valid_id?(value: identity) && store.owner_key(identity:) == owner
+          next false unless citation_access?(store:, owner:, &ready)
+          next false unless store.authorized?(identity:, capability: :read)
+
+          confirmed = identity.dup.freeze
+          true
+        end
+        quotes = nil
+        options = { worker_id: @agent_id, authorized_owner:, sources: }
+        valid = if spans
+                  provider.call(**options, spans:) { |passages| quotes = passages }
+                else
+                  provider.call(**options)
+                end
+        return unless confirmed && authorized_owner.call(identity: confirmed)
+        return valid unless spans
+
+        quotes if valid == true
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :warn, operation: :check_goal_citations)
+        nil
+      end
+
+      def citation_access?(store:, owner:, &ready)
+        return false unless current_mind_store?(store: store)
+        return false if Legion::Data::Local.connection.in_transaction?
+        return false unless mind && work_owner?(owner: owner)
+        return false unless private_capability?(capability: :reason, additional: %i[learn pursue])
+        return false unless Legion::Settings[:gaia][:learning][:pursue_goals]
+        return false unless Legion::Settings[:extensions][:knowledge][:enabled]
+
+        executive = Legion::Extensions::Agentic::Executive
+        return false unless executive.settings.dig(:goal_management, :research, :stages, :work)
+        return false unless executive::GoalManagement::Research.available_tools.include?(executive::KNOWLEDGE_RETRIEVE)
+
+        !ready || ready.call
+      end
+
+      def goal_source_check(wake:)
+        store = @mind_store
+        lambda do |sources:, current:, operation_id:, spans: nil, **, &consume|
+          next false unless operation_id == wake[:id]
+          next false if spans && !(consume && spans.is_a?(Array) && spans.any?)
+
+          result = check_sources(store:, owner: wake[:owner], sources:, spans:) { goal_ready?(wake) && current.call }
+          next result == true unless spans
+          next false unless result.is_a?(Array) && result.size == spans.size
+
+          # Release excerpts only to this live verification after the source
+          # lookup and the host's own principal checks have both finished.
+          consume.call(result)
+          true
+        end
+      end
+
       def validate_agent!(requested)
         return if requested.nil?
         unless Legion::Gaia::Mind::Store.valid_id?(value: requested)
@@ -849,6 +923,7 @@ module Legion
         unbind_dream_operations unless router_mode?
         @snapshot_generation = nil
         @installation_owner = nil
+        @current_source = nil
         @mode = nil
         @mind = nil
         @mind_store = nil

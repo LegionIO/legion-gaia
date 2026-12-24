@@ -64,6 +64,7 @@ module Legion
             if research && wake[:kind] == 'initiative' &&
                Legion::Extensions::Agentic::Executive::GoalManagement::Research.available_tools.any?
               capabilities[:research] = goal_research(wake: wake, provider: research)
+              capabilities[:current_source] = goal_source_check(wake: wake) if @current_source
               operation = operation.merge(research: true).freeze
             end
             result = yield mind: active, operation: operation,

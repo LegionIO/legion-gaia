@@ -27,6 +27,16 @@ module Legion
           @context[:pending_removals]&.any? || @context[:suspended_removals]&.any?
         end
 
+        # A new assertion can arrive without an explicit reference to a
+        # paused item. Keep the original target addressable for confirmation.
+        def held_knowledge_ids
+          ids = @context.fetch(:pending_removals, []) + @context.fetch(:suspended_removals, [])
+          return ids if ids.empty? || !@context[:pursuit]
+
+          needs = initiative.goals.filter_map { |goal| goal[:need_id] if ids.include?(goal[:id]) }
+          ids | needs
+        end
+
         def connect_preferences!(token)
           fresh = @context[:preferences].select { |item| item[:id] == token && item[:operation] == 'set' }
           return if fresh.empty?

@@ -146,7 +146,7 @@ module Legion
         def review_proposal(identity:, state:, profile:, dream:, entry:, pursue:, **)
           return unless dream[:review]
 
-          report = profile.partnership.report
+          report = profile.partnership.report(check_sources: true)
           goal = profile.agenda.review[:selected]
           agenda = dream_agenda(profile: profile, goal: goal)
           current, inputs = dream_review(profile: profile, goal: goal, owner: state[:owner], evidence: agenda,

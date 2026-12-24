@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.13.8] - 2026-12-24
+
+### Added
+- Retain an explicit request for evidence on the specific need, including whether each item needs a citation. Named sources narrow the search among approved references without expanding access.
+- Let the host recheck source labels, document revisions and content digests before accepting or showing work. Withhold results that depend on unavailable or replaced sources, including after a restart.
+- Let the owner request a fresh plan when an authorized source check rejects a previously verified draft. Retire its pending delivery without adding a human rating.
+
+### Fixed
+- Preserve a pending withdrawal if the same need is stated again with a different document. The owner can still confirm removal using the original ID.
+
 ## [0.13.7] - 2026-12-24
 
 ### Changed

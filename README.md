@@ -528,7 +528,7 @@ due. It counts no additional human turn. Under load, Homeostasis can defer
 optional preparation until a later heartbeat.
 
 An initiative decision includes `next_action` with the value `review_reference`,
-`check_capability` or `prepare_locally`. GAIA rechecks the context before accepting
+`check_capability`, `verify_installation` or `prepare_locally`. GAIA rechecks the context before accepting
 the result of a reserved step. A changed grant or a lost capability can invalidate
 an in-flight result.
 
@@ -561,9 +561,47 @@ by default so providers that still reason have room to return the structured
 selection. The lower of `research.max_output_tokens` and the host output
 ceiling applies. Planning, drafting and verification retain their own settings.
 Set `stages.plan`, `stages.work` or `stages.verify` to `false` to disable
-research during that stage. Without a grant, or
-with `research.enabled` set to `false`, Executive can still work from the
-existing goal. An offline worker need not load the host or the SDK.
+research during that stage. Without a grant or with `research.enabled`
+set to `false`, Executive can still work on goals that need no external
+evidence. An offline worker need not load the host or the SDK.
+
+### When the person asks for citations
+
+A musician might ask for a reusable rehearsal checklist and a passage
+from the venue or safety manual supporting each item. Language links
+that request to the need and Memory retains its scope and source labels.
+Naming a file cannot authorize a read. GAIA narrows the search among the
+current owner's approved references to those labels. If the person names
+only a type of source, GAIA looks for the verified phrase.
+
+For work marked `requires_evidence: true`, Executive checks citations
+against retrieved passages. An item-level request needs support for each
+nonblank line. If current evidence is missing, the workflow cannot release
+a verified draft. The owner can still inspect the failed attempt.
+
+The optional `current_source:` argument to `Legion::Gaia.boot` lets the host
+validate up to eight citation records at a time. It receives `worker_id:`,
+`authorized_owner:` and `sources:`. Each record identifies the source,
+label, document, revision and content digest. The host must confirm the
+authenticated owner and return `true` only when all records remain current.
+For independent verification, the host also receives `spans:` and a block.
+Each span identifies an exact byte range and digest in a cited passage.
+Knowledge must confirm every span before returning the ordered excerpts.
+GAIA rechecks the owner and live operation before passing them to the
+verifier. The Mind stores citation records and byte ranges without the
+original passages. Ordinary owner reads never request excerpts.
+LegionIO uses `lex-knowledge 0.6.29` or later for this check. Checks run
+outside the Mind's write transaction. A missing verifier, lost access or
+changed revision withholds previously checked work. The owner report
+sets `source_status: "withheld"` and `verified: false` and omits the artifact.
+The original human observation remains intact.
+
+An owner read never starts a replacement. If the authenticated source
+check rejects the citation on an otherwise ready draft, the report also
+shows `next_action: "retry"`. Use `legion gaia feedback GOAL_ID retry`
+to retire that version and plan again under the normal work limits.
+GAIA rechecks the same citations before accepting the retry. An absent
+verifier or a different principal cannot retire the work.
 
 When a measured failure names an operation and a component that match the
 goal, Mind Growth can suggest a specific recovery question. Synapse can
@@ -821,18 +859,18 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.7
+### Minimum companion versions for 0.13.8
 
 | Provider | Supported behavior |
 |----------|--------------------|
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.56`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions, passage selection and sole-expert checks |
-| `lex-agentic-memory 0.2.8`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
+| `lex-agentic-memory 0.2.11`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.26`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requests, answer context and current-turn checks |
+| `lex-agentic-language 0.1.27`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requests, answer context and current-turn checks |
 | `lex-agentic-learning 0.1.17`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.10`, `lex-agentic-homeostasis 0.1.12` | Goal selection, stage research, owner review, recovery and backoff |
+| `lex-agentic-executive 0.2.11`, `lex-agentic-homeostasis 0.1.12` | Goal selection, stage research, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
@@ -880,7 +918,7 @@ end
 
 | Method | Description |
 |--------|-------------|
-| `Legion::Gaia.boot(mode: nil, agent_id: nil, research: nil)` | Resume a stable agent or start a channel-only router. A host can supply a scoped client for admitted research. |
+| `Legion::Gaia.boot(mode: nil, agent_id: nil, research: nil, current_source: nil)` | Resume a stable agent or start a channel-only router. A host can supply a scoped research client and citation verifier. |
 | `Legion::Gaia.observe_turn(identity:, conversation_id:, exchange_id:, content:)` | Record one trusted human turn. Use the host adapter to authenticate external requests. |
 | `Legion::Gaia.excluded_turn?(metadata:)` | Check original source and privacy exclusions before reducing a request to text. A false result alone cannot authorize a caller. |
 | `Legion::Gaia.decide(identity:, task:, options:, methods:)` | Inspect the chosen method for a known task or an exact learned topic, including a non-English label. Unknown, paused or ambiguous open topics cause abstention. |
