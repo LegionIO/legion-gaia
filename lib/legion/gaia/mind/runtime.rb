@@ -175,7 +175,7 @@ module Legion
                          previous_response: previous_response, &history)
           end
           result = interpret_frame(frame: frame, view: view, active: active, identity: identity) if view
-          result = result.merge(assistant_echo: true) if result && view[:assistant_echo]
+          result = result.merge(view.slice(:assistant_echo)) if result && view.key?(:assistant_echo)
           return yield(result) if result&.dig(:status) == :queued
 
           reason = interpretation_rejection(active: active, view: view, result: result)

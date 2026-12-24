@@ -24,6 +24,25 @@ module Legion
           Array(ids)
         end
 
+        # The first stored span covers the entire delivered reply. Compare
+        # presentation variants only after that exact, scoped proof matches.
+        # The supplied text is never returned or passed to interpretation.
+        def replayed_echo?(identity:, conversation_id:, context_key:, dialogue_scope:, response_id:, reply:, limit:,
+                           comment:, **)
+          return false unless reply.is_a?(String) && reply.valid_encoding? && reply.bytesize.between?(1, limit)
+          return false unless [Encoding::UTF_8, Encoding::US_ASCII].include?(reply.encoding)
+
+          spans_limit = Legion::Settings[:gaia][:learning][:attribution][:max_artifact_spans]
+          with_pending_delivery(identity:, conversation_id:, context_key:, dialogue_scope:, response_id:) do |receipt|
+            spans = receipt[:assistant_spans]
+            next false unless spans.is_a?(Array) && spans.size.between?(1, spans_limit)
+            next false unless spans.all? { |value| value.is_a?(String) && Journal::DIGEST.match?(value) }
+            next false unless spans.first == span_digest(receipt:, text: reply.strip)
+
+            Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.echo_match?(text: reply, comment:)
+          end == true
+        end
+
         private
 
         def artifact_ids(receipt:, context_key:)
@@ -43,13 +62,14 @@ module Legion
           receipts = delivery.fetch(:state).fetch(:receipts)
           id = request.fetch(:advisory_id)
           receipt = receipts.fetch(id)
-          return delivery if artifact_ids(receipt:, context_key: receipt[:context_key]).empty?
 
           limit = request.fetch(:policy).fetch(:max_artifact_spans)
           language = Legion::Settings[:extensions][:agentic][:language][:partner]
           bytes = language[:max_recent_bytes]
           enabled = limit.positive? && bytes.positive? && language[:max_recent_messages].positive?
           spans = enabled ? assistant_spans(receipt:, text: yield, limit:, bytes:) : []
+          return delivery if spans.empty? && artifact_ids(receipt:, context_key: receipt[:context_key]).empty?
+
           receipts[id] = receipt.merge(assistant_spans: spans.freeze).freeze
           delivery
         end
@@ -82,8 +102,6 @@ module Legion
           comparable = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.echo_text(text: comment)
           return false unless comparable
 
-          # Older receipts contain only an exact digest. Check it too without
-          # retaining another digest or reconstructing the prior reply.
           [comparable, comment.strip].uniq.none? { |text| spans.include?(span_digest(receipt:, text:)) }
         end
 

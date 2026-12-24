@@ -8,6 +8,29 @@ module Legion
       module GoalFeedback
         private
 
+        # A caller may repeat a prior answer to check authorship. Only the
+        # comparison result can leave this block. It never becomes dialogue.
+        def review_dialogue(frame:, identity:, state:, thread:, language:, partner:, clarification:, **)
+          params = frame.metadata
+          return if clarification || !block_given? || !params[:event_key] || frame.channel_id.to_s != 'api'
+
+          anchor = partner.dialogue_anchor(conversation: thread)
+          copied = nil
+          recent = recent_dialogue(state:, thread:, params:, limits: language, anchor:) do |**bounds|
+            rows = yield(**bounds)
+            next rows unless bounds[:cold_human] && params[:in_reply_to]
+            next rows unless rows in [{ role: :assistant, content: String => reply, **nil }]
+
+            copied = Legion::Gaia::ResponseAttribution.replayed_echo?(
+              identity:, conversation_id: params[:conversation_id], context_key: anchor[:scope],
+              dialogue_scope: state[:history_epoch] || state[:generation], response_id: params[:in_reply_to],
+              reply:, limit: bounds[:max_bytes], comment: frame.content
+            )
+            []
+          end
+          [recent, copied, anchor]
+        end
+
         def prior_artifacts(identity:, metadata:, context_key:, dialogue:, comment: nil)
           links = metadata.values_at(:advisory_id, :in_reply_to, :response_exchange_id).compact
           return [] if links.empty? || !links.all? { |id| Legion::Gaia::Mind::Store.valid_id?(value: id) }
@@ -28,12 +51,18 @@ module Legion
           ratings.slice(*prior_artifacts(**delivery))
         end
 
+        def reviewable_reply?(interpretation:, metadata:)
+          return false unless %i[interpreted partial].include?(interpretation&.dig(:status))
+          return false if interpretation[:assistant_echo]
+
+          metadata.values_at(:advisory_id, :in_reply_to, :response_exchange_id).any?
+        end
+
         # A linked rating can refer to work verified before the current source
         # policy. Authenticate only the referenced delivery before the writer.
         # No document text, verifier or caller-supplied authority enters the turn.
         def linked_ratings(identity:, project:, metadata:, content:, interpretation:)
-          return {} unless %i[interpreted partial].include?(interpretation&.dig(:status))
-          return {} unless metadata.values_at(:advisory_id, :in_reply_to, :response_exchange_id).any?
+          return {} unless reviewable_reply?(interpretation:, metadata:)
 
           minimum = Legion::Settings[:extensions][:agentic][:language][:partner][:min_action_confidence]
           ids = Array(interpretation.dig(:turn, :concepts)).filter_map do |row|

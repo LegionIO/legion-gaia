@@ -94,6 +94,7 @@ module Legion
         return if row[:project] || row[:scope].to_s == 'project'
 
         view = row.slice(*GOAL_FIELDS)
+        view.delete(:reason) if row[:status] == 'blocked' && row[:requires_evidence]
         view = view.except(:reason, :next_action, :review_basis) if row[:reason].to_s == 'unsupported_details'
         view.merge!(requirement_fields(row:))
         view[:evidence_count] = evidence_count(row: row) if row.key?(:evidence_ids) || row.key?(:evidence_count)
@@ -168,11 +169,7 @@ module Legion
         fields[:deliverable] = row[:deliverable] if formats.include?(row[:deliverable])
         fields[:source_status] = 'withheld' if row[:source_status] == 'withheld'
         fields[:review_status] = 'withheld' if row[:review_status] == 'withheld'
-        reason = row[:reason].to_s
-        fields.merge!(Legion::Gaia::Mind::GoalSources.detail_fields(row:)) if reason == 'unsupported_details'
-        fields[:reason] = reason.to_sym if fields[:requires_review] && %w[missing_review
-                                                                          invalid_review].include?(reason)
-        fields
+        fields.merge(Legion::Gaia::Mind::GoalSources.reason_fields(row:))
       end
 
       def relationship_view(report:, view:)

@@ -180,6 +180,20 @@ RSpec.describe Legion::Gaia::Disclosure do
                           reason: :missing_review, status: 'blocked')
   end
 
+  it 'limits source stop reasons to blocked, unheld work in both owner views' do
+    row = { id: 'e' * 64, status: 'blocked', stage: 'closed', requires_evidence: true, verified: false,
+            reason: 'invalid_citation', research_calls: [{ tool: 'private' }], artifact: { body: 'private' } }
+    reasons = %w[missing_evidence conflicting_evidence invalid_citation]
+    goals = reasons.map { |name| row.merge(reason: name) }
+    goals.push(row.merge(paused: true), row.merge(forget_pending: true), row.merge(reason: 'private'))
+    allow(Legion::Gaia).to receive(:mind_report).and_return({ available: true, pursuits: goals })
+    [nil, 'stage'].each do |project|
+      records = described_class.owner_records(identity: 'alice', project:)[:pursuits]
+      expect(records.filter_map { |item| item[:reason] }).to eq(reasons.map(&:to_sym))
+      expect(Legion::JSON.dump(records)).not_to include('private', 'research_calls', 'artifact')
+    end
+  end
+
   it 'returns just the availability and reason when access is unavailable' do
     allow(Legion::Gaia).to receive(:mind_report)
       .and_return({ available: false, reason: :unavailable, goals: [{ id: 'stale' }] })

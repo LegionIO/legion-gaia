@@ -79,10 +79,8 @@ module Legion
                                           conversation: conversation, state: state, params: params)
           prior = [clarification.delete(:prior)] if clarification
           prior ||= partner.prior(conversation: thread, content:)
-          if !clarification && block_given? && params[:event_key] && frame.channel_id.to_s == 'api'
-            anchor = partner.dialogue_anchor(conversation: thread)
-            recent = recent_dialogue(state: state, thread: thread, params: params, limits: language, anchor: anchor, &)
-          end
+          recent, copied, anchor = review_dialogue(frame:, identity:, state:, thread:, language:, partner:,
+                                                   clarification:, &)
           reader = Legion::Extensions::Agentic::Language::PartnerInsights.new(
             content:, prior: prior, recent_turns: recent || [],
             domain: params[:domain], content_type: frame.content_type,
@@ -96,18 +94,20 @@ module Legion
             view[:question_need] = partner.question_need(frame:, prior:, anchor:)
           end
           view[:dialogue_anchor] = anchor if recent&.any?
-          view[:assistant_echo] = true if copied_reply?(params:, recent:, previous_response:, comment: content)
+          view[:assistant_echo] = copied || reply_echo(params:, recent:, previous_response:, comment: content)
           view[:work_revision] = prior.last[:work_revision] if prior.last&.key?(:work_revision)
           view
         end
 
         # Compare only a linked, verified answer. Nothing from that reply
         # enters the contact record or the calibration journal.
-        def copied_reply?(params:, recent:, previous_response:, comment:, **)
-          return false unless params[:in_reply_to] && !params[:corrected_constraint]
+        def reply_echo(params:, recent:, previous_response:, comment:, **)
+          return unless params[:in_reply_to]
 
           last = recent&.last
           reply = last&.dig(:role) == :assistant ? last[:content] : previous_response
+          return unless reply.is_a?(String) && !reply.strip.empty?
+
           Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.echo_match?(text: reply, comment:)
         end
 

@@ -38,6 +38,10 @@ module Legion
             return { claimed: false, reason: :no_applicable_feedback }
           end
 
+          if missing_reply_comparison?(receipt: claim[:receipt], observation:)
+            return { claimed: false, reason: :missing_reply_comparison }
+          end
+
           change = commit_claim(identity: owner, claim: claim, receipt: receipt, observation: observation,
                                 limit: policy[:max_corrections])
           return { claimed: false, reason: :unmatched } unless change
@@ -50,6 +54,16 @@ module Legion
         end
 
         private
+
+        # An old wire ID can correlate a comment without establishing its
+        # independence. Keep the receipt open and preserve explicit corrections.
+        def missing_reply_comparison?(receipt:, observation:)
+          return false unless observation[:host_reply] && observation[:in_reply_to] && observation[:assistant_echo].nil?
+          return false if receipt.key?(:assistant_spans) || observation[:corrected_constraint]
+          return false if observation[:explicit_feedback] == :correction && Array(observation[:target_domains]).any?
+
+          artifact_ids(receipt:, context_key: receipt[:context_key]).empty?
+        end
 
         def feedback_receipt(claim:, observation:)
           receipt = copy(value: claim[:receipt].except(:assistant_spans))

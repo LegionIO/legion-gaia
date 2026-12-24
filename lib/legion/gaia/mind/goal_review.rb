@@ -54,12 +54,8 @@ module Legion
         def reviewed_goal(goal:, project:, stage:, partner:)
           view = goal.slice(:id, :status, :stage, :approach, :deliverable, :verified, :outcome, :attempts, :replans,
                             :requires_evidence, :source_status, :requires_review, :review_status, :next_action)
-          reason = goal[:reason].to_s
-          if reason == 'unsupported_details'
-            view.delete(:next_action)
-            view.merge!(Legion::Gaia::Mind::GoalSources.detail_fields(row: goal))
-          end
-          view[:reason] = reason.to_sym if goal[:requires_review] && %w[missing_review invalid_review].include?(reason)
+          view.delete(:next_action) if goal[:reason].to_s == 'unsupported_details'
+          view.merge!(Legion::Gaia::Mind::GoalSources.reason_fields(row: goal))
           view[:scope] = project.nil? ? 'standing' : 'project'
           view[:objective] = goal.fetch(:objective) if project.nil?
           if project.nil? && stage.nil? && goal[:outcome_ids]
@@ -129,8 +125,12 @@ module Legion
             sources = turn.fetch(:sources).map { |item| item.slice(:id, :digest) }
             turn.slice(*TURN_FIELDS).merge(sources: sources)
           end
-          status = step_status(goal: goal, stage: stage, stages: stages, turns: turns)
+          calls = Array(goal[:research_calls]).filter_map do |call|
+            call.slice(:id, :attempt, :round, :tool, :status, :outcome) if call[:stage] == stage
+          end
+          status = step_status(goal:, stage:, stages:, outcome: (turns.last || calls.last)&.dig(:outcome))
           step = { stage: stage, status: status, turns: turns }
+          step[:calls] = calls if calls.any?
           if stage == 'work' && goal[:research_status] == 'legacy'
             step[:references] = goal.fetch(:research).map do |call|
               sources = call.fetch(:sources).map { |item| item.slice(:id, :digest) }
@@ -140,9 +140,9 @@ module Legion
           step
         end
 
-        def step_status(goal:, stage:, stages:, turns:, **)
+        def step_status(goal:, stage:, stages:, outcome:, **)
           return 'completed' if goal[:verified] || goal[:outcome] == 'unhelpful'
-          return 'blocked' if turns.last&.fetch(:outcome) == 'blocked'
+          return 'blocked' if outcome == 'blocked'
 
           position = stages.index(goal[:stage])
           return 'closed' unless position

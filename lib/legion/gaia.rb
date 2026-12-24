@@ -850,6 +850,7 @@ module Legion
                                            conversation_id: scope[:conversation_id], context_key: lesson[:scope])
         details = lesson.slice(:task, :interpreted, :evidence_changes, :history_scope, :history_changed, :withdrawal)
         details[:evidence_changes] = Array(details[:evidence_changes]) | [:feedback] if trace&.dig(:feedback_recorded)
+        details[:reason] = trace[:feedback_reason] if trace&.dig(:feedback_reason)
         details[:cognitive_outcome] = outcome
         if trace.is_a?(Hash) && trace.key?(:stored)
           details[:interaction_trace] = trace.slice(:stored, :durable, :pending, :reason)
@@ -1573,6 +1574,7 @@ module Legion
           identity_str,
           observation.merge(dialogue_scope: lesson[:dialogue_scope], trace_status: lesson[:trace_status],
                             clarification_answered: lesson[:clarification_answered],
+                            host_reply: input_frame.metadata[:cold_human] == true,
                             assistant_echo: lesson[:assistant_echo])
         )
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
@@ -1621,7 +1623,9 @@ module Legion
       end
 
       def evaluate_calibration(observation)
-        return { graded: false, reason: :assistant_echo } if observation[:assistant_echo]
+        if observation[:assistant_echo] && !observation[:corrected_constraint]
+          return { graded: false, reason: :assistant_echo }
+        end
 
         identity = observation[:identity]
         recover_feedback(identity: identity)
@@ -1688,6 +1692,10 @@ module Legion
         trace = record_interaction_trace(observation)
         feedback = evaluate_calibration(observation) unless observation[:clarification_answered]
         update_preference_profile(identity_str, observation)
+        if feedback&.dig(:reason) == :missing_reply_comparison
+          return trace.merge(feedback_reason: :missing_reply_comparison)
+        end
+
         feedback&.dig(:feedback_recorded) ? trace.merge(feedback_recorded: true) : trace
       end
 

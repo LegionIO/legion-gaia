@@ -248,6 +248,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
     review = described_class.goal_review(identity: person, goal_id: original[:id])
     expect(review).to include(research_withheld: true, research_status: 'withheld')
     expect(review[:steps].flat_map { |step| step[:turns] }).to be_empty
+    expect(review[:steps].filter_map { |step| step[:calls] }).to be_empty
     expect(Legion::JSON.dump(review)).not_to include(*passages)
 
     operator[:current] = true
@@ -602,7 +603,13 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
                                                                            evidence_requirement: requirement))
         case input[:stage]
         when 'work'
-          result.except(:body).merge(checks: bodies, pass_conditions: [conditions.first, "#{conditions.last} #{note}"])
+          quotes = result.fetch(:source_quotes)
+          items = [
+            { check: bodies.first, pass_condition: conditions.first,
+              source_quote: operator.fetch(:quote_one, quotes.first) },
+            { check: bodies.last, pass_condition: "#{conditions.last} #{note}", source_quote: quotes.last }
+          ]
+          { title: result.fetch(:title), items: }
         when 'verify'
           result.merge(deliverable_quotes: operator.fetch(:conditions, conditions))
         else result
@@ -649,6 +656,41 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
         qualify
         expect(Array.new(3) { IndividualityDemo.idle_tick[:status] }).to eq(%i[planned drafted ready])
         goal.fetch(:id)
+      end
+
+      it 'shows permitted calls after a citation failure while withholding the findings and draft' do
+        operator[:quote_one] = 'There is a balcony entrance behind the stage.'
+        qualify
+        2.times { IndividualityDemo.idle_tick }
+        id = goal.fetch(:id)
+        stages.clear
+        bind_host
+        lookup = { identity: person, goal_id: id }
+        full = described_class.goal_review(**lookup)
+        expect(full).to include(research_status: 'withheld', research_withheld: true)
+        expect(full[:goal]).to include(status: 'blocked', verified: false, reason: :invalid_citation)
+        expect(full[:steps].flat_map { |step| step[:turns] }).to be_empty
+        work = full[:steps].find { |step| step[:stage] == 'work' }
+        expect(work).to include(status: 'blocked')
+        expect(work.fetch(:calls).map { |item| item[:tool] }).to eq([tool, plexus])
+        work[:calls].each_with_index do |call, i|
+          expect(call[:id]).to match(/\A[0-9a-f]{64}\z/)
+          expect(call).to eq(id: call[:id], tool: [tool, plexus][i], attempt: 1, round: i + 1, status: 'observed',
+                             outcome: 'blocked')
+        end
+        expect(described_class.goal_review(**lookup, stage: 'work')[:steps]).to eq([work])
+        expect(described_class.goal_review(**lookup, stage: 'verify')[:steps].first).not_to have_key(:calls)
+        expect(Legion::JSON.dump(full)).not_to include(operator[:quote_one], discussion, note, *passages)
+        policy = { agentic: { executive: { goal_management: { research: { tools: { plexus: false } } } } } }
+        Legion::Settings.with_overlay(extensions: policy) do
+          partial = described_class.goal_review(**lookup, stage: 'work')
+          expect(partial[:steps].first[:calls]).to eq([work[:calls].first])
+        end
+        command = lookup.merge(outcome: 'retry', evidence_id: 'redo')
+        expect(described_class.record_goal_feedback(**command)).to include(recorded: true)
+        expect(described_class.goal_review(**lookup)).to include(reason: :not_found)
+        expect(goal[:id]).not_to eq(id)
+        expect(stages).to be_empty
       end
 
       it 'requires the exact authenticated spans and completed permission checks after restart' do

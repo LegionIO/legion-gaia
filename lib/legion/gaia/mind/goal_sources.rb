@@ -6,6 +6,22 @@ module Legion
       # The partnership owns the scoped snapshot and Executive owns the
       # source bindings. Check only the requested work.
       module GoalSources
+        # A failed citation check can explain a closed attempt without
+        # disclosing the draft, its document labels or a model's explanation.
+        def self.reason_fields(row:, **)
+          reason = row[:reason].to_s
+          return detail_fields(row:) if reason == 'unsupported_details'
+          return {} if row[:paused] || row[:forget_pending]
+          if row[:requires_review] == true && %w[missing_review invalid_review].include?(reason)
+            return { reason: reason.to_sym }
+          end
+          return {} unless row[:requires_evidence] == true && row[:verified] == false
+          return {} unless row[:status] == 'blocked' && row[:stage] == 'closed'
+          return {} unless %w[missing_evidence conflicting_evidence invalid_citation].include?(reason)
+
+          { reason: reason.to_sym }
+        end
+
         # Both owner views expose the same reason. A finished goal can
         # explain the omission without inviting another attempt.
         def self.detail_fields(row:, **)
@@ -110,7 +126,7 @@ module Legion
         end
 
         def withheld_goal(row:, status:)
-          hidden = row.except(:artifact, :research, :review_basis, :next_action).merge(verified: false)
+          hidden = row.except(:artifact, :research, :research_calls, :review_basis, :next_action).merge(verified: false)
           if status == :unsupported_details
             hidden.merge!(review_status: 'withheld', reason: 'unsupported_details')
             hidden[:next_action] = :retry if row[:stage] == 'feedback' && !row[:paused] && !row[:forget_pending]

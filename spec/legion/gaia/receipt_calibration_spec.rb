@@ -11,7 +11,7 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
 
   before { Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9) }
 
-  def deliver(habit: false)
+  def deliver(habit: false, &)
     if habit
       rule = Legion::Gaia::BehavioralSynapse.crystallize(identity: person, domain: 'tone',
                                                          directive: 'Be direct', origin: 'explicit')
@@ -27,7 +27,7 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
                 adjustment_ids: [adjustment.fetch(:adjustment_id)] }
     applied[:behavioral_synapse_ids] = [rule.fetch(:id)] if habit
     result = described_class.record_response_applied(identity: person, advisory_id: proposal[:advisory_id],
-                                                     applied: applied)
+                                                     applied: applied, &)
     expect(result).to include(recorded: true, durable: true)
     expect(Legion::JSON.dump(result)).not_to include(opening, 'I prefer detailed answers.')
   end
@@ -82,6 +82,47 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
       expect(grades('tone')).to eq(1)
       expect(ledger.status_for(identity: person)).to include(pending: 0, completed: 1)
     end
+  end
+
+  it 'uses a confirmed ordinary rendering after restart and leaves the receipt open for a real judgment' do
+    answer = "The garden opens at nine.\nThat was helpful."
+    deliver(habit: true) { answer }
+    restart
+    copy = react(text: 'That   was helpful', cold_human: true, event_key: 'b' * 64) { [] }
+    expect(copy).to include(observed: true, learned: false, evidence_changes: [])
+    expect(ledger.status_for(identity: person)).to include(pending: 1, completed: 0)
+    genuine = react(text: 'That was not helpful.', id: 'judgment', cold_human: true, event_key: 'c' * 64) { [] }
+    expect(genuine[:evidence_changes]).to include(:feedback)
+    expect(grades('tone')).to eq(1)
+    expect(Legion::JSON.dump(ledger.to_apollo_entries)).not_to include('The garden opens', 'That was helpful')
+  end
+
+  it 'keeps an older unverified rating pending without losing an explicit correction' do
+    deliver(habit: true)
+    restart
+    reaction = react(text: 'That was helpful.', cold_human: true, event_key: 'b' * 64) { [] }
+    expect(reaction).to include(observed: true, learned: false, reason: :missing_reply_comparison)
+    expect(ledger.status_for(identity: person)).to include(pending: 1, completed: 0)
+    direct = react(text: 'Actually, be more direct.', id: 'specific', corrected_constraint: 'Be direct', domain: 'tone')
+    expect(direct[:evidence_changes]).to include(:feedback)
+  end
+
+  it 'requires the exact whole rendering on the right receipt before comparing legacy sentence forms' do
+    source = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding
+    allow(source).to receive(:echo_text) { |text:, **| text.strip }
+    answer = "The garden opens at nine.\nLa guía me ayudó."
+    deliver(habit: true) { answer }
+    allow(source).to receive(:echo_text).and_call_original
+    restart
+    receipt = Legion::JSON.load(ledger.to_apollo_entries.first[:content]).fetch(:receipts).values.first
+    scope = receipt.slice(:identity, :conversation_id, :response_id, :context_key, :dialogue_scope)
+    args = scope.merge(reply: answer, comment: 'La  guía me ayudó'.unicode_normalize(:nfd), limit: answer.bytesize)
+    expect(ledger.replayed_echo?(**args)).to be(true)
+    expect(ledger.replayed_echo?(**args, comment: 'La guía no me ayudó.')).to be(false)
+    expect(ledger.replayed_echo?(**args, reply: answer.lines.last.strip)).to be(false)
+    expect(ledger.replayed_echo?(**args, response_id: 'elsewhere')).to be(false)
+    expect(ledger.replayed_echo?(**args, context_key: 'other')).to be(false)
+    expect(ledger.replayed_echo?(**args, limit: 1)).to be(false)
   end
 
   context 'when the host verifies prior dialogue' do

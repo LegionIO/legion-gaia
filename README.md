@@ -721,8 +721,10 @@ only a type of source, GAIA looks for the verified phrase.
 
 For work marked `requires_evidence: true`, Executive checks citations
 against retrieved passages. An item-level request needs support for each
-nonblank line. If current evidence is missing, the workflow cannot release
-a verified draft. The owner can still inspect the failed attempt.
+nonblank line. For a requested checklist, the drafting model supplies
+each check, its pass condition and its exact supporting quote together.
+If current evidence is missing, the workflow cannot release a verified
+draft. The owner can still inspect the failed attempt.
 
 The optional `current_source:` argument to `Legion::Gaia.boot` lets the host
 validate up to eight citation records at a time. It receives `worker_id:`,
@@ -821,6 +823,19 @@ model calls and schedules no work.
 | `legacy` | The verified draft has older source references but no turn history. |
 | `withheld` | No retained turn meets the current access rules. |
 | `disabled` | Current policy disables research. |
+
+When a citation check blocks work, the goal and review include a `reason`.
+`missing_evidence` means a required source was unavailable. Resolve conflicting
+document labels or revisions for `conflicting_evidence`. For `invalid_citation`,
+the draft did not meet the requested citation rules.
+
+Use the review JSON to see which tools ran. When the source-backed draft
+is gone, the review can still show `steps[].calls` for a blocked goal.
+Each entry lists an opaque call ID, tool, attempt, round, status and stage
+outcome. A tool can return an observation even when its stage later fails.
+The list excludes proposed calls that never ran. Research stays `withheld`
+and `turns` stays empty. Questions, source references and findings remain
+private. A retry retires that goal ID and preserves the spent budget.
 
 After restart the same owner can inspect retained turns. Process-only approvals
 expire on shutdown. Held, withdrawn and foreign goals return HTTP 404. The
@@ -1010,6 +1025,21 @@ spacing or a sentence's final period cannot turn a copied sentence into a
 rating, even after restart. Older receipts still support exact comparisons.
 A person can add a new observation about the same draft.
 
+For ordinary guidance, a compatible host can supply a confirmed plain answer
+through the same reader. GAIA retains bounded digests on that existing receipt.
+A linked comment with neither live comparison evidence nor a stored digest
+can remain pending. When that prevents a conversational rating, the accepted
+observation reports `reason: :missing_reply_comparison`. An explicit correction
+or a new preference can still supply its own evidence.
+
+Older receipts may contain only exact digests. When the client includes
+the prior answer, GAIA verifies the complete rendering against the same
+owner, project, conversation and response before comparing a reformatted
+sentence. A comparison can veto a copied rating. It cannot independently
+authorize a grade or add assistant text to the model context. Without the
+original rendering those exact digests cannot identify every formatting
+variant. Use a direct goal review for an independent owner judgment.
+
 When a client supplies a previous response ID without a conversation, the host
 can resolve it against one pending delivery in the same project and dialogue.
 An ambiguous, consumed, foreign or revoked receipt cannot establish continuity.
@@ -1057,7 +1087,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.39`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.16`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
+| `lex-agentic-executive 0.2.18`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.5`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
@@ -1364,7 +1394,7 @@ Under `gaia.learning`, use the following controls.
 | `follow_up` | Consider up to 32 pending threads and 96 completed episodes by default. Each list supports 1–128 entries. Narrowing the working window leaves older evidence intact. |
 | `attribution` | Bound proposals, recent receipts and explicit corrections per owner. Each count is a positive integer. Unfinished claims and replay protection survive compaction. |
 | `attribution.max_correction_bytes` | Admit 1–2,048 bytes of correction text or normalized JSON, up to 2,048 by default. A smaller limit applies to new claims. Existing receipts retain the original ceiling and still pass current privacy checks on every read. |
-| `attribution.max_artifact_spans` | Keep up to 64 distinct digests on a confirmed draft delivery. Zero disables capture. If the comparison is disabled or the full reply exceeds this limit or Language’s recent-message budget, GAIA records the delivery and leaves conversation-based ratings unconfirmed. The owner can rate the work directly. |
+| `attribution.max_artifact_spans` | Keep up to 64 distinct digests on a confirmed draft or ordinary answer. Zero disables capture. If the comparison is disabled or the full reply exceeds this limit or Language’s recent-message budget, GAIA records the delivery and leaves conversation-based ratings unconfirmed. The owner can rate the work directly. |
 | `evidence` | Use the latest 1–128 choices and 1–128 verified outcomes. A method needs at least `min_attempts` trials (1–128) and a score above `min_competence` (0–1). |
 | `context.max_projects`, `context.max_grants` | Admit up to 1–32 projects per owner and 1–16 in-memory grants per agent. Lower limits preserve existing projects and grants. A new project over quota returns `project_capacity` and the same turn may be retried. |
 | `context.max_prior_goals`, `context.max_recalled`, `context.max_directives` | Include 0–4 goals in the prior context, recall up to 1–6 records for answers and supply up to 1–7 directions. |

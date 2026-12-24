@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.21] - 2026-12-24
+
+### Added
+- Show the owner why a citation check blocked work and which permitted tools ran. Keep retired findings and unverified drafts private.
+
+### Fixed
+- Check ordinary replies against the same bounded delivery digests used for requested drafts. Report missing comparison evidence and leave an unsupported rating pending.
+- Verify the entire supplied rendering against its original scoped receipt before screening reformatted copies on older deliveries. Preserve direct corrections and independent reviews.
+
 ## [0.13.20] - 2026-12-24
 
 ### Added
