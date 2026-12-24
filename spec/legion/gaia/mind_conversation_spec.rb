@@ -80,6 +80,62 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(IndividualityDemo.idle_tick[:initiative]).to eq(status: :ready, stage: 'verify')
   end
 
+  context 'when the owner checks why a new need has not started' do
+    def add_need(name:, subject:, **scope)
+      text = "I need an orchard calendar for #{subject} before the new season."
+      need = { kind: 'need', action: 'assert', scope: 'standing', topic: 'orchard calendar',
+               value: "Seasonal orchard calendar for #{subject}", ref: '', cues: ['orchard'],
+               source: 'explicit', confidence: 0.99, evidence: text }
+      reading = { domain: 'general', topic: 'orchard', cues: ['orchard'], relevant_ids: [],
+                  preferences: [], signals: [], concepts: [need] }
+      turns[name] = { human: text, interpretation: reading }
+      say(name: name, **scope)
+    end
+
+    it 'keeps unselected work separate from active goals across restart and owner resolution' do
+      Legion::Settings.with_overlay(extensions: { agentic: { executive: { goal_management: { max_waiting: 1 } } } }) do
+        goal = teach
+        finish_goal
+        expect(report.dig(:activity, :work)).to include(status: :inactive, reason: :no_work)
+        add_need(name: :spring, subject: 'spring irrigation')
+        waiting = { status: :waiting, reason: :ready_queue_full, active_goals: 0, next_due_at: nil }
+        expect(report.dig(:activity, :work)).to include(waiting)
+        expect(report(project: 'another').dig(:activity, :work)).to include(reason: :no_work)
+        expect(report[:pursuits].map { |row| row[:id] }).to eq([goal[:id]])
+        restart
+        expect(report.dig(:activity, :work)).to include(waiting)
+        outcome = Legion::Gaia.record_goal_feedback(identity: person, goal_id: goal[:id], outcome: 'resolved',
+                                                    evidence_id: 'orchard-release')
+        expect(outcome[:recorded]).to be(true)
+        expect(report.dig(:activity, :work)).to include(status: :eligible, reason: :due, active_goals: 1)
+      end
+    end
+
+    it 'reports only conflicting requests in the current project and respects pauses' do
+      add_need(name: :spring, subject: 'spring irrigation', project: 'north')
+      add_need(name: :autumn, subject: 'the autumn harvest', project: 'north')
+      waiting = { status: :waiting, reason: :conflicting_needs, active_goals: 0, next_due_at: nil }
+      expect(report(project: 'north').dig(:activity, :work)).to include(waiting)
+      expect(report(project: 'south').dig(:activity, :work)).to include(reason: :no_work)
+      expect(report.dig(:activity, :work)).to include(reason: :no_work)
+      Legion::Settings.with_overlay(gaia: { learning: { pursue_goals: false } }) do
+        expect(report(project: 'north').dig(:activity, :work)).to include(reason: :disabled)
+      end
+      limits = { executive: { goal_management: { min_explicit_confidence: 1.0 } } }
+      Legion::Settings.with_overlay(extensions: { agentic: limits }) do
+        expect(report(project: 'north').dig(:activity, :work)).to include(reason: :no_work)
+      end
+      restart
+      expect(report(project: 'north').dig(:activity, :work)).to include(waiting)
+      target = report(project: 'north').fetch(:hypotheses).find { |row| row[:value].include?('irrigation') }
+      receipt = Legion::Gaia.record_concept_feedback(identity: person, project: 'north', concept_id: target.fetch(:id),
+                                                     outcome: 'confirmed', evidence_id: 'season-choice')
+      expect(receipt).to include(recorded: true)
+      expect(report(project: 'north').dig(:activity, :work)).to include(status: :eligible, reason: :due,
+                                                                        active_goals: 1)
+    end
+  end
+
   it 'includes related goals in both extensions’ final prior cap without inventing a unique antecedent' do
     teach
     store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)

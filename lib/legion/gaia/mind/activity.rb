@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'time'
+require 'legion/extensions/agentic/executive/settings'
 require 'legion/extensions/agentic/language/partner_signals'
+require 'legion/extensions/agentic/memory/settings'
 require 'legion/extensions/tick/helpers/timing'
 require 'legion/gaia/mind/goal_jobs'
 require 'legion/gaia/mind/preparation'
@@ -18,7 +20,7 @@ module Legion
 
         private
 
-        def activity_for(identity:, state:, profile:, report:, runtime:, **)
+        def activity_for(identity:, state:, profile:, report:, runtime:, selection_wait: nil, **)
           context = profile.context
           key = context[:key]
           live = runtime ? runtime.call(identity: identity, context_key: key) : {}
@@ -31,7 +33,7 @@ module Legion
           learning = profile.partnership.learning_goal(report: report) unless held || live[:disabled]
           {
             dream: dream_activity(context: context, schedule: schedule, view: view, live: live),
-            work: work_activity(context: context, state: state, report: report, live: live),
+            work: work_activity(context:, state:, report:, live:, selection_wait:),
             learning_goal: learning
           }.compact
         end
@@ -79,11 +81,11 @@ module Legion
           %i[eligible due]
         end
 
-        def work_activity(context:, state:, report:, live:)
+        def work_activity(context:, state:, report:, live:, selection_wait:)
           operation = context[:goal_operation]
           retry_at = Legion::Gaia::Mind::GoalJobs.retry_at(store: @store, state: state, context: context,
                                                            now: Time.now.to_i)
-          status, reason = work_wait(context: context, operation: operation, live: live, retry_at: retry_at)
+          status, reason = work_wait(context:, operation:, live:, retry_at:, report:, selection_wait:)
           active = (report[:goals] + report[:pursuits]).count do |goal|
             goal[:status] == 'active' && !goal[:paused] && !goal[:forget_pending]
           end
@@ -117,7 +119,7 @@ module Legion
           fields
         end
 
-        def work_wait(context:, operation:, live:, retry_at:)
+        def work_wait(context:, operation:, live:, retry_at:, report:, selection_wait:)
           return %i[waiting confirmation_required] if live[:held]
           return %i[inactive disabled] if live[:disabled] || live[:pursue] == false
 
@@ -129,11 +131,30 @@ module Legion
 
           return %i[eligible release_check] if context[:pending_release_check]
           return %i[eligible preparation] if context[:pending]
-          return %i[inactive no_work] unless context[:work_due]
+          return unselected_work(report:, selection_wait:) unless context[:work_due]
           return %i[waiting backoff] if context[:work_due] > Time.now.to_i
           return %i[waiting provider_unavailable] if live[:offline]
 
           %i[eligible due]
+        end
+
+        # Executive reports a full queue only if another eligible need is
+        # waiting. Memory identifies conflicting values before a need can
+        # reach Executive. Only report a conflict that could hold up work.
+        def unselected_work(report:, selection_wait:)
+          return %i[waiting ready_queue_full] if selection_wait == :ready_queue_full
+
+          candidates = report.fetch(:hypotheses)
+          return %i[inactive no_work] if candidates.empty?
+
+          memory = Legion::Extensions::Agentic::Memory.settings[:partner_knowledge]
+          goals = Legion::Extensions::Agentic::Executive.settings[:goal_management]
+          minimum = [memory[:direct_threshold], goals[:min_explicit_confidence]].max
+          conflict = candidates.any? do |row|
+            row[:kind] == 'need' && row[:reason] == 'conflicting_values' && row[:source] == 'explicit' &&
+              row[:confidence] >= minimum && !row[:paused] && !row[:forget_pending]
+          end
+          conflict ? %i[waiting conflicting_needs] : %i[inactive no_work]
         end
       end
     end

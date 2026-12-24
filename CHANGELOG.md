@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.13] - 2026-12-24
+
+### Fixed
+- Show when another supported request is waiting for a draft review slot or when explicit needs conflict. Reading the status does not start work, change evidence or create a due time.
+
 ## [0.13.12] - 2026-12-24
 
 ### Added

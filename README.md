@@ -421,6 +421,18 @@ counts of authorized references and typed preferences. `activity.dream` and
 `activity.work` show timing, status, waiting reasons and the last outcome.
 Dream status also includes the review count.
 
+When work has no due time, the owner can distinguish two reasons for
+waiting in `activity.work`.
+
+| Reason | What the owner can do |
+| --- | --- |
+| `ready_queue_full` | Another supported request is waiting because the number of drafts awaiting feedback has reached `extensions.agentic.executive.goal_management.max_waiting`. Review an existing draft and record an outcome to free a slot. |
+| `conflicting_needs` | Two descriptions of the same subject conflict in the current scope. Inspect the concepts and confirm the one that represents the intended work. |
+
+The status read leaves the work queue and evidence unchanged. A ready
+draft alone does not imply another request is waiting. If nothing else
+is pending, the reason remains `no_work`.
+
 If Dispatch queues a goal but the worker rejects it before the runner starts,
 `activity.work` reports `waiting`, the reason `backoff`, the last outcome
 `rejected` and a UTC `next_due_at`. The same work waits 60 seconds by default.
@@ -960,7 +972,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.12
+### Minimum companion versions for 0.13.13
 
 | Provider | Supported behavior |
 |----------|--------------------|
@@ -971,7 +983,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.36`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.13`, `lex-agentic-homeostasis 0.1.12` | Goal selection, work formats, stage research, required challenges, owner review, recovery and backoff |
+| `lex-agentic-executive 0.2.14`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |

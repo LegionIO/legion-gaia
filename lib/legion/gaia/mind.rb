@@ -130,8 +130,11 @@ module Legion
         profile = experience(state, project)
         return { available: false, reason: :project_capacity } unless profile
 
-        summary = profile.report(seeds: seeds).merge(profile.partnership.report(check_sources: true))
-        count = reference_count(scope: profile.partnership.reference_scope, owner: state[:owner])
+        selection_wait = nil
+        partner = profile.partnership
+        summary = profile.report(seeds: seeds)
+        summary.merge!(partner.report(check_sources: true) { |reason:, **| selection_wait = reason })
+        count = reference_count(scope: partner.reference_scope, owner: state[:owner])
         summary[:bootstrap] = { scope: :relationship, references: count, preferences: seeds.size }
         if conversation_id && @registry
           summary[:pending_actions] = @registry.pending_actions(
@@ -143,8 +146,7 @@ module Legion
           "[gaia] action=mind_report scope=#{profile.context[:key]} observations=#{summary[:observations]} " \
             "goals=#{summary[:goals].size} concepts=#{summary[:concepts].size} references=#{count}"
         end
-        summary.merge(activity: activity_for(identity: identity, state: state, profile: profile, report: summary,
-                                             runtime: runtime))
+        summary.merge(activity: activity_for(identity:, state:, profile:, report: summary, runtime:, selection_wait:))
       end
 
       def partner_scope(identity:, **)

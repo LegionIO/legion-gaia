@@ -133,9 +133,9 @@ module Legion
                                             reference_scope: reference_scope)
         end
 
-        def report(check_sources: false, **)
+        def report(check_sources: false, **, &on_wait)
           evidence = knowledge
-          records = @context[:pursuit] ? initiative.goals : []
+          records = @context[:pursuit] ? initiative.goals(on_wait:) : []
           records = screen_sources(records: records, requested: check_sources ? nil : [])
           { concepts: mark_pending(evidence[:facts]), hypotheses: mark_pending(evidence[:hypotheses]),
             pursuits: mark_pending(records), understanding: @context[:understanding],
