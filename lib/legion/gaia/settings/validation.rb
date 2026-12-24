@@ -97,6 +97,8 @@ module Legion
            pursue_goals ask_for_confirmation show_milestones].each do |key|
           raise ArgumentError, "gaia.learning.#{key} must be boolean" unless [true, false].include?(policy[key])
         end
+        limits!(policy, conversation_thinking_budget: 1..) unless policy[:conversation_thinking_budget].nil?
+
         fraction!(policy, :turn_salience)
         fraction!(policy, :route_salience)
         limits!(policy[:follow_up], max_threads: 1..MIND_RECORD_LIMIT, max_episodes: 1..MIND_RECORD_LIMIT)

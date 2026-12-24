@@ -56,6 +56,21 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
     calls.each { |call| expect(call).not_to have_key(:max_tokens) }
   end
 
+  it 'limits the conversation thinking budget to the two human service stages' do
+    policy = { learning: { conversation_thinking: true, conversation_thinking_budget: 333 } }
+    Legion::Settings.with_overlay(gaia: policy) do
+      %i[interpretation review].each do |stage|
+        described_class.ask(request:, stage:, conversation_id: 'human')
+      end
+      described_class.ask(request:)
+      %w[plan work verify].each { |stage| described_class.ask(request: request.merge(input: { stage: })) }
+    end
+    expect(calls.first(2)).to all(include(thinking: { enabled: true, budget: 333 }))
+    calls.first(2).each { |call| expect(call).not_to have_key(:max_tokens) }
+    expect(calls[2]).to include(thinking: { enabled: false }, max_tokens: 384)
+    calls.last(3).each { |call| expect(call).not_to have_key(:thinking) }
+  end
+
   %w[plan verify].each do |phase|
     it "accepts a fresh #{phase} lookup and excludes earlier exchanges from another phase" do
       prompt = { role: :user, content: Legion::JSON.dump({ stage: 'research', phase: phase }) }

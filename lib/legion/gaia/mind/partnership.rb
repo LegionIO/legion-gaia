@@ -75,13 +75,18 @@ module Legion
             epoch: @state[:history_epoch] || @state[:generation] }.freeze
         end
 
-        # Human edits invalidate an extraction in flight. A tick updating
-        # unrelated personality statistics does not invalidate the utterance.
-        def revision(knowledge: @context[:knowledge], **)
-          @store.digest(parts: [@scope, knowledge, @context[:preferences], @context[:pending_removals],
-                                @context[:question], @context[:reference_choice], @context[:clarifications],
-                                @context[:reference_epoch], @context[:suspended_removals],
-                                @context[:clarification_interest]])
+        # Every edit to shared evidence invalidates a pending interpretation.
+        # A mention in a different conversation changes only its referents
+        # and replay markers. Keep the full history for owner-wide reviews.
+        def revision(knowledge: @context[:knowledge], conversation: nil, **)
+          if conversation && knowledge
+            episodes = knowledge.fetch(:episodes).select { |row| row[:conversation] == conversation }
+            knowledge = knowledge.except(:seen).merge(episodes:)
+          end
+
+          decisions = @context.values_at(:preferences, :pending_removals, :question, :reference_choice, :clarifications,
+                                         :reference_epoch, :suspended_removals, :clarification_interest)
+          @store.digest(parts: [@scope, knowledge, *decisions])
         end
 
         def prior(conversation:, content:, **)
@@ -135,11 +140,8 @@ module Legion
 
           selected = initiative.select_work(imprint: imprint)
           revision = eligibility_revision
-          if revision
-            @context[:eligibility_revision] = revision
-          else
-            @context.delete(:eligibility_revision)
-          end
+          @context[:eligibility_revision] = revision if revision
+          @context.delete(:eligibility_revision) unless revision
           selected
         end
 

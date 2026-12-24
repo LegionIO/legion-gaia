@@ -213,6 +213,15 @@ debate disabled. The provider handles the current answer using its own
 request settings. `gaia.learning.conversation_thinking` controls optional
 thinking for interpretation and review only and defaults to `false`.
 
+With thinking enabled, `gaia.learning.conversation_thinking_budget` can
+request a positive integer number of thinking tokens per interpretation
+and review. For example, `1024` requests that budget for each call.
+Leave it unset to keep the provider default. The setting does not change
+the answer, goal research or context limits. Provider support determines
+whether the requested budget is enforced. Compare `requested_thinking_budget`
+on the call with `thinking_tokens` and `stop_reason` on its result. An
+incomplete reply cannot authorize a change.
+
 ### How a follow-up changes the next answer
 
 Suppose the person asks which release check to run first. GAIA can now
@@ -884,7 +893,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.8
+### Minimum companion versions for 0.13.9
 
 | Provider | Supported behavior |
 |----------|--------------------|
@@ -987,6 +996,7 @@ gaia:
     understand_conversations: true
     wait_for_interpretation: false
     conversation_thinking: false
+    conversation_thinking_budget: null
     pursue_goals: true
     ask_for_confirmation: true
     show_milestones: true

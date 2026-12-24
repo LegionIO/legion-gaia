@@ -20,12 +20,31 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
     allow(described_class.log).to receive(:unknown) { |message = nil, **, &block| events << (message || block.call) }
   end
 
-  def observe(understand: true)
-    Legion::Settings.with_overlay(gaia: { learning: { understand_conversations: understand,
-                                                      wait_for_interpretation: true } }) do
+  def observe(understand: true, **options)
+    learning = { understand_conversations: understand, wait_for_interpretation: true, **options }
+    Legion::Settings.with_overlay(gaia: { learning: learning }) do
       Legion::Gaia.observe_turn(identity: person, content:, conversation_id: 'dialogue', exchange_id: 'question',
                                 event_key: Digest::SHA256.hexdigest('synthetic turn'))
     end
+  end
+
+  it 'does not enable thinking just because a budget is configured' do
+    expect(Legion::LLM).to receive(:structured).once do |thinking:, **|
+      expect(thinking).to eq(enabled: false)
+      { valid: true, data: empty }
+    end
+    expect(observe(conversation_thinking_budget: 1024)).to include(interpreted: true)
+    expect(events.first).to include('thinking=false', 'requested_thinking_budget=unset')
+  end
+
+  it 'leaves the provider budget unset unless the operator supplies one' do
+    expect(Legion::Settings[:gaia][:learning][:conversation_thinking_budget]).to be_nil
+    expect(Legion::LLM).to receive(:structured).once do |thinking:, **|
+      expect(thinking).to eq(enabled: true)
+      { valid: true, data: empty }
+    end
+    expect(observe(conversation_thinking: true)).to include(interpreted: true)
+    expect(events.first).to include('thinking=true', 'requested_thinking_budget=unset')
   end
 
   it 'separates the host setting, the last submission, its returned bytes and its measured cache counters' do
@@ -60,6 +79,35 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
         { valid: true, data: empty.merge(preferences: [preference]) }, { valid: false }
       )
       expect(observe).to include(observed: true, interpreted: false, interpretation_status: :partial)
+    end
+  end
+
+  context 'with a thinking budget and a truncated service reply' do
+    let(:content) { 'Prefiero respuestas breves.' }
+
+    %i[interpretation review].each do |stage|
+      it "reports an interrupted #{stage} once and gives no preference credit" do
+        preferences = [{ domain: 'verbosity', value: 'concise', task: '', operation: 'set',
+                         scope: 'standing', evidence: content }]
+        expected_calls = stage == :review ? 2 : 1
+        expect(Legion::LLM).to receive(:structured).exactly(expected_calls).times do |messages:, thinking:, **options|
+          expect(thinking).to eq(enabled: true, budget: 1024)
+          expect(options).not_to have_key(:max_tokens)
+          if stage == :review && !Legion::JSON.load(messages.last[:content])[:candidates]
+            { valid: true, data: empty.merge(preferences:) }
+          else
+            { valid: false, metadata: { stop: { reason: :max_tokens }, tokens: { thinking: 1000 } } }
+          end
+        end
+        result = observe(conversation_thinking: true, conversation_thinking_budget: 1024)
+        expect(result).to include(observed: true, learned: false, interpreted: false, evidence_changes: [],
+                                  interpretation_status: stage == :review ? :partial : :offline)
+        expect(report[:preferences]).to be_empty
+        expect(events.size).to eq(expected_calls * 2)
+        expect(events.last(2).first).to include("operation=#{stage}", 'requested_thinking_budget=1024')
+        expect(events.last).to include('status=invalid_output', 'success=false', 'stop_reason=max_tokens',
+                                       'thinking_tokens=1000')
+      end
     end
   end
 

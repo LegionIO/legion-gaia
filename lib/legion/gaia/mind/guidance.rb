@@ -51,7 +51,8 @@ module Legion
                                                        references: method(:references_for))
           seeds = mesh_preferences(identity)
           partner = profile.partnership
-          evidence = partner.recalled(turn: turn, conversation: turn&.dig(:conversation))
+          conversation, task, deferred = turn&.values_at(:conversation, :domain, :interpretation_revision)
+          evidence = partner.recalled(turn:, conversation:)
           resolved = profile.resolve_preferences(turn: turn, seeds: seeds, recall: evidence[:recall])
           preferences = resolved[:preferences]
           items = answer_context(turn, resolved[:recall], evidence[:artifacts])
@@ -67,9 +68,8 @@ module Legion
           items << prompt if prompt
           baseline = @standing_profile.project(store: @store, state:, profile:, conversation_id:, exchange_id:, turn:,
                                                seeds:, artifacts: evidence[:artifacts])
-          { **baseline, scope: key, dialogue_scope: dialogue, revision: partner.revision,
-                        deferred: turn&.dig(:interpretation_revision),
-                        task: turn&.dig(:domain), preferences: as_slots(preferences, identity), items: items,
+          { **baseline, scope: key, dialogue_scope: dialogue, revision: partner.revision(conversation:),
+                        deferred:, task:, preferences: as_slots(preferences, identity), items:,
                         standing: as_slots(baseline[:standing], identity),
                         **directions_for(profile, turn, preferences, baseline) }
         end

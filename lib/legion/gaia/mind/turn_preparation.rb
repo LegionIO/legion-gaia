@@ -92,7 +92,7 @@ module Legion
           )
           immediate = immediate_interpretation?(reader:, params:, previous_response:, recent:, identity:, profile:,
                                                 state:)
-          view = { reader: reader, revision: partner.revision, conversation: thread, immediate: immediate }
+          view = { reader:, revision: partner.revision(conversation: thread), conversation: thread, immediate: }
           view[:dialogue_anchor] = anchor if recent&.any?
           view
         end

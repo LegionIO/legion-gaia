@@ -97,7 +97,7 @@ module Legion
         # context. Inherited defaults and pending withdrawals are not targets.
         def revocable_preference?(turn:, receipt:, token:, **)
           return false unless receipt[:preferences] == [] && receipt[:signals] == []
-          return false unless receipt[:revision] == partnership.revision
+          return false unless receipt[:revision] == partnership.revision(conversation: receipt[:conversation])
           return false unless standalone_revocation?(turn: turn)
 
           preference = turn[:preferences].first

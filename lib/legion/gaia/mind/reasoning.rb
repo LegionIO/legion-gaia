@@ -31,11 +31,9 @@ module Legion
           def ask(request:, stage: nil, conversation_id: nil, exchange_id: nil, **)
             return { success: false, reason: :unavailable } unless request && enabled?
 
-            input = request.fetch(:input)
-            system = request.fetch(:system)
-            schema = request.fetch(:schema)
+            input, system, schema = request.fetch_values(:input, :system, :schema)
             operation = stage || input[:stage] || :goal
-            history, options = exchange(request: request, stage: stage, conversation_id: conversation_id)
+            history, options = exchange(request:, stage:, conversation_id:)
             conversation_id = options[:conversation_id]
             context = "stage=#{operation} conversation_id=#{conversation_id} exchange_id=#{exchange_id}"
             message = Legion::JSON.dump(input)
@@ -88,7 +86,8 @@ module Legion
               "prior_items=#{Array(input[:prior]).size} tool_sources=#{sources} " \
               "available=#{Array(input[:available]).size} " \
               "configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]} " \
-              "max_tokens=#{options[:max_tokens] || :default} thinking=#{thinking}"
+              "max_tokens=#{options[:max_tokens] || :default} thinking=#{thinking} " \
+              "requested_thinking_budget=#{options.dig(:thinking, :budget) || :unset}"
           end
           private :request_details
 
@@ -137,7 +136,10 @@ module Legion
           def exchange(request:, stage:, conversation_id:, **)
             options = { conversation_id: conversation_id }.compact
             if stage
-              options[:thinking] = { enabled: Legion::Settings[:gaia][:learning][:conversation_thinking] }
+              policy = Legion::Settings[:gaia][:learning]
+              enabled = policy.fetch(:conversation_thinking)
+              active = enabled && %w[interpretation review].include?(stage.to_s)
+              options[:thinking] = { enabled:, budget: active ? policy[:conversation_thinking_budget] : nil }.compact
               return [[], options]
             end
             input = request.fetch(:input)
@@ -242,8 +244,7 @@ module Legion
             view.slice(:policy, :revision, :conversation, :dialogue_anchor)
                 .merge(status: status, reason: proof&.dig(:reason), turn: turn)
           rescue Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn,
-                                operation: 'gaia.mind.interpret')
+            handle_exception(e, level: :warn, operation: 'gaia.mind.interpret')
             { status: :offline }
           end
         end

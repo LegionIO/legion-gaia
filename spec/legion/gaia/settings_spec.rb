@@ -1,7 +1,27 @@
 # frozen_string_literal: true
 
+require 'tmpdir'
+
 RSpec.describe Legion::Gaia::Settings do
   describe 'registered defaults and validation' do
+    it 'preserves an explicit integer reasoning budget when merging host files and GAIA defaults' do
+      loader = Legion::Settings::Loader.new
+      Dir.mktmpdir('gaia-settings') do |directory|
+        learning = { wait_for_interpretation: true, conversation_thinking: true }
+        budget = { conversation_thinking_budget: 1024 }
+        File.write(File.join(directory, '10-learning.json'), Legion::JSON.dump({ gaia: { learning: } }))
+        File.write(File.join(directory, '20-budget.json'), Legion::JSON.dump({ gaia: { learning: budget } }))
+        loader.load_directory(directory)
+      end
+      loader.load_module_settings(gaia: described_class.default)
+      values = loader.settings.fetch(:gaia)
+      described_class.normalize!(values:)
+      learning = values.fetch(:learning)
+      expect(learning).to include(wait_for_interpretation: true, conversation_thinking: true,
+                                  understand_conversations: true, conversation_thinking_budget: 1024)
+      expect(learning[:conversation_thinking_budget]).to be_an(Integer).and be_positive
+    end
+
     it 'merges learning and behavior settings independently on each read' do
       policy = { learning: { evidence: { min_attempts: 3 } }, behavior: { min_confirmations: 5 } }
       Legion::Settings.with_overlay(gaia: policy) do
@@ -42,6 +62,11 @@ RSpec.describe Legion::Gaia::Settings do
     it 'rejects invalid policies before a decision can treat missing limits as permissive' do
       invalid = [
         { learning: { conversation_thinking: 'auto' } },
+        { learning: { conversation_thinking_budget: 0 } },
+        { learning: { conversation_thinking_budget: -1 } },
+        { learning: { conversation_thinking_budget: false } },
+        { learning: { conversation_thinking_budget: 2.5 } },
+        { learning: { conversation_thinking_budget: '1024' } },
         { learning: { wait_for_interpretation: 'yes' } },
         { tick: false }, { tick: { signal_capacity: 0 } }, { tick: { signal_capacity: 1001 } },
         { tick: { history_capacity: 1.5 } }, { tick: { history_limit: nil } },

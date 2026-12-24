@@ -207,7 +207,7 @@ module Legion
           return true if anchor && anchor != partner.dialogue_anchor(conversation: thread)
           return false unless view && %i[interpreted partial].include?(view[:status])
 
-          view[:conversation] != thread || partner.revision != view[:revision] ||
+          view[:conversation] != thread || partner.revision(conversation: thread) != view[:revision] ||
             !Legion::Extensions::Extinction::Containment.allowed?(agent_id: @agent_id, capability: :reason,
                                                                   revision: view[:policy])
         end

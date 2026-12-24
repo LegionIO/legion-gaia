@@ -86,7 +86,7 @@ module Legion
           return false unless interpretation&.dig(:status) == :queued
 
           current = interpretation[:conversation] == conversation && interpretation[:policy] &&
-                    interpretation[:revision] == profile.partnership.revision
+                    interpretation[:revision] == profile.partnership.revision(conversation:)
           log.warn('[gaia] action=stage_interpretation status=rejected reason=stale_view') unless current
           current
         end
@@ -111,7 +111,7 @@ module Legion
         # each new decision, including reversals, in recent_ids. Other evidence
         # can arrive before it earns an agenda entry, so bind its latest IDs too.
         def interpretation_revision(state:, profile:, key:, token:, observations:,
-                                    revision: profile.partnership.revision)
+                                    revision: profile.partnership.revision(conversation: key[:conversation]))
           context = profile.context
           events = %i[choices episodes outcomes release_measurements].map { |field| context.dig(field, -1, :id) }
           @store.digest(parts: [state[:owner], state[:generation], context[:key], context[:work_epoch],

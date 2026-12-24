@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.9] - 2026-12-24
+
+### Added
+- Let operators request a thinking token budget for conversation interpretation and review. Leave the provider default in place when no budget is set. Report the request separately from measured token use.
+
+### Fixed
+- Keep concurrent interpretations and delivery checks valid when another conversation only mentions an existing fact. Continue to reject changed evidence or a new reference in the active conversation.
+- Keep exception logging within the test that emitted it, so an earlier failure cannot interfere with the next test.
+
 ## [0.13.8] - 2026-12-24
 
 ### Added
