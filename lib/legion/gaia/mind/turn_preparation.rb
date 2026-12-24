@@ -10,6 +10,13 @@ module Legion
       module TurnPreparation
         include Legion::Logging::Helper
 
+        def self.host_context(metadata:, channel_id:, previous_response:, **)
+          context = metadata.slice(:advisory_id, :response_exchange_id, :domain, :corrected_constraint, :event_key)
+          cold = block_given? && metadata[:cold_human] == true && channel_id.to_s == 'api' && previous_response.nil?
+          context[:cold_human] = true if cold
+          context
+        end
+
         def prepare_turn(frame:, identity:, conversation:, exchange:, previous_response: nil, **, &)
           params = frame.metadata
           unless valid_turn?(identity, conversation, exchange, params[:project])
@@ -102,11 +109,13 @@ module Legion
 
         # Only the host can supply dialogue, and only for human turns we already
         # admitted here. The cache contains input digests, never a second transcript.
-        def recent_dialogue(state:, thread:, params:, limits:, anchor:, **)
+        def recent_dialogue(state:, thread:, params:, limits:, anchor:, **, &)
           count, bytes = limits.values_at(:max_recent_messages, :max_recent_bytes)
           if anchor && count.positive? && bytes.positive?
-            previous = admitted_inputs(state: state, thread: thread,
-                                       count: count)
+            previous = admitted_inputs(state:, thread:, count:)
+            if previous.empty? && params[:cold_human] == true
+              return resume_human(state:, thread:, params:, anchor:, bytes:, &)
+            end
           end
           requested = previous && previous.first&.dig(:input_id) == anchor[:input_id]
           rows = requested ? yield(max_messages: count, max_bytes: bytes) : []
@@ -122,6 +131,59 @@ module Legion
               "max_messages=#{count} max_bytes=#{bytes}"
           end
           accepted
+        end
+
+        # Bind the latest admitted API input to the existing conversation
+        # marker. A correction or replacement invalidates this proof.
+        def remember_human!(profile:, state:, turn:, metadata:, retry_digest:, interpretation:, receipt:, **)
+          return unless retry_digest && metadata[:cold_human] == true && metadata[:channel_id].to_s == 'api'
+          return unless %i[interpreted queued partial].include?(interpretation&.dig(:status))
+          return if receipt[:history_changed] || turn[:withdrawal] || turn[:reaction] || turn[:clarification]
+
+          limits = Legion::Settings[:extensions][:agentic][:language][:partner]
+          return unless limits[:max_recent_messages].positive? && limits[:max_recent_bytes].positive?
+
+          row = profile.context.fetch(:last_inputs).last
+          thread = row[:conversation]
+          anchor = profile.partnership.dialogue_anchor(conversation: thread)
+          row[:human_proof] = human_proof(state:, thread:, anchor:, digest: retry_digest)
+        end
+
+        def human_proof(state:, thread:, anchor:, digest:, **)
+          @store.digest(parts: ['admitted_human', state[:owner], state[:generation], thread,
+                                *anchor.values_at(:scope, :input_id, :work_epoch, :epoch), digest])
+        end
+
+        # A client-supplied assistant message is never vouched for by an
+        # admitted human input. A resumed conversation may supply one human only.
+        def resume_human(state:, thread:, params:, anchor:, bytes:, **)
+          context = state[:contexts].find { |row| row[:key] == anchor[:scope] }
+          prior = context[:last_inputs].find { |row| row[:conversation] == thread && row[:id] == anchor[:input_id] }
+          return [] unless prior && prior[:human_proof]
+
+          offered = yield(cold_human: true, max_messages: 1, max_bytes: bytes)
+          text = proposed_human(rows: offered, bytes:)
+          if text
+            digest = @store.digest(parts: [params[:project], text])
+            matched = prior[:human_proof] == human_proof(state:, thread:, anchor:, digest:)
+          end
+          log.debug(conv_id: params[:conversation_id], exchange_id: params[:exchange_id]) do
+            "[gaia] action=dialogue_context source=verified_human_only matched=#{matched ? 1 : 0}"
+          end
+          matched ? [{ role: :user, content: text }] : []
+        end
+
+        def proposed_human(rows:, bytes:, **)
+          return unless rows.is_a?(Array) && rows.size == 1
+
+          row = rows.first
+          return unless row.is_a?(Hash) && row.size == 2 && row[:role] == :user
+
+          text = row[:content]
+          return unless text.is_a?(String) && text.bytesize.between?(1, bytes) && text.valid_encoding?
+          return unless [Encoding::US_ASCII, Encoding::UTF_8].include?(text.encoding)
+
+          text.dup.freeze
         end
 
         def admitted_inputs(state:, thread:, count:, **)

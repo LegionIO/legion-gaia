@@ -67,7 +67,9 @@ module Legion
               next { recorded: false, reason: :stale_interpretation }
             end
 
-            record_interpretation!(profile: profile, token: token, key: key, result: interpretation, mode: mode)
+            applied = record_interpretation!(profile:, token:, key:, result: interpretation, mode:)
+            confirm_contact_clock!(state:, input:, profile:, applied:)
+            applied
           end
           if result[:recorded]
             cache_reviewed_prose(identity:, conversation_id:, exchange_id:, input:,
@@ -200,8 +202,7 @@ module Legion
           complete = result[:status] == :interpreted
           applied = { recorded: true, evidence_changes: [] }
           if complete || result.dig(:turn, :concepts)&.any?
-            applied = learn_interpretation(profile: profile, token: token, key: key,
-                                           insights: result[:turn], mode: mode, complete: complete)
+            applied = learn_interpretation(profile:, token:, key:, insights: result[:turn], mode:, complete:)
             return applied unless applied[:recorded]
           end
 

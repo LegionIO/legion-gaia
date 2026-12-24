@@ -18,6 +18,14 @@ RSpec.describe Legion::Gaia, 'idle dreams after restart' do
           IndividualityDemo.turn(person: 'reader', text: 'For releases, always check rollback first.', id: 'first')
           next
         end
+        if ARGV.first == 'admit'
+          result = Legion::Gaia.observe_turn(identity: 'reader', conversation_id: 'thread', exchange_id: 'first',
+                                             content: 'For releases, always check rollback first.')
+          raise 'no accepted work' unless result[:learned] && Legion::Gaia.sensory_buffer.size == 1
+          raise 'unexpected tick' unless Legion::Gaia.tick_count.zero?
+
+          next
+        end
 
         timing = { active_timeout: 0.000001, sentinel_to_dream_threshold: 0.000001, dream_idle_threshold: 0.000001 }
         Legion::Settings.with_overlay(extensions: { tick: timing }) do
@@ -128,11 +136,13 @@ RSpec.describe Legion::Gaia, 'idle dreams after restart' do
     expect(status).to be_success, "#{step} failed: #{error}"
   end
 
-  it 'resumes the learned clock once without new input and retains backoff in a third process' do
-    root = File.expand_path('../../../tmp', __dir__)
-    FileUtils.mkdir_p(root)
-    Dir.mktmpdir('dream-restart-', root) do |directory|
-      %w[learn resume backoff].each { |step| run_worker(directory: directory, step: step) }
+  %w[admit learn].each do |initial|
+    it "resumes once after #{initial} without new input and retains backoff in a third process" do
+      root = File.expand_path('../../../tmp', __dir__)
+      FileUtils.mkdir_p(root)
+      Dir.mktmpdir('dream-restart-', root) do |directory|
+        [initial, 'resume', 'backoff'].each { |step| run_worker(directory: directory, step: step) }
+      end
     end
   end
 

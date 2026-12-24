@@ -22,7 +22,8 @@ are examples for comparison only.
 | Another Friday starts badly. | A possible recurring problem appears as a hypothesis. Work has yet to start. |
 | The same person describes another missed check in a new conversation. | Independent evidence plus a separate review supports the earlier hypothesis. Self chooses an approach. |
 | The human is away. | Executive plans, writes and reviews the aid. The agent can resume between steps after a restart. |
-| After restart, “Salgo en cinco minutos para el ensayo de la orquesta. ¿Me dejo algo?” | The answer provider receives the checked list, including “¿Quién revisará las cañas del oboe hoy?” The question never mentions the oboe. |
+| After restart, “Salgo en cinco minutos para el ensayo de la orquesta. ¿Me dejo algo?” | The answer provider can use the inferred problem with oboe reeds. The complete checklist stays out of this turn. |
+| An extra synthetic control asks “Muéstrame la lista completa que preparaste para el ensayo de la orquesta.” | The answer provider now receives the exact verified checklist. This request was added separately from the original recording. |
 | The next question is about rice and mushrooms. | The provider receives no rehearsal material or stray verification reminder. |
 | The person asks GAIA to forget the reeds. | Use pauses immediately. Across a restart, another rehearsal question receives no held material. Only the authenticated owner can keep or delete it. |
 

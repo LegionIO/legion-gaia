@@ -108,10 +108,11 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
                                'max_tokens=384', 'history_messages=2', 'added=available')
       expect(last).to include("call_id=#{call_id}", 'success=false', 'status=invalid_output',
                               'stop_reason=max_tokens', 'input_tokens=2095', 'output_tokens=384',
-                              'thinking_tokens=374', 'total_tokens=2479', 'request_id=r-5',
+                              'thinking_tokens=374', 'total_tokens=2479', 'service_request_id=r-5',
                               'provider=fixture', 'instance=preferred', 'model=reasoning', 'result=none',
                               'service_conversation_id=service-3')
       expect(last).not_to include('proposed_action')
+      expect(last).not_to match(/\brequest_id=/)
       expect(messages.map(&:last)).to all(include(conv_id: conversation))
     end
 

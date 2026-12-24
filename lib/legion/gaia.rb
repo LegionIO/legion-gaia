@@ -135,9 +135,10 @@ module Legion
 
       # The host hands this local capability to Memory, never to event
       # payloads. Reopening the same agent creates a different generation.
-      def memory_snapshot_scope(**)
+      def memory_snapshot_scope(owner: nil, **)
         return unless started? && !router_mode? && !shutting_down? && @persistence_ready
         return unless @snapshot_generation && Legion::Gaia::Mind::Store.valid_id?(value: @agent_id)
+        return if owner && owner != @installation_owner
         return unless mind && private_capability?(capability: :learn)
         return unless Legion::Gaia::BondRegistry.lifecycle_ready?
 
@@ -847,6 +848,7 @@ module Legion
         unbind_goal_operations unless router_mode?
         unbind_dream_operations unless router_mode?
         @snapshot_generation = nil
+        @installation_owner = nil
         @mode = nil
         @mind = nil
         @mind_store = nil

@@ -9,7 +9,7 @@ companions = File.expand_path('.ci-dependencies', __dir__)
 {
   '..' => %w[legion-apollo legion-data legion-llm legion-mcp],
   '../extensions-ai' => %w[lex-llm],
-  '../extensions' => %w[lex-mesh lex-apollo lex-privatecore lex-knowledge],
+  '../extensions' => %w[lex-mesh lex-apollo lex-privatecore lex-knowledge lex-detect],
   '../extensions-agentic' => %w[lex-agentic-affect lex-agentic-attention lex-agentic-defense lex-agentic-executive
                                 lex-agentic-homeostasis lex-agentic-imagination lex-agentic-inference
                                 lex-agentic-integration lex-agentic-language lex-agentic-learning lex-agentic-memory

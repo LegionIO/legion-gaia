@@ -218,8 +218,26 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
     say(name: :leaving)
     expect(turns[:leaving][:human]).not_to include('oboe')
-    expect(items(name: :leaving).map { |item| item[:text] }.join).to include(examples[:work][:body])
+    implicit = items(name: :leaving)
+    expect(implicit).to include(include(kind: 'fact', text: include('cañas del oboe')))
+    expect(implicit).not_to include(include(kind: 'artifact'))
+    expect(Legion::JSON.dump(implicit)).not_to include(examples[:work][:title])
     expect(directives(id: 'leaving', thread: 'leaving').join).not_to include('oboe')
+    say(name: :checklist)
+    offer = advice(id: 'checklist', thread: 'checklist')
+    delivered = offer.fetch(:partner_context_items).select { |item| item[:kind] == 'artifact' }
+    expect(delivered).to contain_exactly(include(text: examples[:work].fetch_values(:title, :body).join("\n")))
+    expect(offer[:selected][:adjustments]).to include(
+      include(kind: 'artifact', goal_id: goal[:id], requested: true, lifetime: :turn, replayable: false)
+    )
+    projection = Legion::LLM::Inference::EnrichmentInjector.gaia_projection(
+      advisory: offer, identity: person, conversation_id: 'checklist', context_key: 'global'
+    )
+    text = delivered.first.fetch(:text)
+    expect(projection.fetch(:turn_block).text).to include('Prepared work.', text)
+    expect(projection[:content].to_s).not_to include(text)
+    expect(projection[:replay_block]&.text.to_s).not_to include(text)
+    expect(Array(projection[:turn_adjustment_ids])).not_to include(delivered.first[:id])
     say(name: :dinner)
     expect(requests.last[:prior]).to eq([])
     expect(items(name: :dinner)).to eq([])
@@ -228,7 +246,28 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
     stored = Legion::Data::Model::Local::Gaia::Mind.on(database: db).select_map(:snapshot).join
     turns.each_value { |record| expect(stored).not_to include(record[:human]) }
-    expect(report.dig(:understanding, :interpreted)).to eq(5)
+    expect(report.dig(:understanding, :interpreted)).to eq(6)
+  end
+
+  it 'uses one concrete check in place of the generic verification cue when review supports it' do
+    text = 'How can I verify the OMP deployment before release?'
+    check = 'Does the OMP deployment preserve the existing reader contract?'
+    focus = { kind: 'question', domain: 'release_review', focus: 'verification', scope: 'turn' }
+    turn = { domain: 'release_review', topic: 'OMP', cues: [], relevant_ids: [], concepts: [], preferences: [],
+             signals: [focus.merge(alternative: '', evidence: text)],
+             direction: { check:, countercheck: '', ref: '', evidence: text } }
+    votes = [{ group: 'signals', proposal: focus, supported: true },
+             { group: 'direction', proposal: { check: check }, supported: true }]
+    turns[:contract] = { human: text, interpretation: turn, checks: votes }
+    say(name: :contract)
+    expect(directives(id: 'contract', thread: 'contract')).to eq([check])
+    expect(requests.size).to eq(2)
+    votes.last[:supported] = false
+    say(name: :contract, thread: 'other', id: 'veto')
+    fallback = directives(id: 'veto', thread: 'other')
+    expect(fallback).to contain_exactly(include('Prioritize verification'))
+    expect(fallback.join).not_to include(check)
+    expect(report).to include(observations: 2, concepts: [], preferences: {})
   end
 
   it 'keeps a reused concept feedback ID local to its authenticated project' do
@@ -291,8 +330,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     finish_goal
     restart
     say(name: :return, thread: 'studio')
-    expect(items(name: :return, thread: 'studio').map { |item| item[:text] }.join)
-      .to include(studio[:first][:work][:title])
+    notes = items(name: :return, thread: 'studio').map { |item| item[:text] }.join
+    expect(notes).to include(studio[:table][:interpretation][:concepts].first[:value])
+    expect(notes).not_to include(studio[:first][:work][:title])
     examples.merge!(studio[:second])
     say(name: :list, thread: 'studio')
     revised = report.fetch(:selected_pursuit)
@@ -332,15 +372,15 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       teach
       finish_goal
       add_reference_turn(key: :feedback, text: 'La lista de cañas del oboe me ayudó mucho.', action: 'helpful')
-      say(name: :leaving)
-      receipt = acknowledge(name: :leaving, response_id: 'reply').fetch(:receipt)
+      say(name: :checklist)
+      receipt = acknowledge(name: :checklist, response_id: 'reply').fetch(:receipt)
       reference = field == :advisory_id ? receipt.fetch(:advisory_id) : receipt.fetch(:exchange_id)
       restart
-      say(name: :feedback, thread: 'leaving', id: 'mismatch', in_reply_to: 'reply', field => 'another')
+      say(name: :feedback, thread: 'checklist', id: 'mismatch', in_reply_to: 'reply', field => 'another')
       expect(report[:pursuits].first[:status]).to eq('ready')
-      say(name: :feedback, thread: 'leaving', id: 'answer', field => reference)
+      say(name: :feedback, thread: 'checklist', id: 'answer', field => reference)
       expect(report[:pursuits].first).to include(status: 'completed', outcome: 'helpful')
-      say(name: :feedback, thread: 'leaving', id: 'repeat', field => reference)
+      say(name: :feedback, thread: 'checklist', id: 'repeat', field => reference)
       expect(report[:pursuits].count { |goal| goal[:outcome] == 'helpful' }).to eq(1)
     end
   end
@@ -349,14 +389,18 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     teach
     finish_goal
     add_reference_turn(key: :feedback, text: 'La lista de cañas del oboe me ayudó mucho.', action: 'helpful')
-    say(name: :feedback, thread: 'leaving', in_reply_to: 'never-seen')
+    say(name: :feedback, thread: 'checklist', in_reply_to: 'never-seen')
     expect(report[:pursuits].first[:status]).to eq('ready')
     say(name: :leaving)
-    expect(acknowledge(name: :leaving, response_id: 'returned')).to include(recorded: true, durable: true)
+    expect(acknowledge(name: :leaving, response_id: 'only-background')).to include(durable: true)
+    say(name: :feedback, thread: 'leaving', id: 'indirect', in_reply_to: 'only-background')
+    expect(report[:pursuits].first[:status]).to eq('ready')
+    say(name: :checklist)
+    expect(acknowledge(name: :checklist, response_id: 'returned')).to include(recorded: true, durable: true)
     restart
     say(name: :feedback, thread: 'wrong', id: 'wrong', in_reply_to: 'returned')
     expect(report[:pursuits].first[:status]).to eq('ready')
-    say(name: :feedback, thread: 'leaving', id: 'thanks', in_reply_to: 'returned')
+    say(name: :feedback, thread: 'checklist', id: 'thanks', in_reply_to: 'returned')
     expect(report[:pursuits].first).to include(status: 'completed', outcome: 'helpful')
   end
 
@@ -840,8 +884,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
         .to eq(['During drafting, Knowledge found 1 matching passage.'])
       expect(Legion::JSON.dump(prompts)).not_to include(notes, decision[:research].first[:id])
       expect(report[:observations]).to eq(2)
-      say(name: :leaving)
-      expect(items(name: :leaving).map { |item| item[:text] }.join).to include(notes)
+      say(name: :checklist)
+      expect(items(name: :checklist).map { |item| item[:text] }.join).to include(notes)
       say(name: :dinner)
       expect(items(name: :dinner)).to be_empty
       expect(report[:observations]).to eq(4)
@@ -928,14 +972,14 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
   it 'withdraws prepared guidance and pending response links when the owner forgets the underlying work' do
     goal = teach
     finish_goal
-    say(name: :leaving)
-    expect(acknowledge(name: :leaving, response_id: 'prior')).to include(durable: true)
+    say(name: :checklist)
+    expect(acknowledge(name: :checklist, response_id: 'prior')).to include(durable: true)
     say(name: :return)
     proposal = advice(id: 'return', thread: 'return')
     args = { advisory_id: proposal.fetch(:advisory_id), identity: person, conversation_id: 'return',
              exchange_id: 'return', context_key: 'global' }
     expect(Legion::Gaia.advisory_current?(**args)).to be(true)
-    expect(Legion::Gaia.response_conversation(identity: person, response_id: 'prior')).to eq('leaving')
+    expect(Legion::Gaia.response_conversation(identity: person, response_id: 'prior')).to eq('checklist')
     expect(Legion::Gaia.record_goal_feedback(identity: person, goal_id: goal[:id], evidence_id: 'forget',
                                              outcome: 'forgotten', confirm: true)).to include(recorded: true)
     expect(Legion::Gaia.advisory_current?(**args)).to be(false)
@@ -947,7 +991,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       .to include(recorded: false, reason: :correlation_mismatch)
     restart
     expect(Legion::Gaia.response_conversation(identity: person, response_id: 'prior')).to be_nil
-    submit(text: 'That was helpful.', thread: 'leaving', in_reply_to: 'prior')
+    submit(text: 'That was helpful.', thread: 'checklist', in_reply_to: 'prior')
     expect(Legion::Gaia::ResponseAttribution.status_for(identity: person)).to include(pending: 1, completed: 0)
     expect(report[:pursuits]).to be_empty
   end
@@ -1186,11 +1230,25 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     it 'applies a withdrawal against existing evidence before the provider can reuse it' do
       teach
       finish_goal
+      store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+      markers = lambda do
+        rows = store.read(identity: person)[:contexts].flat_map { |row| row.fetch(:last_inputs, []) }
+        rows.filter_map { |row| row[:human_proof] }
+      end
+      earlier = http_turn.merge(content: 'How can I check the packing list?', conversation_id: 'earlier',
+                                exchange_id: 'first', event_key: Digest::SHA256.hexdigest('first'), cold_human: true)
+      Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: true } }) do
+        expect(Legion::Gaia.observe_turn(**earlier) { [] }).to include(interpreted: true)
+      end
+      expect(markers.call.size).to eq(1)
       requests.clear
-      expect(Legion::Gaia.observe_turn(**http_turn, content: turns[:withdraw][:human])).to include(interpreted: true)
+      removal = http_turn.merge(content: turns[:withdraw][:human], cold_human: true)
+      expect(Legion::Gaia.observe_turn(**removal) { [] }).to include(interpreted: true)
       expect(jobs).to be_empty
       expect(report[:concepts].first).to include(forget_pending: true)
       expect(report[:pursuits].first).to include(paused: true)
+      restart
+      expect(markers.call).to be_empty
     end
 
     it 'preserves a check on the original contact only and never turns it into durable evidence' do
@@ -1768,6 +1826,108 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     expect(Legion::Gaia.reference_evidence(identity: person, goal_id: goal[:id])[:matches]).to be_empty
   end
 
+  context 'with an optional local Detect checkpoint' do
+    let(:source) { Legion::Extensions::Detect::Helpers::ScanHistory }
+    let(:memory) { Legion::Extensions::Agentic::Memory::Trace }
+    let(:topic) { 'microsoft teams' }
+    let(:app) do
+      { name: 'Microsoft Teams', extensions: ['lex-microsoft_teams'], installed: { 'lex-microsoft_teams' => true },
+        matched_signals: ['private scan detail'] }
+    end
+
+    around do |example|
+      config = { detect: { enabled: true, memory_traces: true },
+                 agentic: { memory: { enabled: true, trace_store: :local, agent_id: 'default' } } }
+      Legion::Settings.with_overlay(extensions: config) { example.run }
+    end
+
+    before do
+      require 'legion/extensions/agentic/memory/trace/client'
+      require 'legion/extensions/detect/helpers/scan_history'
+      dir = Gem.loaded_specs.fetch('lex-detect').full_gem_path
+      path = File.join(dir, 'lib/legion/extensions/detect/local_migrations')
+      Legion::Data::Local.register_migrations(name: :detect, path: path)
+      expect(memory.bind_maintenance!(boot: Legion::Gaia.memory_snapshot_scope)).to be(true)
+      claim = { kind: 'need', topic: topic, value: 'Microsoft Teams readiness checklist for recurring meetings',
+                action: 'assert', scope: 'standing', ref: '', cues: %w[microsoft teams checklist], source: 'explicit',
+                confidence: 0.95, evidence: 'For each meeting, I need a short checklist to get Microsoft Teams ready.' }
+      turns[:meeting] = { human: claim[:evidence], interpretation: {
+        domain: 'general', topic: topic, cues: claim[:cues], relevant_ids: [],
+        preferences: [], signals: [], concepts: [claim]
+      } }
+    end
+
+    after { memory.bind_maintenance!(boot: nil) }
+
+    def installation_action(identity: person, **)
+      Legion::Gaia.decide(identity: identity, task: topic).fetch(:next_action)
+    end
+
+    it 'uses installation evidence only for a current operator, below the matching approved reference' do
+      source.record(results: [app])
+      expect(Legion::Gaia.bootstrap_owner(identity: person)).to include(success: true, observations: 0)
+      expect(report).to include(observations: 0, preferences: {}, pursuits: [])
+      say(name: :meeting)
+      say(name: :meeting, user: 'other')
+      expect(installation_action).to eq(:verify_installation)
+      expect(installation_action(identity: 'other')).to eq(:prepare_locally)
+      Legion::Settings.with_overlay(extensions: { detect: { memory_traces: false } }) do
+        expect(installation_action).to eq(:prepare_locally)
+      end
+      text = 'Microsoft Teams. Check the approved readiness instructions.'
+      grant = Legion::Gaia.approve_reference(identity: person, content: text, approved: true,
+                                             sha256: Digest::SHA256.hexdigest(text))
+      expect(installation_action).to eq(:review_reference)
+      Legion::Gaia.revoke_reference!(identity: person, document_id: grant.fetch(:document_id))
+      expect(installation_action).to eq(:verify_installation)
+      restart
+      expect(memory.bind_maintenance!(boot: Legion::Gaia.memory_snapshot_scope)).to be(true)
+      expect(installation_action).to eq(:prepare_locally)
+      expect(Legion::Gaia.bootstrap_owner(identity: person)).to include(success: true)
+      expect(installation_action).to eq(:verify_installation)
+      source.record(results: [])
+      expect(installation_action).to eq(:prepare_locally)
+      expect(report).to include(observations: 1, preferences: {})
+      expect(Legion::JSON.dump([requests, report])).not_to include('lex-microsoft_teams', 'private scan detail')
+    end
+
+    it 'rejects an in-flight plan when removal and reinstall replace the supporting checkpoint' do
+      expect(Legion::Gaia.bootstrap_owner(identity: person)).to include(success: true)
+      say(name: :meeting)
+      source.record(results: [app])
+      expect(installation_action).to eq(:verify_installation)
+      goal = report.fetch(:selected_pursuit)
+      callbacks[:plan] = proc do
+        source.record(results: [])
+        source.record(results: [app])
+      end
+      expect(IndividualityDemo.idle_tick[:initiative]).to be_nil
+      expect(requests.last).to include(stage: 'plan')
+      expect(report[:selected_pursuit]).to include(id: goal[:id], stage: 'plan', attempts: 0)
+      expect(installation_action).to eq(:verify_installation)
+    end
+
+    it 'adds a readiness question only to an already admitted research stage' do
+      expect(Legion::Gaia.bootstrap_owner(identity: person)).to include(success: true)
+      say(name: :meeting)
+      source.record(results: [app])
+      store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+      input = { stage: 'work', need: report.fetch(:concepts).first, approach: 'checklist' }
+      claim = { operation_id: 'lease', context_revision: 'f' * 64, next_action: installation_action,
+                request: { input: input }, step: { stage: 'work' } }
+      context = Legion::Gaia::Mind::GoalContext
+      question = context.work_requirements(store:, claim:, research: true)
+      expect(question).to include(technical_question: include('configured'), technical_revision: 'f' * 64)
+      expect(question.keys).to contain_exactly(:technical_question, :technical_revision)
+      expect(Legion::JSON.dump(question)).not_to include('Microsoft Teams', 'lex-microsoft_teams',
+                                                         'private scan detail')
+      expect(context.work_requirements(store:, claim:, research: false)).to be_empty
+      source.record(results: [])
+      expect(context.work_requirements(store:, claim: claim.merge(next_action: installation_action), research: true))
+        .to be_empty
+    end
+  end
+
   context 'when several private plans are equally well supported' do
     before do
       needs = ['irrigation calendar', 'harvest inventory'].map do |topic|
@@ -1942,8 +2102,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(report[:pursuits].first[:artifact][:evidence_ids]).to eq(report[:concepts].first[:evidence_ids])
       expect(registry.messages).to be_empty
       restart
-      say(name: :leaving)
-      expect(items(name: :leaving).map { |item| item[:text] }.join).to include(other_check)
+      say(name: :checklist)
+      expect(items(name: :checklist).map { |item| item[:text] }.join).to include(other_check)
     end
 
     it 'preserves the ordinary review when Apollo has no matching sole expert' do

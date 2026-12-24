@@ -136,6 +136,7 @@ module Legion
 
         def rotate_dialogue!(token)
           @state[:history_epoch] = @store.digest(parts: ['dialogue', @state[:generation], token])
+          @state[:contexts].each { |scope| Array(scope[:last_inputs]).each { |row| row.delete(:human_proof) } }
           @context.delete(:dream_narrations)
           @context.delete(:domain_counts)
           initiative.invalidate!(token: token)
@@ -165,7 +166,7 @@ module Legion
 
         def valid_input?(row:)
           row.is_a?(Hash) && digest?(row[:id]) && digest?(row[:conversation]) &&
-            (!row.key?(:prompt_scope) || digest?(row[:prompt_scope]))
+            %i[prompt_scope human_proof].all? { |key| !row.key?(key) || digest?(row[key]) }
         end
 
         def valid_growth?

@@ -102,7 +102,7 @@ module Legion
             data = success ? outcome.fetch(:data) : {}
             usage = %i[input output thinking total].map { |key| "#{key}_tokens=#{tokens.fetch(key, :unreported)}" }
             "status=#{status} success=#{success} stop_reason=#{meta.dig(:stop, :reason) || :unreported} " \
-              "request_id=#{meta[:request_id]} service_conversation_id=#{meta[:conversation_id]} " \
+              "service_request_id=#{meta[:request_id]} service_conversation_id=#{meta[:conversation_id]} " \
               "provider=#{routing[:provider]} instance=#{routing[:instance]} " \
               "model=#{routing[:model] || result[:model]} " \
               "#{usage.join(' ')} result=#{data.empty? ? :none : data.keys.join(',')} #{proposals(input:, data:)}"

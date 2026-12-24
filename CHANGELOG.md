@@ -3,12 +3,17 @@
 ## [0.13.7] - 2026-12-24
 
 ### Changed
+- Use an installed integration as a reason to check readiness on an existing personal goal. A matching grant or live authorized capability still takes priority. No inventory text or permission is inferred.
+- Give a related answer the relevant human evidence. Include the complete verified draft only when the person asks for that work, with no replay on later turns. Requires `lex-agentic-language >= 0.1.26`.
+- Recover one exact prior human message on a supported replay after restart. Match the current owner, project, conversation and history without storing dialogue or importing an unverified assistant answer.
 - Let ordinary follow-ups use the Learning worker with verified recent dialogue. Keep corrections, withdrawals, open clarifications and delivered work feedback on the current response path. Requires `lex-agentic-language >= 0.1.25`.
 - Build the system profile from the established bond before admitting a new contact. Keep current requests, project evidence, corrections and single-turn checks in their own scope.
 - Let a screened verification question guide the current answer without recording a personal claim, issuing a tool or repeating it in history.
 - Report reasoning purpose and supplied context before dispatch and the terminal model, token counts, finish reason and outcome afterward.
 
 ### Fixed
+- Distinguish the model service request ID from the originating request in reasoning diagnostics.
+- Keep an eligible contact's original idle schedule if the process stops before the first heartbeat. Prevent delayed older signals from replacing a more recent contact.
 - On a confirmed retry of a delivered submission, recover only the current authorized profile and record no second receipt. Requires `legion-llm >= 0.16.90`.
 - Select research tools with thinking disabled so a small structured decision can return its complete action and question. Preserve conversation thinking, the ordinary goal stages and explicit output limits.
 - Keep a new or restated claim out of its own prior context. When a standing fact already appears in the profile, omit its duplicate from the turn.

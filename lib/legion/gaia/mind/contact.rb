@@ -93,15 +93,15 @@ module Legion
 
         # Retain the fields needed to recognize a repeated choice.
         # Only the local reader retains the prompt and the previous answer.
-        def interpretation_receipt(state:, profile:, token:, turn:, interpretation:)
+        def interpretation_receipt(state:, profile:, token:, turn:, interpretation:, metadata:)
           key = interpretation.slice(:policy, :revision, :conversation).merge(
             domain: turn[:domain],
             forecast: profile.pending_forecast,
             preferences: turn[:preferences].map { |item| item.slice(:domain, :scope, :task) },
             signals: turn[:signals].map { |item| item.slice(:domain, :focus, :scope) }
           )
-          revision = interpretation_revision(state: state, profile: profile, key: key, token: token,
-                                             observations: state[:observations])
+          key[:contact_clock] = contact_clock if clock_contact?(turn:, metadata:)
+          revision = interpretation_revision(state:, profile:, key:, token:, observations: state[:observations])
           key = ::Ractor.make_shareable(key, copy: true)
           key = key.merge(boot: Legion::Gaia.memory_snapshot_scope&.fetch(:generation)).freeze if @installation
           { interpretation_key: key, interpretation_revision: revision.freeze }
@@ -175,8 +175,7 @@ module Legion
                            interpretation:)
           identity, conversation_id, project = origin.values_at(:identity, :conversation, :project)
           turn = nil
-          result = @store.update(identity: identity, event: event, replay_key: metadata[:event_key],
-                                 retry_digest: retry_digest) do |state, token|
+          result = @store.update(identity:, event:, replay_key: metadata[:event_key], retry_digest:) do |state, token|
             prior = legacy_input(**origin, state: state)
             next prior if prior
 
@@ -194,7 +193,10 @@ module Legion
             evidence = profile.partner_evidence
             receipt = accept_turn(identity:, state:, profile:, token:, turn:, content:, conversation:, interpretation:,
                                   metadata:)
-            receipt.merge(evidence_changes: profile.evidence_changes(previous: evidence))
+            remember_human!(profile:, state:, turn:, metadata:, retry_digest:, interpretation:, receipt:)
+            changes = profile.evidence_changes(previous: evidence)
+            remember_contact_clock!(state:, turn:, metadata:, changes:)
+            receipt.merge(evidence_changes: changes)
           end
           [result, turn]
         end
@@ -210,13 +212,11 @@ module Legion
           status = profile.accept(turn: turn, token: token, conversation: conversation, awaiting_review: queued,
                                   received_at: metadata[:received_at])
           imprint = profile.imprint
-          record_contact!(identity: identity, state: state, profile: profile, token: token, metadata: metadata,
-                          imprint: imprint)
+          record_contact!(identity:, state:, profile:, token:, metadata:, imprint:)
           learn_conversation(profile, turn, token, conversation, interpretation, delivered)
           review_contact!(status: status, profile: profile, turn: turn, token: token, interpretation: interpretation)
-          answered = profile.partnership.onboard!(identity: identity, turn: turn, token: token,
-                                                  conversation: conversation, previous: previous,
-                                                  imprint: imprint, reply: metadata[:in_reply_to])
+          answered = profile.partnership.onboard!(identity:, turn:, token:, conversation:, previous:, imprint:,
+                                                  reply: metadata[:in_reply_to])
           status[:clarification_answered] = true if answered == true
           status.merge!(history_changed: true, history_scope: state[:history_epoch]) if state[:history_epoch] != epoch
           record_domain!(context: context, turn: turn, changed: status[:history_changed])
@@ -224,7 +224,7 @@ module Legion
                                                      context_key: scope, changed: status[:history_changed],
                                                      metadata: metadata)
           turn.merge!(key: scope, conversation: conversation, input_id: token, work_epoch: context[:work_epoch])
-          status.merge!(interpretation_receipt(state:, profile:, token:, turn:, interpretation:)) if queued
+          status.merge!(interpretation_receipt(state:, profile:, token:, turn:, interpretation:, metadata:)) if queued
           status.merge(imprint: imprint, scope: scope, reaction: turn[:reaction], dialogue_scope: dialogue,
                        generation: state[:generation], event_id: token,
                        interpreted: interpretation&.dig(:status) == :interpreted,

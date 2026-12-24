@@ -60,6 +60,7 @@ module Legion
           tick = with_mind(identity, {}, :learn) do |active|
             schedule = active.requested_dream_schedule(identity: identity, project: project,
                                                        runtime: method(:activity_runtime))
+            next { reason: :pending_input } if schedule[:reason] == :idle_threshold && !@sensory_buffer.empty?
             next schedule unless schedule[:reason] == :due
 
             prepare_requested_tick(identity: identity, operation: operation, **schedule)

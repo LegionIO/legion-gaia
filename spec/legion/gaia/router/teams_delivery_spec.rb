@@ -122,7 +122,7 @@ RSpec.describe Legion::Gaia::Router::TeamsDelivery do
     %i[planned drafted ready].each do |stage|
       expect(IndividualityDemo.idle_tick.dig(:initiative, :status)).to eq(stage)
     end
-    input = inbound(text: turns.fetch(:leaving).fetch(:human))
+    input = inbound(text: turns.fetch(:checklist).fetch(:human))
     offer = advice(id: 'question', thread: 'room')
     item = offer.fetch(:partner_context_items).find { |row| row[:kind] == 'artifact' }
     { content: item.fetch(:text), channel_id: :teams, in_reply_to: input.id, advisory_id: offer[:advisory_id],

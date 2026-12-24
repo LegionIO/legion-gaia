@@ -148,7 +148,7 @@ module Legion
           directions << suggestion if suggestion
           if turn
             decision = profile.decide(task: turn[:domain], turn: turn)
-            directions.unshift(priority_direction(profile, decision)) if decision[:focus]
+            directions.unshift(priority_direction(profile, decision, suggestion:)) if decision[:focus]
           end
           persistent = @standing_profile.directions(preferences: standing, types: PREFERENCE_TYPES, lifetime: :profile)
           limit = Legion::Settings[:gaia][:learning][:context][:max_directives]
@@ -184,8 +184,12 @@ module Legion
         def answer_context(turn, recall, artifacts)
           return [] unless turn && recall.any?
 
+          # A related need can explain what matters here. Only a grounded
+          # request for the specific work selects the entire verified draft.
+          requested = turn[:requested_goal_id]
+          work = artifacts.select { |goal| goal[:id] == requested && Array(turn[:relevant_ids]).include?(requested) }
           result = Legion::Extensions::Agentic::Integration::Helpers::AnswerContext.build(
-            turn: turn, recall: recall, artifacts: artifacts
+            turn: turn, recall: recall, artifacts: work
           )
           result[:items].select do |item|
             next false if item[:source_ids].include?(turn[:input_id])
@@ -231,13 +235,17 @@ module Legion
           { recorded: true, changed: result[:changed], outcome: kind }
         end
 
-        def priority_direction(profile, decision)
+        def priority_direction(profile, decision, suggestion:)
           focus = decision[:focus]
           label = Legion::Extensions::Agentic::Language::PartnerSignals::FOCI[focus]
           return unless label
 
           goal = decision[:goal]
           method = Legion::Gaia::Mind::Preparation::METHODS[decision[:method]]
+          # A concrete check already answers a generic verification cue.
+          # Retain learned methods and explicit priorities alongside it.
+          return if suggestion && focus == 'verification' && decision[:reason] == :current_request && !goal && !method
+
           prepared = Legion::Gaia::Mind::Preparation.verified_item(context: profile.context, decision: decision)
           pieces = ["Prioritize #{label} for this task."]
           pieces << prepared[:question] if prepared

@@ -21,8 +21,10 @@ bundle exec ruby scripts/gaia_initiative_smoke.rb
 In the first replay a musician describes three separate rehearsal delays. No one asks for
 a checklist. GAIA chooses to prepare one, checks it, restarts, then hears
 “Salgo en cinco minutos para el ensayo de la orquesta. ¿Me dejo algo?” The replay shows
-what actually reached the answer provider. It also checks a dinner question and withdrawal.
-The [recorded model responses](examples/conversations/rehearsal.json) are synthetic.
+how the earlier observations help answer that question. A separate request for
+the list tests delivery of the full work product. The replay also checks a dinner
+question and withdrawal. The [synthetic recording](examples/conversations/rehearsal.json)
+marks the additional request separately.
 
 In the second replay two agents and two people start with the same method. After opposite
 human ratings and a restart, a new workshop problem produces different choices. Swapping
@@ -238,9 +240,21 @@ the conversation header and omit the continuation fields. Native chat
 uses `conversation_id` and can refer to the last answer by `in_reply_to`.
 
 Language uses the dialogue in both interpretation and review. Replaying
-history cannot add another observation. The live turn cache stores digests
-of accepted inputs. Restart clears this short-term context. Committed
-preferences, goals and evidence remain in the local Mind.
+history cannot add another observation. Restart clears the live dialogue
+window. Committed preferences, goals and evidence remain in the local Mind.
+
+An opted-in host can resume with one earlier human message after restart.
+GAIA keeps a digest on the latest accepted API event for each of up to 32
+conversations per scope. It stores no transcript for this check. The caller
+must supply the exact original text, with the same owner, instance, project,
+conversation and active history. A mismatched or superseded message,
+assistant reply or tool result cannot pass that check. A correction or
+withdrawal invalidates prior proofs. New exchanges use the ordinary
+verified dialogue window again.
+
+Existing callbacks keep their two keywords, `max_messages:` and `max_bytes:`.
+Only a host that supplies `cold_human: true` on an eligible API turn may
+receive that third keyword when GAIA is checking the previous human input.
 
 The settings under `extensions.agentic.language.partner` default to eight
 earlier messages and 16,384 encoded bytes across those messages. Set either
@@ -272,6 +286,12 @@ brief reply this time. The temporary instruction belongs to that turn.
 The next request keeps the original preference. Current guidance can also
 include a relevant verified result or one open clarification. GAIA excludes
 current claims from prior context and omits facts already in the profile.
+
+An ordinary follow-up can bring back the original concern. A model-proposed
+draft has a separate role. Language must identify a request for that
+specific work in the current human message. Only then can GAIA select
+the matching verified artifact. It belongs to this answer alone. Reading a
+draft, requesting it and judging it helpful are separate events.
 
 When interpretation is available in time, Language may suggest a concrete
 check for this answer, with a countercheck where useful. It must ground the
@@ -333,7 +353,9 @@ framework writes these as `ANY` in text logs and colors them purple in a
 color-enabled terminal. Each marker names the caller, operation, API and input
 size. A second marker for review means Language requested an independent check.
 The matching `action=gaia_llm_result` has the same `call_id`, elapsed time,
-status and provider usage. Missing counts show as `unreported`.
+status and provider usage. `service_request_id` and `service_conversation_id`
+identify the model call. The logger retains the originating request and
+exchange IDs. Missing counts show as `unreported`.
 `action=advise` records the profile size and which kinds of guidance were
 selected. A selection alone cannot establish delivery.
 At debug level, `action=interpret_turn` reports the execution path.
@@ -439,6 +461,20 @@ live Mesh capability can favor another available method. Configure the requester
 remote node, remote agent and capability in `extensions.mesh.goal_providers`.
 The list is empty by default. Checking it sends no work to a peer. A reviewed
 preference still takes precedence.
+
+On a personal host, a goal whose topic matches an installed integration
+can suggest `verify_installation`. This requires the trusted boot owner,
+a current local Memory binding, and an exact catalog match in the committed
+Detect checkpoint. An approved reference or live Mesh provider still
+takes precedence. An authorized research step can then check what would
+establish readiness. A scan cannot create a goal, prove that the integration
+works or authorize a call. GAIA discards an in-flight result if its supporting
+checkpoint changes. A shared listener never supplies this personal hint.
+
+The rollout requires `lex-detect 0.2.7` with `extensions.detect.enabled`
+and `extensions.detect.memory_traces` enabled. Earlier versions and hosts
+without an active binding keep the existing local plan. The consumer can
+drop its rollout check when 0.2.7 becomes the minimum version.
 
 If the only approved specialist for a chosen approach leaves, the scheduled
 worker checks whether Apollo knows another expert on that exact topic.
@@ -794,7 +830,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-memory 0.2.8`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.25`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, semantic review, answer context and current-turn checks |
+| `lex-agentic-language 0.1.26`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requests, answer context and current-turn checks |
 | `lex-agentic-learning 0.1.17`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.10`, `lex-agentic-homeostasis 0.1.12` | Goal selection, stage research, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
@@ -804,7 +840,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `legion-llm 0.16.90`, `lex-llm 0.8.14` | Authenticated turn ingestion, standing profiles, turn-specific guidance, structured inference metadata and provider routing |
 
 PR checks install published dependencies from RubyGems. CI and the dependency
-scan use the same 23 companion revisions under `.ci-dependencies`, including
+scan use the same 24 companion revisions under `.ci-dependencies`, including
 `legion-llm 0.16.90` and `lex-llm 0.8.14`.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
@@ -1216,7 +1252,12 @@ disables reviews. GAIA checks the journal capacity and
 the result. A disabled review receives no completion credit.
 
 The private Mind snapshot saves the learned projects and Tick's activity and
-dream timestamps. After restart, GAIA checks restored bonds
+dream timestamps. If a contact establishes evidence before the first
+heartbeat, GAIA saves its idle schedule with the evidence. A queued review
+that confirms the first need uses the original contact time. An older
+buffered message cannot move that project’s schedule backward. Recovering
+measurements alone never starts a schedule or repeats a conversation.
+After restart, GAIA checks restored bonds
 and the revocation ledger before it resumes each person's schedule. Tick
 uses the original timestamps and the current timing policy, including the
 wait after a completed or deferred dream. The defaults are 1,800 seconds

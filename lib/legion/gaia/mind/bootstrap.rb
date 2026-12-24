@@ -62,7 +62,11 @@ module Legion
             next { success: false, reason: :contained } unless private_capability?(capability: :read)
             next { success: false, reason: :firmware_unavailable } unless installation_progress[:firmware_loaded]
 
-            active.bootstrap_owner(identity: identity, project: project)
+            result = active.bootstrap_owner(identity:, project:)
+            # Only the trusted personal host binds its operator. An ordinary
+            # contact on a shared listener cannot claim the local inventory.
+            @installation_owner = @mind_store.owner_key(identity:) if result[:success] && project.nil?
+            result
           end
         end
 

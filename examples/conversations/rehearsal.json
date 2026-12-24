@@ -202,6 +202,23 @@
       ],
       "answer": "¡Ojo con las cañas del oboe! Abre el estuche y comprueba que llevas una en buen estado y otra de repuesto. Si la de repuesto está agrietada, cámbiala antes de salir.\n\n¿Llevas también el instrumento, el atril, las partituras y un lápiz?"
     },
+    "checklist": {
+      "origin": "Synthetic explicit retrieval control added after the original recording",
+      "human": "Muéstrame la lista completa que preparaste para el ensayo de la orquesta.",
+      "interpretation": {
+        "domain": "general",
+        "topic": "preparación para el ensayo de la orquesta",
+        "cues": ["ensayo", "orquesta", "lista"],
+        "relevant_ids": ["p1", "p2"],
+        "work_request": {
+          "ref": "p2",
+          "evidence": "Muéstrame la lista completa que preparaste para el ensayo de la orquesta."
+        },
+        "preferences": [],
+        "signals": [],
+        "concepts": []
+      }
+    },
     "dinner": {
       "human": "¿Qué me sugieres para cenar con arroz y champiñones?",
       "interpretation": {

@@ -251,6 +251,118 @@ RSpec.describe Legion::Gaia, 'dialogue context for a scoped correction' do
     expect(report(project: 'blue')).to include(observations: 1, goals: [])
   end
 
+  describe 'the most recent human input after restart' do
+    let(:prior) { { role: :user, content: question } }
+
+    def first_contact(text: question, id: 'initial', **scope)
+      result = observe(text:, id:, cold_human: true, **scope) { [] }
+      expect(result).to include(observed: true)
+      described_class.heartbeat
+      calls.clear
+    end
+
+    def retained_inputs
+      store.read(identity: person)[:contexts].flat_map { |row| row.fetch(:last_inputs, []) }
+    end
+
+    it 'admits the exact previously observed human input once as context, never as another event' do
+      first_contact
+      expect(retained_inputs).to contain_exactly(include(human_proof: match(/\A[0-9a-f]{64}\z/)))
+      expect(Legion::JSON.dump(store.read(identity: person))).not_to include(question)
+      restart
+      result = observe(text: follow_up, cold_human: true) do |cold_human:, max_messages:, max_bytes:|
+        expect(cold_human).to be(true)
+        expect(max_messages).to eq(1)
+        expect(max_bytes).to be >= question.bytesize
+        [prior]
+      end
+      expect(result).to include(observed: true, evidence_changes: [])
+      expect(calls).to contain_exactly(include(human: follow_up, recent_turns: [prior.merge(role: 'user')]))
+      expect(observe(text: follow_up, cold_human: true) { raise 'replayed a duplicate' }).to include(reason: :duplicate)
+      expect(report(project: 'blue')[:observations]).to eq(2)
+    end
+
+    it 'uses the ordinary delivered-pair path while the host and the live contact still agree' do
+      first_contact
+      observe(text: correction, cold_human: true) do |max_messages:, max_bytes:|
+        expect(max_messages).to be >= 2
+        expect(max_bytes).to be_positive
+        pair(choice: 'upgrade')
+      end
+      expect(other_option(input: calls.first)).to eq('upgrade')
+    end
+
+    it 'neither invents a digest for a legacy contact nor changes an old callback signature' do
+      admit_history(rows: [prior])
+      restart
+      expect(observe(text: follow_up, cold_human: true) { raise 'legacy contact' }).to include(observed: true)
+      restart
+      result = observe(text: 'How about rollback?', id: 'third') do |max_messages:, max_bytes:|
+        raise "Unexpected legacy request for #{max_messages} messages and #{max_bytes} bytes"
+      end
+      expect(result).to include(observed: true)
+      expect(calls).to all(satisfy { |input| !input.key?(:recent_turns) })
+    end
+
+    it 'never reads a disabled history or resurrects it after a later opt-in' do
+      Legion::Settings.with_overlay(extensions: { agentic: { language: { partner: { max_recent_messages: 0 } } } }) do
+        first_contact
+      end
+      expect(retained_inputs.map { |row| row.key?(:human_proof) }).to eq([false])
+      restart
+      expect(observe(text: follow_up, cold_human: true) { raise 'history was disabled' }).to include(observed: true)
+      expect(calls.first).not_to have_key(:recent_turns)
+    end
+
+    it 'does not substitute an older valid turn for a newer one' do
+      first_contact
+      first_contact(text: 'Let us also consider the new reader.', id: 'newer')
+      expect(retained_inputs.size).to eq(1)
+      restart
+      expect(observe(text: follow_up, cold_human: true) { [prior] }).to include(observed: true)
+      expect(calls.first).not_to have_key(:recent_turns)
+    end
+
+    %i[changed assistant mixed tool].each do |kind|
+      it "rejects #{kind} content even when the client claims to replay a completed answer" do
+        first_contact
+        restart
+        replay = case kind
+                 when :changed then [prior.merge(content: "#{question} ")]
+                 when :assistant then [prior.merge(role: :assistant)]
+                 when :mixed then pair(choice: 'rollback')
+                 when :tool then [prior.merge(tool_call_id: 'not-a-user')]
+                 end
+        result = observe(text: correction, cold_human: true) { replay }
+        expect(result).to include(observed: true, evidence_changes: [])
+        expect(calls.first).not_to have_key(:recent_turns)
+        expect(described_class.decide(identity: person, task: task, project: 'blue')).to include(status: :abstained)
+      end
+    end
+
+    [{ user: 'peer' }, { thread: 'other' }, { project: 'red' }].each do |scope|
+      it "requires the same #{scope.keys.first} after restart" do
+        first_contact(**scope)
+        restart
+        result = observe(text: follow_up, cold_human: true) { raise 'requested the wrong scope' }
+        expect(result).to include(observed: true, evidence_changes: [])
+        expect(calls.first).not_to have_key(:recent_turns)
+      end
+    end
+
+    it 'rechecks erasure after receiving a matching candidate and before interpreting it' do
+      first_contact
+      restart
+      result = observe(text: follow_up, cold_human: true) do
+        expect(described_class.erase_private_mind!(identity: person)).to include(erased: true)
+        [prior]
+      end
+      expect(result[:observed]).to be(false)
+      expect(calls).to be_empty
+      expect(store.read(identity: person)).to be_nil
+    end
+  end
+
   it 'ignores direct metadata even when the prior human turn was admitted' do
     history = pair(choice: 'upgrade')
     admit_history(rows: history)

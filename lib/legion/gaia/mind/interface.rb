@@ -3,6 +3,7 @@
 require 'legion/gaia/input_frame'
 require 'legion/gaia/mind'
 require 'legion/gaia/mind/runtime'
+require 'legion/gaia/mind/turn_preparation'
 require 'legion/gaia/registry'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
@@ -48,10 +49,9 @@ module Legion
           return rejected.merge(reason: :invalid_input) unless valid_input?(content: content)
           return rejected.merge(reason: :not_human) if excluded_turn?(metadata: metadata)
 
-          context = metadata.slice(:advisory_id, :response_exchange_id, :domain, :corrected_constraint, :event_key)
+          context = Legion::Gaia::Mind::TurnPreparation.host_context(metadata:, channel_id:, previous_response:, &)
           context.merge!(source_type: :human_direct, salience: Legion::Settings[:gaia][:learning][:turn_salience],
-                         conversation_id: conversation_id,
-                         exchange_id: exchange_id, project: project, in_reply_to: in_reply_to)
+                         conversation_id:, exchange_id:, project:, in_reply_to:)
           frame = Legion::Gaia::InputFrame.new(content: content, channel_id: channel_id,
                                                principal_id: identity, metadata: context)
           result = ingest(input_frame: frame, previous_response: previous_response, &)
@@ -196,7 +196,7 @@ module Legion
           return { recorded: false, reason: :invalid_input } unless valid_input?(content: frame.content)
 
           options = frame.metadata.slice(:domain, :project, :event_key, :in_reply_to, :advisory_id,
-                                         :response_exchange_id, :submitted_exchange_id)
+                                         :response_exchange_id, :submitted_exchange_id, :cold_human)
           result = active.observe(identity: identity, conversation_id: conversation, exchange_id: exchange,
                                   content_type: frame.content_type, content: frame.content,
                                   received_at: frame.received_at,

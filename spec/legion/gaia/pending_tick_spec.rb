@@ -100,6 +100,25 @@ RSpec.describe Legion::Gaia::Mind::PendingTick do
     expect(owner_state).not_to have_key(:idle_schedule)
   end
 
+  it 'keeps the latest admitted context when an older buffered turn finishes and ignores retries' do
+    now = Time.now.utc
+    allow(Time).to receive(:now) { now }
+    expect(deliver(index: 1, project: 'blue')).to include(observed: true, learned: false)
+    expect(owner_state).not_to have_key(:idle_schedule)
+    expect(deliver(index: 2, project: 'blue',
+                   text: 'For releases, always check rollback first.')).to include(learned: true)
+    pending = owner_state.fetch(:idle_schedule)
+    expect(pending[:context_key]).to eq(store.digest(parts: %w[project blue]))
+    expect(pending[:clock]).to include(mode: 'full_active', last_dream_completed_at: nil, last_dream_deferred_at: nil)
+    now += 1
+    expect(deliver(index: 2, project: 'blue',
+                   text: 'For releases, always check rollback first.')).to include(reason: :duplicate)
+    expect(Legion::Gaia.heartbeat).to include(exchange_id: 'turn-1')
+    expect(owner_state[:idle_schedule]).to eq(pending)
+    expect(Legion::Gaia.heartbeat).to include(exchange_id: 'turn-2')
+    expect(owner_state.dig(:idle_schedule, :clock, :last_signal_at)).to be > pending.dig(:clock, :last_signal_at)
+  end
+
   it 'binds grouped signals to the unique accepted message and excludes group arousal' do
     expect(deliver(index: 1, text: 'one two three', project: 'current')).to include(observed: true)
     correlation = { identity: person, conversation_id: 'thread', exchange_id: 'turn-1' }

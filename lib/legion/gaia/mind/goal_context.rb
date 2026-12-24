@@ -45,6 +45,10 @@ module Legion
             return verification_research(claim: claim, requirements: requirements) if input[:stage] == 'verify'
 
             check = technical_question(need: input[:need])
+            if !check && claim[:next_action] == :verify_installation
+              question = 'What check would distinguish an installed integration from one configured for this task?'
+              return requirements.merge(technical_question: question, technical_revision: claim[:context_revision])
+            end
             return requirements unless check
 
             target = check.fetch(:receipts).slice(:runner_class, :function)
@@ -167,6 +171,9 @@ module Legion
                      :review_reference
                    elsif available?(method: goal[:approach])
                      :check_capability
+                   elsif (installation = installation_check(topic: fact[:topic]))
+                     revisions << installation.fetch(:revision)
+                     :verify_installation
                    else
                      :prepare_locally
                    end
@@ -218,6 +225,22 @@ module Legion
         end
 
         private
+
+        def installation_check(topic:)
+          # Detect 0.2.7 rollout. Only an active local scanner can supply
+          # this optional observation. Never load or run a scan for a goal.
+          return unless defined?(Legion::Extensions::Detect::Helpers::EnvironmentChanges.current_for_goal)
+          return unless Legion::Gaia.current_mind_store?(store: @store)
+          return unless Legion::Gaia.private_capability?(capability: :pursue)
+          return unless Legion::Gaia.memory_snapshot_scope(owner: @owner)
+
+          row = Legion::Extensions::Detect::Helpers::EnvironmentChanges.current_for_goal(
+            agent_id: @store.agent_id, topic: topic
+          )
+          return unless row && row[:action] == :verify_installation
+
+          row if Legion::Gaia.current_mind_store?(store: @store) && Legion::Gaia.memory_snapshot_scope(owner: @owner)
+        end
 
         def eligibility_evidence(fact:, **)
           parts = [fact[:id], fact[:confidence], fact[:evidence_ids].sort, matching_revisions(fact: fact)]

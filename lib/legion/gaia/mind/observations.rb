@@ -87,8 +87,7 @@ module Legion
             measurements = live_measurements(state: state, turn: turn, human: human, results: phases, consume: true)
             next { recorded: false, reason: :stale_turn } unless measurements
 
-            learn_observation!(state: state, turn: turn, human: human, phases: phases,
-                               measurements: measurements, idle_clock: idle_clock)
+            learn_observation!(state:, turn:, human:, phases:, measurements:, idle_clock:)
           end
           elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
           if result[:recorded]
@@ -113,12 +112,15 @@ module Legion
           end
           observed = profile.learn_tick(results: phases, measurements: measurements)
           decision = profile.decide(task: turn[:domain], turn: turn)
-          # The project clock commits in the same transaction as its replay marker.
-          if idle_clock && !human[:private] && human[:context_key] == turn[:key]
-            remember_idle_clock!(state: state, context_key: turn[:key], clock: idle_clock,
-                                 conversation: turn[:conversation])
-          else
-            state.delete(:idle_schedule)
+          # A delayed tick can still contribute measurements, but its
+          # conversation must not replace a newer contact in this project.
+          if profile.context.dig(:last_inputs, -1, :id) == turn[:input_id]
+            if idle_clock && !human[:private] && human[:context_key] == turn[:key]
+              remember_idle_clock!(state: state, context_key: turn[:key], clock: idle_clock,
+                                   conversation: turn[:conversation])
+            else
+              state.delete(:idle_schedule)
+            end
           end
           { recorded: true, observation_count: observed.dig(:identity, :observation_count),
             decision: decision.slice(:focus, :method, :reason, :status, :task) }

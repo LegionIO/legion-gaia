@@ -65,6 +65,23 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
     expect(jobs.first.call).to include(success: false, status: :failed)
     expect(report[:understanding]).to include(status: 'offline', reason: 'invalid_output')
     expect(report[:concepts]).to be_empty
+    expect(report.dig(:activity, :dream, :reason)).to eq(:no_signal)
+  end
+
+  it 'uses the original contact time when deferred learning confirms the first evidence before Tick' do
+    now = Time.now.utc
+    allow(Time).to receive(:now) { now }
+    allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: proposal.merge(preferences: []))
+    expect(observe).to include(observed: true, learned: false, interpretation_status: :queued)
+    expect(report.dig(:activity, :dream, :reason)).to eq(:no_signal)
+    due = (now + Legion::Settings[:extensions][:tick][:sentinel_to_dream_threshold]).iso8601(6)
+    now += 1
+    expect(jobs.first.call).to include(success: true, status: :learned)
+    expect(report.dig(:activity, :dream, :next_due_at)).to eq(due)
+    expect(jobs.first.call).to include(success: false, status: :stale)
+    restart
+    expect(report[:observations]).to eq(1)
+    expect(report.dig(:activity, :dream, :next_due_at)).to eq(due)
   end
 
   %i[inline deferred].each do |mode|

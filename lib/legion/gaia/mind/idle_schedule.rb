@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/tick/helpers/state'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
@@ -76,6 +77,47 @@ module Legion
         end
 
         private
+
+        # The sensory buffer is process-local. Checkpoint the real contact in
+        # the same transaction as its evidence, without advancing a heartbeat
+        # or manufacturing a signal from a later measurement recovery.
+        def remember_contact_clock!(state:, turn:, metadata:, changes:)
+          return unless clock_contact?(turn:, metadata:)
+
+          key = turn.fetch(:key)
+          previous = scheduled_projects(state: state).find { |row| row[:context_key] == key }
+          return if changes.empty? && !previous
+
+          remember_idle_clock!(state: state, context_key: key, clock: contact_clock(previous: previous),
+                               conversation: turn.fetch(:conversation))
+          log.debug { "[gaia] action=save_contact_clock scope=#{key} event_id=#{turn.fetch(:input_id)}" }
+        end
+
+        def clock_contact?(turn:, metadata:)
+          @registry && metadata[:channel_id] && metadata[:received_at].is_a?(Time) && !turn[:withdrawal]
+        end
+
+        def contact_clock(previous: nil)
+          tick = Legion::Extensions::Tick::Helpers::State.new
+          tick.restore_idle_clock(clock: previous.fetch(:clock)) if previous
+          tick.record_signal(source_type: :human_direct)
+          tick.transition_to(new_mode: :full_active)
+          tick.idle_clock
+        end
+
+        # A deferred reader can confirm the first need before Tick sees the
+        # signal. Only adopt its original admission time, never worker time.
+        def confirm_contact_clock!(state:, input:, profile:, applied:)
+          return unless applied[:recorded] && applied[:evidence_changes].any?
+
+          key = input.fetch(:interpretation_key)
+          return unless key[:contact_clock] && profile.context.dig(:last_inputs, -1, :id) == input[:event_id]
+          return if scheduled_projects(state: state).any? { |row| row[:context_key] == input[:scope] }
+
+          remember_idle_clock!(state:, context_key: input[:scope], clock: key[:contact_clock],
+                               conversation: key.fetch(:conversation))
+          log.debug { "[gaia] action=confirm_contact_clock scope=#{input[:scope]} event_id=#{input[:event_id]}" }
+        end
 
         def scheduled_projects(state:, **)
           latest = state&.dig(:idle_schedule)

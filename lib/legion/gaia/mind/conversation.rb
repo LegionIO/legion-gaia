@@ -14,6 +14,7 @@ module Legion
         include Legion::Gaia::Mind::TurnPreparation
 
         CONCEPT_OUTCOMES = %w[confirmed rejected corrected forgotten kept].freeze
+        INSIGHTS = %i[topic concepts cues relevant_ids clarification direction requested_goal_id].freeze
         WORK_REQUIREMENTS = %i[research_need technical_question technical_target technical_revision
                                verification verification_revision].freeze
 
@@ -64,7 +65,8 @@ module Legion
             log.debug("[gaia] action=goal_research operation_id=#{claim[:operation_id]} " \
                       "stage=#{claim.dig(:step, :stage)} need=#{requirements[:research_need]}")
           elsif requirements[:technical_question]
-            log.debug { "[gaia] action=goal_question operation_id=#{claim[:operation_id]} source=mind_growth" }
+            source = requirements[:technical_target] ? :mind_growth : :detect
+            log.debug { "[gaia] action=goal_question operation_id=#{claim[:operation_id]} source=#{source}" }
           end
           if requirements[:verification]
             log.info do
@@ -214,8 +216,7 @@ module Legion
           partner = profile.partnership
           partner.note_turn(conversation: thread, token: token, result: result)
           if %i[interpreted partial].include?(result&.dig(:status))
-            partner.learn(turn: turn, conversation: thread, token: token, imprint: profile.imprint,
-                          delivered: delivered)
+            partner.learn(turn:, conversation: thread, token:, imprint: profile.imprint, delivered:)
           elsif turn[:preferences].any?
             partner.refresh(imprint: profile.imprint)
           end
@@ -226,7 +227,7 @@ module Legion
         def combine(typed:, insights:, project_context:, **)
           return typed unless insights
 
-          parsed = typed.merge(insights.slice(:topic, :concepts, :cues, :relevant_ids, :clarification, :direction))
+          parsed = typed.merge(insights.slice(*INSIGHTS))
           parsed[:relevant_ids] = [] if parsed[:clarification]
           parsed[:domain] = insights[:domain] if parsed[:domain] == 'general'
           # Language narrows standing claims to the verified project. Compare

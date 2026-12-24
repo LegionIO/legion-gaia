@@ -86,10 +86,7 @@ module Legion
             when 'partner_priority'
               !item[:goal_id] || evidence[:priorities].include?(item.values_at(:goal_id, :revision))
             when 'context'
-              return false unless %w[fact artifact].include?(item[:kind])
-              return false unless evidence[:fact_ids].include?(item[:fact_id])
-
-              item[:kind] == 'fact' || evidence[:goal_ids].include?(item[:goal_id])
+              item[:kind] == 'fact' && evidence[:fact_ids].include?(item[:fact_id])
             else false
             end
           end
@@ -189,10 +186,11 @@ module Legion
             id = "#{advisory_id}:context:#{index}"
             links = item.slice(:fact_id, :goal_id, :trace_id, :kind, :topic_key, :decision,
                                :support_key, :notice_id, :inquiry_digest)
+            links[:requested] = true if item[:kind] == 'artifact'
             selected[:adjustments] << links.merge(
               adjustment_id: id, source: :mind, field: 'context', scope: context[:scope], lifetime: :turn,
               history_revision: context.dig(:replay, :revision),
-              replayable: %w[fact artifact].include?(item[:kind])
+              replayable: item[:kind] == 'fact'
             )
             selected[:adjustment_ids] << id
             if item[:kind] == 'trace'
