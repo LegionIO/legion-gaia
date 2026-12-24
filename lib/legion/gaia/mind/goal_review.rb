@@ -53,6 +53,7 @@ module Legion
         # Read a stale source binding before the writer. Executive checks
         # that the same draft and receipts still exist at commit.
         def apply_goal_feedback(identity:, project:, goal_id:, outcome:, evidence_id:, confirm:)
+          previous = current = stale = nil
           if outcome == 'retry'
             previous = @store.read(identity:)
             current = experience(previous, project) if previous
