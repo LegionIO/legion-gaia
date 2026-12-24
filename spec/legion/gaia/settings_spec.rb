@@ -56,6 +56,8 @@ RSpec.describe Legion::Gaia::Settings do
         { learning: { attribution: { max_correction_bytes: 0 } } },
         { learning: { attribution: { max_correction_bytes: 2049 } } },
         { learning: { attribution: { max_correction_bytes: 12.5 } } },
+        { learning: { attribution: { max_artifact_spans: -1 } } },
+        { learning: { attribution: { max_artifact_spans: 65 } } },
         { learning: { attribution: { max_recent_receipts: -1 } } }, { learning: { attribution: nil } },
         { learning: { evidence: { min_competence: Float::NAN } } }, { learning: { evidence: { max_choices: -1 } } },
         { behavior: { max_evidence: 3, min_confirmations: 4 } }, { behavior: { min_confirmations: 1 } },

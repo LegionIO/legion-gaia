@@ -126,7 +126,7 @@ module Legion
 
       def validate_attribution!(policy:, **)
         limits!(policy, max_proposals: 1.., max_recent_receipts: 1.., max_corrections: 1..,
-                        max_correction_bytes: 1..CORRECTION_BYTES_LIMIT)
+                        max_correction_bytes: 1..CORRECTION_BYTES_LIMIT, max_artifact_spans: 0..ARTIFACT_SPAN_LIMIT)
         nil
       end
 

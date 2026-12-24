@@ -32,7 +32,7 @@ module Legion
           nil
         end
 
-        def prior_artifacts(identity:, metadata:, context_key:, dialogue:)
+        def prior_artifacts(identity:, metadata:, context_key:, dialogue:, comment: nil)
           links = metadata.values_at(:advisory_id, :in_reply_to, :response_exchange_id).compact
           return [] if links.empty? || !links.all? { |id| Legion::Gaia::Mind::Store.valid_id?(value: id) }
 
@@ -40,7 +40,7 @@ module Legion
           # explicit response exchange can identify the earlier delivery.
           Legion::Gaia::ResponseAttribution.delivered_goals(
             identity: identity, conversation_id: metadata[:conversation_id], context_key: context_key,
-            dialogue_scope: dialogue, advisory_id: metadata[:advisory_id],
+            dialogue_scope: dialogue, comment:, advisory_id: metadata[:advisory_id],
             in_reply_to: metadata[:in_reply_to], exchange_id: metadata[:response_exchange_id]
           )
         end
@@ -207,7 +207,7 @@ module Legion
           context = profile.context
           scope = context[:key]
           queued = queued_interpretation?(interpretation: interpretation, profile: profile, conversation: conversation)
-          delivered = prior_artifacts(identity: identity, metadata: metadata, context_key: scope, dialogue: dialogue)
+          delivered = prior_artifacts(identity:, metadata:, context_key: scope, dialogue:, comment: content)
           previous = profile.imprint
           status = profile.accept(turn: turn, token: token, conversation: conversation, awaiting_review: queued,
                                   received_at: metadata[:received_at])

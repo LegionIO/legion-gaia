@@ -170,7 +170,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     Array(advice(id: name.to_s, thread: thread)[:partner_context_items])
   end
 
-  def acknowledge(name:, response_id:, thread: name.to_s, **)
+  def acknowledge(name:, response_id:, thread: name.to_s, **, &)
     offer = advice(id: name.to_s, thread: thread)
     items = offer.fetch(:partner_context_items)
     ids = items.map { |item| item.fetch(:id) }
@@ -178,7 +178,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     applied = { delivery_status: :returned, conversation_id: thread, exchange_id: name.to_s,
                 response_id: response_id, adjustment_ids: ids, context_key: offer[:selected][:context_key],
                 visible_adjustment_ids: visible }
-    Legion::Gaia.record_response_applied(advisory_id: offer[:advisory_id], identity: person, applied: applied)
+    Legion::Gaia.record_response_applied(advisory_id: offer[:advisory_id], identity: person, applied:, &)
   end
 
   def add_reference_turn(key:, text:, action:, kind: 'goal', ref: 'p2', **)
@@ -389,7 +389,10 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     teach
     finish_goal
     add_reference_turn(key: :feedback, text: 'La lista de cañas del oboe me ayudó mucho.', action: 'helpful')
-    say(name: :feedback, thread: 'checklist', in_reply_to: 'never-seen')
+    reply = { identity: person, conversation_id: 'checklist', content: turns[:feedback][:human] }
+    unmatched = Legion::Gaia.observe_turn(**reply, exchange_id: 'feedback', in_reply_to: 'never-seen')
+    expect(unmatched).to include(observed: true, learned: false, evidence_changes: [])
+    Legion::Gaia.heartbeat
     expect(report[:pursuits].first[:status]).to eq('ready')
     say(name: :leaving)
     expect(acknowledge(name: :leaving, response_id: 'only-background')).to include(durable: true)
@@ -400,8 +403,111 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     restart
     say(name: :feedback, thread: 'wrong', id: 'wrong', in_reply_to: 'returned')
     expect(report[:pursuits].first[:status]).to eq('ready')
-    say(name: :feedback, thread: 'checklist', id: 'thanks', in_reply_to: 'returned')
+    accepted = Legion::Gaia.observe_turn(**reply, exchange_id: 'thanks', in_reply_to: 'returned')
+    expect(accepted).to include(observed: true, learned: true, evidence_changes: [:feedback])
     expect(report[:pursuits].first).to include(status: 'completed', outcome: 'helpful')
+  end
+
+  context 'when the renderer confirms the requested draft' do
+    let(:sentence) { 'La lista de cañas del oboe me ayudó mucho.' }
+    let(:independent) { "#{sentence} Encontré las piezas que me faltaban." }
+    let(:delivery) { [examples[:work][:title], examples[:work][:body], "Nota. #{sentence}"].join("\n") }
+
+    before do
+      teach
+      finish_goal
+      say(name: :checklist)
+    end
+
+    def assess(text:, id:)
+      add_reference_turn(key: id, text:, action: 'helpful')
+      Legion::Gaia.observe_turn(identity: person, conversation_id: 'checklist', exchange_id: id.to_s,
+                                content: text, in_reply_to: 'answered')
+    end
+
+    it 'rejects a copied sentence after a restart and credits a new observation about the same work' do
+      count = 0
+      result = acknowledge(name: :checklist, response_id: 'answered') do
+        count += 1
+        # An independent registration changes the journal while the first
+        # delivery is being checked. It must not replay the renderer.
+        expect(advice(id: 'checklist', thread: 'checklist')).to have_key(:advisory_id)
+        delivery
+      end
+      expect(result).to include(recorded: true, durable: true)
+      expect(count).to eq(1)
+      expect(result.fetch(:receipt)).not_to have_key(:assistant_spans)
+      snapshot = Legion::Gaia::ResponseAttribution.to_apollo_entries.first.fetch(:content)
+      expect(snapshot).not_to include(sentence)
+      expect(snapshot).not_to include(examples[:work][:title])
+      hashes = Legion::JSON.load(snapshot).fetch(:receipts).values.first.fetch(:assistant_spans)
+      expect(hashes).not_to be_empty
+      expect(hashes).to all(match(/\A[0-9a-f]{64}\z/))
+      restart
+      expect(assess(text: sentence, id: :copied)).to include(observed: true, learned: false, evidence_changes: [])
+      expect(report[:pursuits].first).to include(status: 'ready')
+      expect(assess(text: independent, id: :new)).to include(learned: true, evidence_changes: [:feedback])
+      expect(report[:pursuits].first).to include(status: 'completed', outcome: 'helpful')
+    end
+
+    it 'keeps the comparison when the operator later increases the input limit' do
+      policy = { agentic: { language: { partner: { max_input_bytes: sentence.bytesize - 1 } } } }
+      result = Legion::Settings.with_overlay(extensions: policy) do
+        acknowledge(name: :checklist, response_id: 'answered') { delivery }
+      end
+      expect(result).to include(recorded: true, durable: true)
+      restart
+      expect(assess(text: sentence, id: :copied)).to include(observed: true, learned: false)
+      expect(report[:pursuits].first).to include(status: 'ready')
+    end
+
+    it 'reads the final reply once for a confirmed write and never for a failed or duplicate write' do
+      offer = advice(id: 'checklist', thread: 'checklist')
+      item = offer.fetch(:partner_context_items).find { |row| row[:kind] == 'artifact' }
+      scope = { identity: person, advisory_id: offer.fetch(:advisory_id) }
+      applied = { conversation_id: 'checklist', exchange_id: 'checklist', response_id: 'answered',
+                  context_key: 'global', delivery_status: :returned, adjustment_ids: [item.fetch(:id)] }
+      count = 0
+      render = lambda do
+        count += 1
+        delivery
+      end
+      failed = Legion::Gaia.record_response_applied(**scope, applied: applied.merge(delivered: false), &render)
+      expect(failed).to include(recorded: false, reason: :not_delivered)
+      expect(count).to be_zero
+      expect(Legion::Gaia.record_response_applied(**scope, applied:, &render)).to include(recorded: true)
+      expect(Legion::Gaia.record_response_applied(**scope, applied:, &render)).to include(recorded: false)
+      expect(count).to eq(1)
+    end
+
+    it 'cannot replace a confirmed delivery on a concurrent retry' do
+      duplicate = acknowledge(name: :checklist, response_id: 'other') do
+        confirmed = acknowledge(name: :checklist, response_id: 'answered') { delivery }
+        expect(confirmed).to include(recorded: true, durable: true)
+        independent
+      end
+      expect(duplicate).to include(recorded: false, reason: :duplicate_receipt)
+      restart
+      expect(assess(text: sentence, id: :copied)).to include(observed: true, learned: false)
+      expect(assess(text: independent, id: :new)).to include(learned: true, evidence_changes: [:feedback])
+    end
+
+    [0, 1].each do |limit|
+      it "records delivery without admitting unsupported feedback at a limit of #{limit}" do
+        policy = { learning: { attribution: { max_artifact_spans: limit } } }
+        result = Legion::Settings.with_overlay(gaia: policy) do
+          acknowledge(name: :checklist, response_id: 'answered') do
+            raise 'disabled capture read the response' if limit.zero?
+
+            delivery
+          end
+        end
+        expect(result).to include(recorded: true, durable: true)
+        restart
+        expect(assess(text: independent, id: :new)).to include(observed: true, learned: false)
+        expect(report[:pursuits].first).to include(status: 'ready')
+      end
+    end
   end
 
   describe 'research on a self-selected goal' do

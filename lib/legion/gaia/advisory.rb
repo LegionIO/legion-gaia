@@ -8,6 +8,7 @@ require 'legion/gaia/response_attribution'
 require 'legion/gaia/tracker_persistence'
 require 'legion/gaia/audit_observer'
 require 'legion/gaia/partner_model'
+require 'legion/gaia/mind/standing_profile'
 require 'legion/gaia/visible_growth'
 
 module Legion
@@ -31,8 +32,7 @@ module Legion
 
         exchange = exchange_id || value_for(hash: caller, key: :exchange_id)
         started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
-        advice = build_advisory(identity: identity, conversation_id: conversation_id, context_key: context_key,
-                                exchange_id: exchange, same_turn: same_turn)
+        advice = build_advisory(identity:, conversation_id:, context_key:, exchange_id: exchange, same_turn:)
         elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
         log.unknown(conv_id: conversation_id, exchange_id: exchange, duration_ms: elapsed) do
           "action=advise conversation_id=#{conversation_id} exchange_id=#{exchange} " \
@@ -81,42 +81,35 @@ module Legion
       end
 
       def build_advisory(identity:, conversation_id:, exchange_id:, context_key: nil, revision_only: false,
-                         same_turn: false, **)
-        context = Legion::Gaia.mind&.projection(identity: identity, conversation_id: conversation_id,
-                                                exchange_id: exchange_id, context_key: context_key)
+                         same_turn: false, previous: nil, **)
+        context = Legion::Gaia.mind&.projection(identity:, conversation_id:, exchange_id:, context_key:)
         return {} unless context && (!context_key || context[:scope] == context_key)
 
-        tick = scoped_tick(identity: identity, conversation_id: conversation_id, exchange_id: exchange_id,
-                           context_key: context.fetch(:scope, 'global'))
+        tick = scoped_tick(identity:, conversation_id:, exchange_id:, context_key: context.fetch(:scope, 'global'))
         advisory, origins = tick_advisory(tick: tick)
         merge_observer_data!(advisory: advisory, identity: identity)
         advisory.compact.each_key { |field| origins[field] ||= { source: :audit_observer } }
 
-        slots = partner_slots(identity: identity, conversation_id: conversation_id, context: context, tick: tick)
+        slots = partner_slots(identity:, conversation_id:, context:, tick:)
         rendered = []
-        prompt = build_partner_system_prompt(identity: identity, conversation_id: conversation_id,
-                                             slots: slots, recommendations: context[:recommendations]) do |used|
-          rendered = used
-        end
-        if same_turn == true
-          prior = Legion::Gaia::ResponseAttribution.delivered_profile(
-            identity:, conversation_id:, exchange_id:, context_key:, dialogue_scope: context[:dialogue_scope], prompt:
-          )
-          return prior if revision_only
-          return delivered_advice(identity:, conversation_id:, context_key:, prompt:, advisory_id: prior) if prior
-        end
+        recommendations = context[:recommendations]
+        prompt = build_partner_system_prompt(identity:, conversation_id:, slots:, recommendations:) { |r| rendered = r }
         apply_profile!(advisory:, origins:, context:, rendered:, prompt:) if prompt
         advisory.compact!
+        if same_turn == true
+          prior = delivered_advice(identity:, conversation_id:, exchange_id:, context_key:, context:, prompt:,
+                                   revision_only:) { selection_revision(advisory:, context:, slots: rendered) }
+          return prior if revision_only || prior
+        end
         return {} if advisory.empty? && context[:directives].empty? && Array(context[:items]).empty?
 
         # A delayed request must still select the same authorized evidence.
         # The transient proposal holds only a digest, never a second prompt.
-        revision = selection_revision(advisory: advisory, context: context, slots: rendered)
+        revision = selection_revision(advisory:, context:, slots: rendered, previous:)
         return revision if revision_only
 
-        register_selection(advisory: advisory, slots: rendered, origins: origins, identity: identity,
-                           conversation_id: conversation_id, exchange_id: exchange_id, context: context,
-                           selection: { revision: revision, context_key: context_key, replay: context[:replay] })
+        register_selection(advisory:, slots: rendered, origins:, identity:, conversation_id:, exchange_id:, context:,
+                           selection: { revision:, context_key:, replay: context[:replay] })
       end
 
       def apply_profile!(advisory:, origins:, context:, rendered:, prompt:, **)
@@ -127,7 +120,19 @@ module Legion
       end
       private_class_method :apply_profile!
 
-      def delivered_advice(identity:, conversation_id:, context_key:, prompt:, advisory_id:, **)
+      def delivered_advice(identity:, conversation_id:, exchange_id:, context_key:, context:, prompt:, revision_only:,
+                           **)
+        scope = { identity:, conversation_id:, exchange_id:, context_key:, dialogue_scope: context[:dialogue_scope] }
+        advisory_id = Legion::Gaia::ResponseAttribution.delivered_profile(**scope, prompt:)
+        return advisory_id if revision_only
+
+        unless advisory_id
+          if context[:deferred] && !Legion::Gaia::ResponseAttribution.original_offer?(**scope, revision: yield)
+            context[:directives].reject! { |item| item[:field] == 'turn_direction' }
+          end
+          return
+        end
+
         profile = { system_prompt: prompt }
         selected = selected_provenance(
           identity:, conversation_id:, advisory_id:, slots: [], advisory: profile,
@@ -137,14 +142,20 @@ module Legion
       end
       private_class_method :delivered_advice
 
-      def selection_revision(advisory:, context:, slots:, **)
+      def selection_revision(advisory:, context:, slots:, previous: nil, **)
         applied = advisory.slice(:system_prompt, :tool_hint, :suppress, :routing_hint)
-        Digest::SHA256.hexdigest(Legion::JSON.dump([Legion::Gaia.agent_id, applied, context, slots]))
+        revision = Digest::SHA256.hexdigest(Legion::JSON.dump([Legion::Gaia.agent_id, applied, context, slots]))
+        return revision unless previous&.dig(:pending_revision) && previous[:revision] != revision
+
+        stable = Legion::Gaia::Mind::StandingProfile.pending_context(context:, previous:)
+        return revision unless stable
+
+        current = Digest::SHA256.hexdigest(Legion::JSON.dump([Legion::Gaia.agent_id, applied, stable, slots]))
+        current == previous[:pending_revision] ? :after_interpretation : revision
       end
 
       def scoped_tick(identity:, conversation_id:, exchange_id:, context_key: nil, **)
-        tick = Legion::Gaia.tick_result_for(identity: identity, conversation_id: conversation_id,
-                                            context_key: context_key, exchange_id: exchange_id)
+        tick = Legion::Gaia.tick_result_for(identity:, conversation_id:, context_key:, exchange_id:)
         return unless tick
         return if exchange_id && tick[:exchange_id].to_s != exchange_id.to_s
 

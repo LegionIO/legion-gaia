@@ -37,6 +37,21 @@ module Legion
 
         private
 
+        # A concurrent change to another turn must not replay the renderer.
+        # Reapply the receipt only while its original proposal is still live.
+        def recheck_delivery(request:, original:, current:, next_state:)
+          delivery = prepare_receipt(**request, state: current)
+          return delivery unless delivery[:recorded]
+
+          id = request[:advisory_id]
+          unless current[:proposals][id].equal?(original[:proposals][id])
+            return { recorded: false, reason: :unknown_advisory }
+          end
+
+          delivery[:state][:receipts][id] = next_state[:receipts].fetch(id)
+          delivery
+        end
+
         def prepare_receipt(advisory_id:, identity:, state:, applied:, policy:, **)
           id = advisory_id.to_s
           reason = receipt_rejection(identity: identity, state: state, advisory_id: id, applied: applied)
@@ -46,18 +61,14 @@ module Legion
           ids = Legion::Gaia::ResponseAttribution::ID_FIELDS.to_h do |field|
             [field, Array(applied[field]).map(&:to_s).reject(&:empty?).uniq]
           end
-          unless visible_selection?(proposal: proposal, applied: applied, ids: ids)
-            return { recorded: false, reason: :unselected_ids }
-          end
+          return { recorded: false, reason: :unselected_ids } unless visible_selection?(proposal:, applied:, ids:)
 
           reason = applied_rejection(proposal: proposal, applied: applied, ids: ids)
           return { recorded: false, reason: reason } if reason
 
           receipt = delivered_receipt(proposal: proposal, applied: applied, ids: ids)
           state = state.merge(receipts: state[:receipts].dup, proposals: state[:proposals].except(id))
-          unless exposure_accepted?(state: state, receipt: receipt, applied: applied)
-            return { recorded: false, reason: :stale_prompt }
-          end
+          return { recorded: false, reason: :stale_prompt } unless exposure_accepted?(state:, receipt:, applied:)
 
           state[:receipts][id] = copy(value: receipt).freeze
           compact_receipts(identity: identity, state: state, policy: policy)

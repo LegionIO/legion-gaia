@@ -48,6 +48,7 @@ module Legion
             priorities: Array(@context.dig(:agenda, :goals)),
             vetoes: Array(@context.dig(:agenda, :vetoes)),
             concepts: Array(@context.dig(:knowledge, :entries)),
+            feedback: @partnership&.benefit_token,
             anticipations: @context[:episodes]&.last&.dig(:id)
           }
         end

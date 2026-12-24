@@ -469,7 +469,7 @@ module Legion
         result[:current] == true
       end
 
-      def record_response_applied(advisory_id:, identity:, applied:, **)
+      def record_response_applied(advisory_id:, identity:, applied:, **, &)
         return { recorded: false, reason: :not_started } unless started?
         return { recorded: false, reason: :contained } unless private_capability?(capability: :read)
         return { recorded: false, reason: :unattributed_identity } if identity.to_s.strip.empty?
@@ -489,7 +489,7 @@ module Legion
 
           result = Legion::Gaia::ResponseAttribution.record_applied(
             advisory_id: advisory_id, identity: identity, applied: applied, store: apollo_local_store,
-            dialogue_scope: dialogue_scope(identity: identity)
+            dialogue_scope: dialogue_scope(identity: identity), &
           )
           mind&.recover_exposures(identity: identity) if result[:durable]
           result
@@ -521,9 +521,17 @@ module Legion
 
         revision = Legion::Gaia::Advisory.build_advisory(
           identity: identity, conversation_id: source[:conversation_id], exchange_id: source[:exchange_id],
-          context_key: source[:context_key], revision_only: true
+          context_key: source[:context_key], revision_only: true, previous: source
         )
         return true if source[:revision] == revision
+
+        if revision == :after_interpretation && source[:agent_id] == @agent_id
+          turn = source.slice(:conversation_id, :exchange_id)
+          return false unless mind&.latest_request?(identity:, **turn, context_key: source[:context_key] || 'global')
+
+          token = @mind_store.digest(parts: ['input', source[:conversation_id], source[:exchange_id]])
+          return @mind_store.observed?(identity:, event: ['interpretation', token])
+        end
 
         log.debug('Advisory selection changed', advisory_id: advisory_id)
         return false unless block_given? && revision.is_a?(String) && source[:agent_id] == @agent_id

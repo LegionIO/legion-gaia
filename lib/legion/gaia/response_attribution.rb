@@ -8,6 +8,7 @@ require 'legion/gaia/bond_registry'
 require 'legion/gaia/tracker_persistence'
 require 'legion/gaia/response_attribution/journal'
 require 'legion/gaia/response_attribution/receipts'
+require 'legion/gaia/response_attribution/artifacts'
 require 'legion/gaia/response_attribution/claims'
 require 'legion/gaia/response_attribution/exposures'
 require 'legion/gaia/response_attribution/effects'
@@ -21,6 +22,7 @@ module Legion
       extend Legion::Logging::Helper
       extend Legion::Gaia::ResponseAttribution::Journal
       extend Legion::Gaia::ResponseAttribution::Receipts
+      extend Legion::Gaia::ResponseAttribution::Artifacts
       extend Legion::Gaia::ResponseAttribution::Claims
       extend Legion::Gaia::ResponseAttribution::Exposures
       extend Legion::Gaia::ResponseAttribution::Effects
@@ -59,6 +61,19 @@ module Legion
       @journal = Concurrent::AtomicReference.new(Snapshot.empty)
 
       module_function
+
+      # An interrupted dispatch can retry the exact same check. A later
+      # proposal for this turn cannot add guidance to the original request.
+      def original_offer?(identity:, conversation_id:, exchange_id:, context_key:, dialogue_scope:, revision:, **)
+        state = @journal.get.durable_owner(identity:)
+        scope = { identity:, conversation_id:, exchange_id:, context_key:, dialogue_scope: }
+        return false unless state && scope.values.all? { |value| Legion::Gaia::Mind::Store.valid_id?(value:) }
+
+        first = state[:proposals].each_value.find { |row| row.slice(*scope.keys) == scope }
+        return false unless first && first.dig(:selection, :agent_id) == Legion::Gaia.agent_id
+
+        first.dig(:selection, :revision) == revision
+      end
 
       def register_advisory(advisory_id:, identity:, conversation_id:, selected:, exchange_id: nil,
                             dialogue_scope: nil, selection: nil, **)
@@ -118,36 +133,53 @@ module Legion
       end
       private_class_method :proposal_rejection
 
-      def record_applied(advisory_id:, identity:, applied:, store: nil, dialogue_scope: nil, **)
+      def record_applied(advisory_id:, identity:, applied:, store: nil, dialogue_scope: nil, **, &)
         return { recorded: false, reason: :invalid_receipt } unless applied.is_a?(Hash) && !identity.to_s.empty?
 
         owner = identity.to_s
         id = advisory_id.to_s
-        generation = @journal.get.generation
+        snapshot = @journal.get
+        return { recorded: false, reason: :hydration_failed } if snapshot.loading
+        return { recorded: false, reason: :identity_blocked } if Legion::Gaia::BondRegistry.blocked?(identity: owner)
+
         policy = Legion::Settings[:gaia][:learning][:attribution]
         Legion::Gaia::Settings.validate_attribution!(policy: policy)
-        delivery_data = applied.merge(dialogue_scope: dialogue_scope)
         log.debug('Checking delivered advisory', advisory_id: id)
+        request = { advisory_id: id, identity: owner, applied: applied.merge(dialogue_scope:), policy: }
+        original = snapshot.owners[owner]
+        delivery = stage_delivery(request:, state: original, &)
+        return delivery unless delivery[:recorded]
+
         change = @journal.update do |current|
-          if current.loading || !current.generation.equal?(generation)
+          if current.loading || !current.generation.equal?(snapshot.generation)
             return { recorded: false, reason: :hydration_failed }
           end
           return { recorded: false, reason: :identity_blocked } if Legion::Gaia::BondRegistry.blocked?(identity: owner)
 
-          delivery = prepare_receipt(advisory_id: id, identity: owner, state: current.owners[owner],
-                                     applied: delivery_data, policy: policy)
-          return delivery unless delivery[:recorded]
+          next_state = delivery[:state]
+          state = current.owners[owner]
+          unless state.equal?(original)
+            revised = recheck_delivery(request:, original:, current: state, next_state:)
+            return revised unless revised[:recorded]
 
-          current.publish(identity: owner, state: delivery[:state], changed: true)
+            next_state = revised[:state]
+          end
+
+          current.publish(identity: owner, state: next_state, changed: true)
         end
-        durable = with_log_context(:record_applied) { persist(store: store, identity: owner, change: change) }
-        receipt = copy(value: change.owners.dig(owner, :receipts, id))
+        persist_delivery(store:, owner:, change:, id:)
+      end
+
+      def persist_delivery(store:, owner:, change:, id:)
+        durable = with_log_context(:record_applied) { persist(store:, identity: owner, change:) }
+        receipt = copy(value: change.owners.dig(owner, :receipts, id).except(:assistant_spans))
         log.info("[gaia] action=record_applied durable=#{durable} advisory_id=#{id} " \
                  "conversation_id=#{receipt[:conversation_id]} exchange_id=#{receipt[:exchange_id]} " \
                  "response_id=#{receipt[:response_id]}", **receipt.slice(:conversation_id, :exchange_id, :response_id))
         { recorded: durable, durable: durable, advisory_id: id, receipt: receipt,
           reason: durable ? nil : :persistence_unavailable }.compact
       end
+      private_class_method :persist_delivery
 
       def complete_feedback(identity:, advisory_id:, feedback_id:, store: nil, growth: nil, **)
         owner = identity.to_s
@@ -198,28 +230,6 @@ module Legion
           receipt[:conversation_id]&.dup
         end
       end
-
-      # A model's assessment of a reaction cannot prove the person ever saw
-      # a draft. Only an unambiguous delivered adjustment in this conversation
-      # and project can be evaluated through natural-language feedback.
-      def delivered_goals(identity:, conversation_id:, context_key:, dialogue_scope: nil, **links)
-        return [] unless identifier(value: conversation_id)
-
-        ids = with_pending_delivery(identity: identity, context_key: context_key, conversation_id: conversation_id,
-                                    dialogue_scope: dialogue_scope, **links) do |receipt|
-          artifact_ids(receipt: receipt, context_key: context_key)
-        end
-        Array(ids)
-      end
-
-      def artifact_ids(receipt:, context_key:, **)
-        Array(receipt.dig(:selected, :adjustments)).filter_map do |entry|
-          next unless entry[:kind] == 'artifact' && entry[:scope] == context_key
-
-          entry[:goal_id] if Array(receipt[:adjustment_ids]).include?(entry[:adjustment_id])
-        end.uniq
-      end
-      private_class_method :artifact_ids
 
       def corrections_for(identity:, conversation_id: nil, context_key: nil, **)
         return [] if Legion::Gaia::BondRegistry.blocked?(identity: identity)

@@ -171,7 +171,7 @@ module Legion
         end
 
         def cache_turn(identity:, key:, turn:, result:, previous:, digest: nil, **)
-          scope = result.slice(:generation, :observations, :dialogue_scope)
+          scope = result.slice(:generation, :observations, :dialogue_scope, :interpretation_revision)
           entry = ::Ractor.make_shareable(turn.merge(scope, input_digest: digest), copy: true)
           limit = Legion::Settings[:gaia][:tick][:signal_capacity]
           @turns.update do |current|

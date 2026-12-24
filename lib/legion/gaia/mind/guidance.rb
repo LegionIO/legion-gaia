@@ -68,6 +68,7 @@ module Legion
           baseline = @standing_profile.project(store: @store, state:, profile:, conversation_id:, exchange_id:, turn:,
                                                seeds:, artifacts: evidence[:artifacts])
           { **baseline, scope: key, dialogue_scope: dialogue, revision: partner.revision,
+                        deferred: turn&.dig(:interpretation_revision),
                         task: turn&.dig(:domain), preferences: as_slots(preferences, identity), items: items,
                         standing: as_slots(baseline[:standing], identity),
                         **directions_for(profile, turn, preferences, baseline) }

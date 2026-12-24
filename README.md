@@ -301,6 +301,14 @@ suggestion. The check needs no extra call, belongs only to this turn and
 cannot create a fact, authorize work or count as feedback. A late result
 cannot revise an already delivered answer or move the check to another turn.
 
+When an interpretation finishes while the answer is in flight, GAIA checks
+the original standing profile again. A new check or fact can arrive without
+dropping that unchanged profile or adding the late check on a retry.
+Corrections, a changed bond, revoked evidence and superseded requests
+still invalidate the offer. The Learning worker rechecks its original
+registration before inference and at commit. A cancelled job cannot use
+a replacement registration.
+
 For history, the host calls `Legion::Gaia::Advisory.turn_contexts` once
 per projection. It receives only eligible advisory, exchange and adjustment
 IDs for the current person, conversation and scope. The single-turn
@@ -320,11 +328,18 @@ a greeting can add an observation without changing a preference.
 `learned: false` on the original receipt. A literal choice can take effect
 before queued work runs.
 
+Inline interpretation reports `interpreted`, `partial` or `offline` on the
+same receipt. A disabled interpreter reports `disabled`. A contact that
+needed no interpretation can report `skipped`.
+
 The Learning runner reports `interpreted` for a completed interpretation
 that changed no partner evidence. A later `learned` result means that
 worker committed a change to preferences, choices, priorities, vetoes,
 concepts or anticipations. See `evidence_changes` on the contact and
 worker logs. A hypothesis can still need independent confirmation.
+An explicit helpful or unhelpful judgment on delivered work adds
+`feedback` to the contact's `evidence_changes` only after Executive
+records it. A generic thank-you leaves that rating open.
 
 Ordinary prose can span lines or contain a colon. GAIA counts it toward
 follow-up learning only when review establishes a signal, preference or
@@ -355,7 +370,10 @@ size. A second marker for review means Language requested an independent check.
 The matching `action=gaia_llm_result` has the same `call_id`, elapsed time,
 status and provider usage. `service_request_id` and `service_conversation_id`
 identify the model call. The logger retains the originating request and
-exchange IDs. Missing counts show as `unreported`.
+exchange IDs. Compare `requested_max_tokens` with `effective_max_tokens`
+to check the actual output limit. `output_bytes` measures returned text.
+`cache_read_tokens` and `cache_write_tokens` preserve provider-reported
+zeros. Missing counts show as `unreported`.
 `action=advise` records the profile size and which kinds of guidance were
 selected. A selection alone cannot establish delivery.
 At debug level, `action=interpret_turn` reports the execution path.
@@ -823,6 +841,13 @@ Report only selected source and adjustment IDs actually used in a returned, sent
 acknowledged answer. An interrupted response earns no delivery receipt. A later
 correction must match the owner, project and delivered answer.
 
+For a requested draft, the host may supply the final rendered reply in a
+block to `record_response_applied` after confirming delivery. GAIA checks
+the receipt before reading the block. It retains only scoped digests of
+the reply and its sentences. Copying an assistant sentence verbatim
+cannot count as a helpful or unhelpful rating, even after restart. A
+person can still add a new observation about the same draft.
+
 When a client supplies a previous response ID without a conversation, the host
 can resolve it against one pending delivery in the same project and dialogue.
 An ambiguous, consumed, foreign or revoked receipt cannot establish continuity.
@@ -868,18 +893,18 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-memory 0.2.11`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.27`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requests, answer context and current-turn checks |
-| `lex-agentic-learning 0.1.17`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
+| `lex-agentic-language 0.1.31`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requests, copied-reply checks and answer context |
+| `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.11`, `lex-agentic-homeostasis 0.1.12` | Goal selection, stage research, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.14`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries, changes to conversation limits and durable containment |
-| `legion-llm 0.16.90`, `lex-llm 0.8.14` | Authenticated turn ingestion, standing profiles, turn-specific guidance, structured inference metadata and provider routing |
+| `legion-llm 0.16.92`, `lex-llm 0.8.14` | Authenticated turn ingestion, standing profiles, turn-specific guidance, confirmed artifact delivery and structured inference metadata |
 
 PR checks install published dependencies from RubyGems. CI and the dependency
 scan use the same 24 companion revisions under `.ci-dependencies`, including
-`legion-llm 0.16.90` and `lex-llm 0.8.14`.
+`legion-llm 0.16.92` and `lex-llm 0.8.14`.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.
@@ -975,6 +1000,7 @@ gaia:
       max_recent_receipts: 128
       max_corrections: 128
       max_correction_bytes: 2048
+      max_artifact_spans: 64
     evidence:
       max_choices: 128
       max_outcomes: 128
@@ -1167,6 +1193,7 @@ Under `gaia.learning`, use the following controls.
 | `follow_up` | Consider up to 32 pending threads and 96 completed episodes by default. Each list supports 1–128 entries. Narrowing the working window leaves older evidence intact. |
 | `attribution` | Bound proposals, recent receipts and explicit corrections per owner. Each count is a positive integer. Unfinished claims and replay protection survive compaction. |
 | `attribution.max_correction_bytes` | Admit 1–2,048 bytes of correction text or normalized JSON, up to 2,048 by default. A smaller limit applies to new claims. Existing receipts retain the original ceiling and still pass current privacy checks on every read. |
+| `attribution.max_artifact_spans` | Keep up to 64 distinct digests on a confirmed draft delivery. Zero disables capture. If the comparison is disabled or the full reply exceeds this limit or Language’s recent-message budget, GAIA records the delivery and leaves conversation-based ratings unconfirmed. The owner can rate the work directly. |
 | `evidence` | Use the latest 1–128 choices and 1–128 verified outcomes. A method needs at least `min_attempts` trials (1–128) and a score above `min_competence` (0–1). |
 | `context.max_projects`, `context.max_grants` | Admit up to 1–32 projects per owner and 1–16 in-memory grants per agent. Lower limits preserve existing projects and grants. A new project over quota returns `project_capacity` and the same turn may be retried. |
 | `context.max_prior_goals`, `context.max_recalled`, `context.max_directives` | Include 0–4 goals in the prior context, recall up to 1–6 records for answers and supply up to 1–7 directions. |

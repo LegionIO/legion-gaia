@@ -45,6 +45,139 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
     end
   end
 
+  %i[interpretation review commit].each do |boundary|
+    it "rejects a cancelled job at #{boundary} without borrowing the replacement registration" do
+      active = true
+      calls = []
+      allow(Legion::LLM).to receive(:structured) do |messages:, **|
+        prompt = Legion::JSON.load(messages.first[:content])
+        current = prompt[:candidates] ? :review : :interpretation
+        calls << current
+        active = false if current == boundary
+        checks = Array(prompt[:candidates]).map { |item| { ref: item[:ref], supported: true } }
+        { valid: true, data: current == :review ? { checks: checks } : proposal }
+      end
+      expect(observe).to include(observed: true, interpretation_status: :queued)
+      if boundary == :commit
+        allow(described_class.mind).to receive(:record_interpretation!).and_wrap_original do |write, **args|
+          result = write.call(**args)
+          active = false
+          result
+        end
+      end
+      expect(jobs.first.call(current: -> { active })).to include(success: false, status: :stale)
+      expect(calls).to eq(boundary == :interpretation ? [:interpretation] : %i[interpretation review])
+      restart
+      expect(report).to include(observations: 1, concepts: [], preferences: {}, pursuits: [])
+      expect(report[:understanding]).to include(fallback: 1, interpreted: 0)
+      expect(report.dig(:activity, :dream, :reason)).to eq(:no_signal)
+    end
+  end
+
+  context 'when learning finishes during a provider reply' do
+    let(:input) { { conversation_id: 'one', exchange_id: 'one', context_key: 'global' } }
+    let(:caller_info) { { requested_by: { type: :human, principal_id: person } } }
+    let(:question) { 'How can I verify the OMP deployment before release?' }
+    let(:check) { 'Does the OMP deployment preserve the existing reader contract?' }
+
+    around do |example|
+      Legion::Settings.with_overlay(gaia: { learning: { context: { max_directives: 1 } } }) { example.run }
+    end
+
+    before do
+      Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
+      allow(Legion::LLM).to receive(:started?).and_return(false)
+      submit(text: 'I prefer detailed answers.', id: 'seed')
+      allow(Legion::LLM).to receive(:started?).and_return(true)
+      allow(Legion::Gaia).to receive(:tick_result_for).and_return(nil)
+    end
+
+    def prepare_reply(text:, before_dispatch: false)
+      suggestion = { check:, countercheck: '', evidence: question, ref: '' }
+      reading = proposal.merge(preferences: [])
+      reading = reading.merge(concepts: [], topic: 'OMP', direction: suggestion) if text == question
+      allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: reading)
+      expect(observe(text:)).to include(interpretation_status: :queued)
+      expect(jobs.first.call).to include(success: true) if before_dispatch
+      described_class.advise(caller: caller_info, **input)
+    end
+
+    def receipt(offer:)
+      prompt = offer.fetch(:selected).fetch(:adjustments).find { |item| item[:field] == :system_prompt }
+      input.merge(delivery_status: :sent, response_id: 'answer', adjustment_ids: [prompt.fetch(:adjustment_id)])
+    end
+
+    %i[direction need].each do |kind|
+      it "preserves the exact earlier profile if the same job only adds a #{kind}" do
+        text = kind == :direction ? question : claim.fetch(:evidence)
+        offer = prepare_reply(text:)
+        issuer = { advisory_id: offer[:advisory_id], identity: person }
+        expect(offer[:system_prompt]).to include('detailed')
+        expect(Legion::JSON.dump(offer)).not_to include(check)
+        expect(jobs.first.call(current: -> { true })).to include(success: true)
+        expect(described_class.advisory_current?(**issuer, **input)).to be(true)
+        applied = receipt(offer:)
+        expect(described_class.record_response_applied(**issuer, applied:)).to include(recorded: true, durable: true)
+        expect(described_class.record_response_applied(**issuer, applied:)).to include(recorded: false)
+        expect(observe(text:)).to include(observed: false, same_turn: true)
+        replay = described_class.advise(caller: caller_info, same_turn: true, **input)
+        expect(replay.fetch(:system_prompt)).to eq(offer[:system_prompt])
+        expect(replay.fetch(:selected)).to include(delivered: true)
+        expect(replay).not_to have_key(:partner_directives)
+        expect(report[:observations]).to eq(2)
+      end
+    end
+
+    it 'retains the original check on a retry until a matching delivery is confirmed' do
+      original = prepare_reply(text: question, before_dispatch: true)
+      expect(original.fetch(:partner_directives).map { |row| row[:text] }).to eq([check])
+      expect(observe(text: question)).to include(observed: false, same_turn: true)
+      repeated = described_class.advise(caller: caller_info, same_turn: true, **input)
+      expect(repeated.fetch(:partner_directives).map { |row| row[:text] }).to eq([check])
+      issuer = { advisory_id: repeated.fetch(:advisory_id), identity: person }
+      expect(described_class.advisory_current?(**issuer, **input)).to be(true)
+      expect(described_class.record_response_applied(**issuer, applied: receipt(offer: repeated))).to include(
+        recorded: true, durable: true
+      )
+      delivered = described_class.advise(caller: caller_info, same_turn: true, **input)
+      expect(delivered).not_to have_key(:partner_directives)
+      expect(report[:observations]).to eq(2)
+      expect(jobs.size).to eq(1)
+    end
+
+    it 'keeps the existing profile when the queued contact gains a confirmed task' do
+      text = "Before the release I need a migration checklist.\n\nThe review should cover each migration step."
+      need = claim.merge(topic: 'migration checklist', value: 'A migration checklist before the release',
+                         cues: %w[release migration], evidence: text)
+      reading = proposal.merge(domain: 'release_review', topic: need[:topic], cues: need[:cues], preferences: [],
+                               concepts: [need])
+      allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: reading)
+      expect(observe(text:)).to include(interpretation_status: :queued, task: 'general')
+      offer = described_class.advise(caller: caller_info, **input)
+      expect(jobs.first.call).to include(success: true, status: :learned)
+      projected = described_class.mind.projection(identity: person, **input)
+      expect(projected[:task]).to eq('release_review')
+      issuer = { advisory_id: offer.fetch(:advisory_id), identity: person }
+      expect(described_class.advisory_current?(**issuer, **input)).to be(true)
+      expect(described_class.record_response_applied(**issuer, applied: receipt(offer:))).to include(recorded: true)
+      expect(report[:observations]).to eq(2)
+    end
+
+    it 'keeps a late check out of a duplicate and refuses the offer after a correction' do
+      offer = prepare_reply(text: question)
+      issuer = { advisory_id: offer[:advisory_id], identity: person }
+      expect(jobs.first.call).to include(success: true)
+      expect(directives(id: 'one', thread: 'one')).to eq([check])
+      retry_offer = described_class.advise(caller: caller_info, same_turn: true, **input)
+      expect(Legion::JSON.dump(retry_offer)).not_to include(check)
+      allow(Legion::LLM).to receive(:started?).and_return(false)
+      submit(text: 'I prefer short answers.', id: 'changed')
+      expect(described_class.advisory_current?(**issuer, **input)).to be(false)
+      result = described_class.record_response_applied(**issuer, applied: receipt(offer:))
+      expect(result).to include(recorded: false, reason: :correlation_mismatch)
+    end
+  end
+
   it 'records a terminal provider miss once and retains the literal instruction after reboot' do
     allow(Legion::LLM).to receive(:structured).and_raise(Legion::LLM::Errors::NoLaneAvailable)
     text = 'I prefer short answers.'

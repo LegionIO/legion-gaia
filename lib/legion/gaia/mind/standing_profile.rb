@@ -13,6 +13,38 @@ module Legion
       class StandingProfile
         include Legion::Logging::Helper
 
+        # An interpretation that finishes after dispatch can add a fact or
+        # suggest a check. Revalidate only an already selected profile and
+        # preserve every original fact ID. A visible greeting still needs
+        # its own exact delivery and current-prompt checks.
+        def self.pending_context(context:, previous: nil, **)
+          return unless context[:deferred] && context[:replay]
+
+          items = Array(context[:items])
+          return unless items.all? do |item|
+            item[:kind] == 'onboarding' || (previous && item[:kind] == 'clarification')
+          end
+
+          replay = context[:replay]
+          directions = context[:directives]
+          if previous
+            before = previous.fetch(:replay).fetch(:fact_ids)
+            return unless (before - replay.fetch(:fact_ids)).empty?
+
+            directions = directions.reject { |item| item[:field] == 'turn_direction' }
+          end
+          return unless directions.all? do |item|
+            item[:lifetime] == :profile && item[:field] == 'working_preference' &&
+            context[:recommendations][item[:domain]] == item[:text]
+          end
+
+          # The recommendation and its rendered slot already bind the exact
+          # standing text. A new check may take its duplicate directive slot.
+          # The deferred digest binds the admitted domain even if this job
+          # subsequently identifies a task in multiline prose.
+          context.except(:revision, :items, :directives, :task).merge(replay: replay.except(:fact_ids))
+        end
+
         # Keep the same standing instructions when the human temporarily
         # overrides a preference. Only the current turn receives the exception.
         def directions(preferences:, types:, lifetime:, **)

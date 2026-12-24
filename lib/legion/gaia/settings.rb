@@ -26,6 +26,7 @@ module Legion
       # Restore historical snapshots independently of current admission or read limits.
       MIND_PROJECT_LIMIT = 32
       BEHAVIOR_EVIDENCE_LIMIT = 32
+      ARTIFACT_SPAN_LIMIT = 64
       # Receipts written before admission limits were configurable used this ceiling.
       CORRECTION_BYTES_LIMIT = 2048
 
@@ -83,7 +84,7 @@ module Legion
           turn_salience: 0.9, route_salience: 0.8,
           follow_up: { max_threads: 32, max_episodes: 96 },
           attribution: { max_proposals: 128, max_recent_receipts: 128, max_corrections: 128,
-                         max_correction_bytes: CORRECTION_BYTES_LIMIT },
+                         max_correction_bytes: CORRECTION_BYTES_LIMIT, max_artifact_spans: ARTIFACT_SPAN_LIMIT },
           evidence: { max_choices: 128, max_outcomes: 128, min_attempts: 2, min_competence: 0.5 },
           context: {
             max_projects: MIND_PROJECT_LIMIT, max_grants: 16, max_prior_goals: 4, max_recalled: 6,

@@ -45,7 +45,8 @@ module Legion
         private
 
         def feedback_receipt(claim:, observation:)
-          receipt = copy(value: claim[:receipt]).merge(status: 'claimed', feedback_id: claim[:feedback_id])
+          receipt = copy(value: claim[:receipt].except(:assistant_spans))
+          receipt.merge!(status: 'claimed', feedback_id: claim[:feedback_id])
           log.debug do
             "[gaia] action=claim_feedback advisory_id=#{receipt[:advisory_id]} feedback_id=#{claim[:feedback_id]} " \
               "conversation_id=#{receipt[:conversation_id]} response_id=#{receipt[:response_id]} " \

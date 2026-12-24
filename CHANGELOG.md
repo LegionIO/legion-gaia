@@ -6,8 +6,13 @@
 - Retain an explicit request for evidence on the specific need, including whether each item needs a citation. Named sources narrow the search among approved references without expanding access.
 - Let the host recheck source labels, document revisions and content digests before accepting or showing work. Withhold results that depend on unavailable or replaced sources, including after a restart.
 - Let the owner request a fresh plan when an authorized source check rejects a previously verified draft. Retire its pending delivery without adding a human rating.
+- Report inline interpretation outcomes, requested and effective output limits, response size and measured cache reads and writes. Distinguish missing counters from a reported zero.
 
 ### Fixed
+- Preserve an already selected standing profile when the same queued contact adds a new fact or check during a response. Recheck the original profile and reject superseded guidance.
+- Stop a deferred interpretation if Learning cancels the job or replaces the runner, including during inference or a pending commit.
+- Report a learned feedback change when a person explicitly rates a delivered draft and Executive accepts the rating.
+- Reject an exact copy of the assistant’s reply or a sentence from it as a rating of the requested draft, even after a restart. Store only bounded, delivery-specific digests. Requires `legion-llm >= 0.16.92` and `lex-agentic-language >= 0.1.31`.
 - Preserve a pending withdrawal if the same need is stated again with a different document. The owner can still confirm removal using the original ID.
 
 ## [0.13.7] - 2026-12-24

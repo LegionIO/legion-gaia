@@ -104,8 +104,11 @@ module Legion
         end
 
         def interpretation_status(identity:, project:, scope:, input:, view:, **)
-          return :ineligible if view&.dig(:status) == :ineligible
-          return unless input.key?(:interpretation_revision)
+          unless input.key?(:interpretation_revision)
+            return view[:status] if view && %i[interpreted partial offline ineligible].include?(view[:status])
+
+            return Legion::Settings[:gaia][:learning][:understand_conversations] ? :skipped : :disabled
+          end
 
           unless learning_job_available?
             log.warn("[gaia] action=interpret_turn status=unavailable exchange_id=#{scope[:exchange_id]}")
@@ -113,7 +116,7 @@ module Legion
           end
 
           subject = scope.merge(identity: identity, project: project).transform_values { |value| value&.dup&.freeze }
-          operation = -> { interpret_contact(subject: subject, input: input, view: view) }
+          operation = ->(current: nil) { interpret_contact(subject:, input:, view:, &current) }
           receipt = Legion::Extensions::Agentic::Learning::TurnJobs.submit(
             principal: scheduled_principal, operation: operation,
             conversation_id: subject[:conversation_id], exchange_id: subject[:exchange_id]
@@ -125,13 +128,13 @@ module Legion
           status
         end
 
-        def interpret_contact(subject:, input:, view:)
+        def interpret_contact(subject:, input:, view:, &current)
           active = mind
           owner = subject.fetch(:identity)
-          return { success: false, status: :stale } unless current_interpretation?(active, owner, input)
+          return { success: false, status: :stale } unless current_interpretation?(active, owner, input, &current)
 
           result = Legion::Gaia::Mind::Reasoning.interpret(view: view) do
-            current_interpretation?(active, owner, input)
+            current_interpretation?(active, owner, input, &current)
           end
           return { success: false, status: :stale } if result&.dig(:status) == :stale
 
@@ -147,15 +150,15 @@ module Legion
             # A parse failure can end interpretation before a turn exists.
             result = view.slice(:policy, :revision, :conversation).merge(reason: :invalid_output).merge(result)
           end
-          finish_interpretation(active: active, subject: subject, input: input, result: result)
+          finish_interpretation(active:, subject:, input:, result:, &current)
         end
 
-        def finish_interpretation(active:, subject:, input:, result:, **)
+        def finish_interpretation(active:, subject:, input:, result:, **, &current)
           stale = { success: false, status: :stale }
           with_active_operation(fallback: stale) do
             next stale unless active.equal?(mind) && understand? && learning_job_available?
 
-            applied = active.apply_interpretation(**subject, input: input, interpretation: result)
+            applied = active.apply_interpretation(**subject, input:, interpretation: result, &current)
             log.info("[gaia] action=apply_interpretation conversation_id=#{subject[:conversation_id]} " \
                      "exchange_id=#{subject[:exchange_id]} recorded=#{applied[:recorded]} " \
                      "status=#{result[:status]} reason=#{applied[:reason] || result[:reason]} " \
@@ -168,10 +171,10 @@ module Legion
           end
         end
 
-        def current_interpretation?(active, owner, input)
+        def current_interpretation?(active, owner, input, &)
           with_active_operation(fallback: false) do
             active.equal?(mind) && understand? && learning_job_available? &&
-              active.interpretation_current?(identity: owner, input: input)
+              active.interpretation_current?(identity: owner, input:, &)
           end
         end
       end

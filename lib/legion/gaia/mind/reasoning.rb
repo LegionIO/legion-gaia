@@ -95,19 +95,30 @@ module Legion
           def result_details(result:, outcome:, input:, **)
             result = {} unless result.is_a?(Hash)
             meta = result[:metadata] || {}
-            tokens = meta[:tokens] || {}
             routing = meta[:routing] || {}
             success = outcome&.dig(:success) == true
             status = success ? :ok : outcome&.dig(:reason) || :raised
             data = success ? outcome.fetch(:data) : {}
-            usage = %i[input output thinking total].map { |key| "#{key}_tokens=#{tokens.fetch(key, :unreported)}" }
             "status=#{status} success=#{success} stop_reason=#{meta.dig(:stop, :reason) || :unreported} " \
               "service_request_id=#{meta[:request_id]} service_conversation_id=#{meta[:conversation_id]} " \
               "provider=#{routing[:provider]} instance=#{routing[:instance]} " \
-              "model=#{routing[:model] || result[:model]} " \
-              "#{usage.join(' ')} result=#{data.empty? ? :none : data.keys.join(',')} #{proposals(input:, data:)}"
+              "model=#{routing[:model] || result[:model]} #{usage_details(meta:, result:)} " \
+              "result=#{data.empty? ? :none : data.keys.join(',')} #{proposals(input:, data:)}"
           end
           private :result_details
+
+          def usage_details(meta:, result:, **)
+            tokens = meta[:tokens] || {}
+            limits = meta[:output_limit] || {}
+            bytes = result[:raw].bytesize if result[:raw].is_a?(String)
+            usage = %i[input output thinking total cache_read cache_write].map do |key|
+              "#{key}_tokens=#{tokens[key] || :unreported}"
+            end
+            "requested_max_tokens=#{limits[:requested_max_tokens] || :unreported} " \
+              "effective_max_tokens=#{limits[:effective_max_tokens] || :unreported} " \
+              "output_bytes=#{bytes || :unreported} #{usage.join(' ')}"
+          end
+          private :usage_details
 
           # Report the specific proposal, without treating it as an applied
           # tool choice, reviewed evidence or successfully delivered answer.

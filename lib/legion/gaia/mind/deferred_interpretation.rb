@@ -15,8 +15,8 @@ module Legion
       module DeferredInterpretation
         include Legion::Logging::Helper
 
-        def interpretation_current?(identity:, input:, **)
-          unless interpretation_authorized?(identity: identity, input: input)
+        def interpretation_current?(identity:, input:, **, &)
+          unless interpretation_authorized?(identity:, input:, &)
             log.warn('[gaia] action=check_interpretation status=rejected reason=authority')
             return false
           end
@@ -34,12 +34,12 @@ module Legion
           !mode.nil?
         end
 
-        def apply_interpretation(identity:, conversation_id:, exchange_id:, project:, input:, interpretation:, **)
+        def apply_interpretation(identity:, conversation_id:, exchange_id:, project:, input:, interpretation:, **, &)
           unless valid_turn?(identity, conversation_id, exchange_id, project)
             log.warn('[gaia] action=commit_interpretation status=rejected reason=invalid_scope')
             return { recorded: false, reason: :invalid_scope }
           end
-          unless interpretation_authorized?(identity: identity, input: input)
+          unless interpretation_authorized?(identity:, input:, &)
             log.warn('[gaia] action=commit_interpretation status=rejected reason=stale_interpretation')
             return { recorded: false, reason: :stale_interpretation }
           end
@@ -48,8 +48,7 @@ module Legion
           token = @store.digest(parts: event)
           scope = project ? @store.digest(parts: ['project', project]) : Legion::Gaia::Mind::Experience::GLOBAL
           context = "action=commit_interpretation scope=#{scope} event_id=#{token}"
-          unless input[:event_id] == token && input[:scope] == scope &&
-                 @store.observed?(identity: identity, event: event)
+          unless recorded_contact?(input:, token:, scope:, identity:, event:)
             log.warn("[gaia] #{context} status=rejected reason=unmatched_turn")
             return { recorded: false, reason: :unmatched_turn }
           end
@@ -62,21 +61,23 @@ module Legion
 
           references = interpretation[:turn] ? turn_references(identity: identity, key: scope) : nil
           result = @store.update(identity: identity, event: ['interpretation', token]) do |state, _|
-            profile, mode = interpretation_profile(state: state, input: input, references: references)
-            unless profile && interpretation_authorized?(identity: identity, input: input)
+            profile, mode = interpretation_profile(state:, input:, references:)
+            unless profile && interpretation_authorized?(identity:, input:, &)
               next { recorded: false, reason: :stale_interpretation }
             end
 
             applied = record_interpretation!(profile:, token:, key:, result: interpretation, mode:)
             confirm_contact_clock!(state:, input:, profile:, applied:)
+            next { recorded: false, reason: :stale_interpretation } if block_given? && !yield
+
             applied
           end
           if result[:recorded]
-            cache_reviewed_prose(identity:, conversation_id:, exchange_id:, input:,
-                                 details: result.delete(:reviewed_prose))
+            details = result.delete(:reviewed_prose)
+            cache_reviewed_prose(identity:, conversation_id:, exchange_id:, input:, details:)
             log.info do
               "[gaia] #{context} status=recorded execution=deferred " \
-                "evidence_changes=#{result[:evidence_changes].inspect}"
+                "evidence_changes=#{result[:evidence_changes]}"
             end
           elsif result[:reason] == :duplicate
             log.debug { "[gaia] #{context} status=duplicate" }
@@ -88,7 +89,12 @@ module Legion
 
         private
 
+        def recorded_contact?(input:, token:, scope:, identity:, event:)
+          input.values_at(:event_id, :scope) == [token, scope] && @store.observed?(identity:, event:)
+        end
+
         def interpretation_authorized?(identity:, input:)
+          return false if block_given? && !yield
           return false unless Legion::Gaia::Mind::Store.valid_id?(value: identity)
           return false unless input.is_a?(Hash) && input[:recorded] == true && input[:interpretation_key].is_a?(Hash)
 
@@ -123,11 +129,9 @@ module Legion
           context = interpretation_context(state: state, input: input)
           return unless context
 
-          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: context[:key],
-                                                       references: references)
+          profile = Legion::Gaia::Mind::Experience.new(store: @store, state:, key: context[:key], references:)
           key = input.fetch(:interpretation_key)
-          origin = { state: state, profile: profile, key: key, token: input[:event_id],
-                     observations: input[:observations] }
+          origin = { state:, profile:, key:, token: input[:event_id], observations: input[:observations] }
           # interpretation_context already checked the latest input in this
           # conversation. A neutral turn in another thread leaves the proof intact.
           return [profile, :current] if interpretation_revision(**origin) == input[:interpretation_revision]
@@ -187,8 +191,7 @@ module Legion
                                                                                       token: token))
 
           project_context = profile.context[:key] != Legion::Gaia::Mind::Experience::GLOBAL
-          turn = combine(typed: key.slice(:domain, :signals, :preferences), insights: insights,
-                         project_context: project_context)
+          turn = combine(typed: key.slice(:domain, :signals, :preferences), insights:, project_context:)
           turn[:preferences] = turn[:preferences].drop(key[:preferences].size)
           turn[:signals] = turn[:signals].drop(key[:signals].size)
           turn[:preferences].reject! { |item| item[:scope] == 'project' } unless project_context
@@ -241,8 +244,7 @@ module Legion
             profile.apply_choices(turn: turn, token: token, offset: key[:signals].size,
                                   forecast: (forecast unless forecast&.dig(:delimited)))
           end
-          profile.partnership.learn(turn: turn, conversation: key[:conversation], token: token,
-                                    imprint: profile.imprint)
+          profile.partnership.learn(turn:, conversation: key[:conversation], token:, imprint: profile.imprint)
           if mode == :independent && !retained_evidence?(prior: prior, current: context[:knowledge],
                                                          additions: insights[:concepts].size)
             return { recorded: false, reason: :stale_interpretation }

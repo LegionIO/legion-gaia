@@ -15,6 +15,10 @@ module Legion
       module Initiative
         include Legion::Logging::Helper
 
+        # This view lasts for one owner transaction. Only a vote accepted
+        # by Executive can change the contact's evidence receipt.
+        attr_reader :benefit_token
+
         def decision(task:, options:, methods:, **)
           result = initiative.decision(task: task, options: options, methods: methods)
           return result unless result[:status] == :chosen
@@ -84,6 +88,7 @@ module Legion
 
           result = initiative.record_feedback(goal_id:, outcome:, token:, stale_sources:,
                                               select_next: Legion::Settings[:gaia][:learning][:enabled] == true)
+          @benefit_token = token if result[:recorded] && %w[helpful unhelpful].include?(outcome)
           retire_reference_revision(token) if result[:recorded] && outcome == 'forgotten'
           retired = stale_sources || %w[forgotten cancelled unhelpful resolved].include?(outcome)
           rotate_dialogue!(token) if result[:recorded] && retired

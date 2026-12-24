@@ -131,6 +131,13 @@ module Legion
             advisory[:partner_context_items] = select_context(advisory_id: advisory_id, context: context,
                                                               selected: selected)
           end
+          if advisory[:system_prompt] && selected[:behavioral_synapse_ids].empty?
+            stable = Legion::Gaia::Mind::StandingProfile.pending_context(context:)
+            if stable
+              selection[:pending_revision] = selection_revision(advisory:, context: stable, slots:)
+              selection[:context_key] ||= context[:scope]
+            end
+          end
           registered = Legion::Gaia::ResponseAttribution.register_advisory(
             advisory_id: advisory_id, identity: identity, conversation_id: conversation_id,
             exchange_id: exchange_id, selected: selected, dialogue_scope: context[:dialogue_scope], selection: selection
