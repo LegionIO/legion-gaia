@@ -63,10 +63,10 @@ module Legion
         candidates.each { |candidate| candidate[:advisory_type] = advisory_type_for(candidate: candidate) }
         apply_calibration_weights!(candidates: candidates, identity: identity_str)
         selected = select_slots(candidates: candidates)
-        return selected unless block_given? && selected.any? { |row| row[:source] == :memory }
+        return selected unless block_given? && selected.any? { |row| row[:type] == :trace }
 
-        yield selected.select { |row| row[:source] == :memory }
-        select_slots(candidates: candidates.reject { |row| row[:source] == :memory })
+        yield selected.select { |row| row[:type] == :trace }
+        select_slots(candidates: candidates.reject { |row| row[:type] == :trace })
       end
 
       def rejected_source_ids(traces:, **)

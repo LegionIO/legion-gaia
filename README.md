@@ -190,19 +190,21 @@ A repeated exchange, a generated reply or an idle heartbeat adds nothing.
 ### Conversation learning and latency
 
 The host records the authenticated turn, literal choices, replay marker and
-contact once. On an ordinary API turn with an event key and no prior reference
-or linked reply, the registered Learning extension submits interpretation and
-any independent review to the LegionIO job engine. The client can receive
-its answer or tool call while the Learning worker is still running.
-A stored style preference alone does not force an inline call.
+contact once. On an ordinary API turn with an event key, the registered
+Learning extension submits interpretation and any independent review to
+the LegionIO job engine. This includes ordinary follow-ups with a known
+prior or a matched dialogue window. The client can receive its answer or
+tool call while the Learning worker is still running.
 
 Set `gaia.learning.wait_for_interpretation` to `true` to interpret eligible
 API turns and complete any review before the answer is prepared. It defaults
 to `false`. Disabling `gaia.learning.understand_conversations` takes precedence
 over this setting. Neither option disables recording an accepted contact.
 
-A linked answer, clarification or request involving prior evidence can change
-which context is safe to use immediately. These calls still run inline.
+Clarifications, changes to remembered information, withdrawals and feedback
+on a delivered work product can affect what belongs in this answer. GAIA
+checks those before replying. A reply link without matching dialogue or an
+available earlier answer also keeps the synchronous path.
 Standalone clients and direct ingestion keep their synchronous contract.
 GAIA uses the ordinary `Legion::LLM.structured` service path with tools and
 debate disabled. The provider handles the current answer using its own
@@ -255,20 +257,29 @@ can include the supplied dialogue.
 ### Standing profile and current guidance
 
 GAIA labels selected adjustments with `lifetime: :profile` or
-`lifetime: :turn`. The profile describes GAIA’s role in LegionIO,
-the person’s established preferences and a bounded selection of supported
-facts. A tentative hypothesis cannot occupy a profile slot. The selection
-uses the existing `gaia.partner_model.max_slots` and `max_candidates` limits.
-Only the selected IDs stay pinned in memory for a conversation. Each request
-resolves them against the current owner and project. A correction, hold or
-withdrawal takes effect immediately. After restart GAIA rebuilds the profile
-from committed evidence.
+`lifetime: :turn`. The system profile describes GAIA’s role in LegionIO and
+the established habits, standing interests and preferences of this person
+with this agent. GAIA starts with the bond as it stood before the new
+contact, then rechecks each item against live evidence. The profile uses
+`gaia.partner_model.max_slots` and `max_candidates`. New conversations and
+project changes use the same bond. Restart rebuilds it from committed
+evidence. A correction, hold or withdrawal can immediately remove an item.
+Tentative claims, project instructions, needs and opportunities stay out of
+the profile.
 
 For example, a person who usually wants detailed answers can ask for a
 brief reply this time. The temporary instruction belongs to that turn.
 The next request keeps the original preference. Current guidance can also
-include a relevant verified result or one open clarification. This selection
-uses the same accepted contact without another model call.
+include a relevant verified result or one open clarification. GAIA excludes
+current claims from prior context and omits facts already in the profile.
+
+When interpretation is available in time, Language may suggest a concrete
+check for this answer, with a countercheck where useful. It must ground the
+suggestion in the current human request. A named earlier source must still
+be eligible. An independent review that is already running can veto the
+suggestion. The check needs no extra call, belongs only to this turn and
+cannot create a fact, authorize work or count as feedback. A late result
+cannot revise an already delivered answer or move the check to another turn.
 
 For history, the host calls `Legion::Gaia::Advisory.turn_contexts` once
 per projection. It receives only eligible advisory, exchange and adjustment
@@ -321,7 +332,10 @@ Look for `action=gaia_llm_call` immediately before each model call. The
 framework writes these as `ANY` in text logs and colors them purple in a
 color-enabled terminal. Each marker names the caller, operation, API and input
 size. A second marker for review means Language requested an independent check.
-The configured output ceiling is separate from the provider's final token usage.
+The matching `action=gaia_llm_result` has the same `call_id`, elapsed time,
+status and provider usage. Missing counts show as `unreported`.
+`action=advise` records the profile size and which kinds of guidance were
+selected. A selection alone cannot establish delivery.
 At debug level, `action=interpret_turn` reports the execution path.
 `action=structured_request` shows the stage, input and byte counts.
 `action=structured_response` includes elapsed time, model and output size.
@@ -506,6 +520,10 @@ together. Human interpretation and independent review have their own input.
 Configure `extensions.agentic.executive.goal_management.research` to restrict
 the available tools, stages, rounds, time and evidence volume. The defaults
 allow up to three rounds in one stage and 36 turns across a goal’s attempts.
+The selector requests thinking off and allows up to 4,096 output tokens
+by default so providers that still reason have room to return the structured
+selection. The lower of `research.max_output_tokens` and the host output
+ceiling applies. Planning, drafting and verification retain their own settings.
 Set `stages.plan`, `stages.work` or `stages.verify` to `false` to disable
 research during that stage. Without a grant, or
 with `research.enabled` set to `false`, Executive can still work from the
@@ -735,6 +753,11 @@ When a client supplies a previous response ID without a conversation, the host
 can resolve it against one pending delivery in the same project and dialogue.
 An ambiguous, consumed, foreign or revoked receipt cannot establish continuity.
 Recheck `advisory_current?` before applying a proposal after a pause or retry.
+For a confirmed duplicate of the same submission, the host can pass
+`same_turn: true` to `advise`. If the original answer already used the profile,
+GAIA can return the authorized profile alone with `selected.delivered: true`.
+Recheck that marker with `advisory_current?(..., delivered: true)`. This
+case has no new application receipt and cannot replay a temporary direction.
 
 ## Honest Boundaries
 
@@ -762,7 +785,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.6
+### Minimum companion versions for 0.13.7
 
 | Provider | Supported behavior |
 |----------|--------------------|
@@ -771,18 +794,18 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-memory 0.2.8`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.22`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, semantic review and answer context |
+| `lex-agentic-language 0.1.25`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, semantic review, answer context and current-turn checks |
 | `lex-agentic-learning 0.1.17`, `lex-synapse 0.4.41` | Asynchronous turn interpretation, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.10`, `lex-agentic-homeostasis 0.1.12` | Goal selection, stage research, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.14`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries, changes to conversation limits and durable containment |
-| `legion-llm 0.16.89`, `lex-llm 0.8.14` | Authenticated turn ingestion, standing profiles, turn-specific guidance, structured inference and provider routing |
+| `legion-llm 0.16.90`, `lex-llm 0.8.14` | Authenticated turn ingestion, standing profiles, turn-specific guidance, structured inference metadata and provider routing |
 
 PR checks install published dependencies from RubyGems. CI and the dependency
 scan use the same 23 companion revisions under `.ci-dependencies`, including
-`legion-llm 0.16.89` and `lex-llm 0.8.14`.
+`legion-llm 0.16.90` and `lex-llm 0.8.14`.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.

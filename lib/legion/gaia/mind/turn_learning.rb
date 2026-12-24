@@ -87,7 +87,7 @@ module Legion
         def turn_execution(frame:, view:, **)
           mode = if !view.fetch(:reader).eligible?
                    :ineligible
-                 elsif frame.channel_id.to_s == 'api' && frame.metadata[:event_key] && !frame.metadata[:in_reply_to] &&
+                 elsif frame.channel_id.to_s == 'api' && frame.metadata[:event_key] &&
                        !view[:immediate] && !Legion::Settings[:gaia][:learning][:wait_for_interpretation] &&
                        learning_hosted?
                    :learning_job

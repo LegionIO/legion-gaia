@@ -29,6 +29,7 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
     expect(described_class.ask(request: request)).to include(success: true, data: { operation: 'finish' })
     expect(calls).to contain_exactly(
       include(conversation_id: conversation, max_tokens: 384, tools: [], debate: false, tool_choice: { mode: :none },
+              thinking: { enabled: false }, include_metadata: true,
               caller: include(requested_by: include(type: :service, identity: 'gaia:mind')),
               messages: exchange + [{ role: :user, content: Legion::JSON.dump(request[:input]) }])
     )
@@ -40,6 +41,7 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
       described_class.ask(request: request.merge(input: { stage: 'work' }))
     end
     expect(calls.first).to include(max_tokens: 128, conversation_id: conversation)
+    expect(calls.first).not_to have_key(:thinking)
     expect(calls.first[:messages].first(2)).to eq(exchange)
   end
 
@@ -61,6 +63,7 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
                             input: { stage: phase, observation: { sources: [{ id: 92, content: 'Kiln log' }] } })
       expect(described_class.ask(request: query)).to include(success: true)
       expect(calls.first).to include(conversation_id: 'b' * 64, tools: [], tool_choice: { mode: :none }, debate: false)
+      expect(calls.first).not_to have_key(:thinking)
       expect(calls.first[:messages]).to eq(query[:history] + [{ role: :user,
                                                                 content: Legion::JSON.dump(query[:input]) }])
 
@@ -70,6 +73,77 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
       end
       expect { described_class.ask(request: query, conversation_id: 'c' * 64) }.to raise_error(ArgumentError)
       expect(calls.length).to eq(1)
+    end
+  end
+
+  context 'with measured structured output' do
+    let(:messages) { [] }
+    let(:usage) do
+      {
+        request_id: 'r-5', conversation_id: 'service-3', stop: { reason: :max_tokens },
+        tokens: { input: 2095, output: 384, thinking: 374, total: 2479 },
+        routing: { provider: :fixture, instance: 'preferred', model: 'reasoning' }
+      }
+    end
+
+    before do
+      allow(described_class.log).to receive(:unknown) do |message = nil, **fields, &block|
+        messages << [message || block.call, fields]
+      end
+    end
+
+    it 'pairs each call with its terminal event and keeps a truncated selection invalid' do
+      expect(Legion::LLM).to receive(:structured) do |thinking:, max_tokens:, include_metadata:, **|
+        expect(messages.size).to eq(1)
+        expect([thinking, max_tokens, include_metadata]).to eq([{ enabled: false }, 384, true])
+        { valid: false, metadata: usage, data: { action: 'done', question: '' } }
+      end
+      selector = request.merge(input: { stage: 'research', phase: 'work', goal: {}, available: ['inventory'] })
+      expect(described_class.ask(request: selector)).to eq(success: false, reason: :invalid_output)
+      expect(messages.size).to eq(2)
+      first, last = messages.map(&:first)
+      call_id = first[/call_id=([a-f0-9]{24})/, 1]
+      expect(call_id).not_to be_nil
+      expect(first).to include('status=starting', 'purpose=select_tool', 'phase=work', 'thinking=false',
+                               'max_tokens=384', 'history_messages=2', 'added=available')
+      expect(last).to include("call_id=#{call_id}", 'success=false', 'status=invalid_output',
+                              'stop_reason=max_tokens', 'input_tokens=2095', 'output_tokens=384',
+                              'thinking_tokens=374', 'total_tokens=2479', 'request_id=r-5',
+                              'provider=fixture', 'instance=preferred', 'model=reasoning', 'result=none',
+                              'service_conversation_id=service-3')
+      expect(last).not_to include('proposed_action')
+      expect(messages.map(&:last)).to all(include(conv_id: conversation))
+    end
+
+    it 'reports the offered selector choice without claiming execution or including the private question' do
+      answer = { action: 'inventory', question: 'What is left in storage?' }
+      allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: answer)
+      selector = request.merge(input: { stage: 'research', phase: 'work', available: ['inventory'] })
+      expect(described_class.ask(request: selector)).to include(success: true, data: answer)
+      expect(messages.last.first).to include('proposed_action=inventory')
+      expect(messages.last.first).not_to include(answer.fetch(:question))
+      described_class.ask(request: request)
+      expect(messages.last.first).to include('proposed_action=unavailable')
+    end
+
+    it 'reports added dialogue without inventing missing token usage' do
+      dialogue = [{ role: 'user', content: 'What is next?' }]
+      with_history = request.merge(input: { human: 'Use concise replies.', prior: [], recent_turns: dialogue })
+      described_class.ask(request: with_history, stage: :interpretation, conversation_id: 'c', exchange_id: 'e')
+      expect(messages.first.first).to include('purpose=interpret_human_turn', 'added=recent_turns', 'recent_messages=1')
+      expect(messages.last.first).to include('success=true', 'input_tokens=unreported', 'thinking_tokens=unreported')
+      expect(messages.map(&:last)).to all(include(conv_id: 'c', exchange_id: 'e'))
+    end
+
+    it 'closes the same call on a provider timeout or a raised programming error' do
+      allow(described_class).to receive(:handle_exception)
+      allow(Legion::LLM).to receive(:structured).and_raise(Timeout::Error)
+      expect(described_class.ask(request: request)).to include(reason: :timeout)
+      expect(messages.last.first).to include('success=false', 'status=timeout')
+      allow(Legion::LLM).to receive(:structured).and_raise(NoMethodError, 'implementation defect')
+      expect { described_class.ask(request: request) }.to raise_error(NoMethodError)
+      expect(messages.size).to eq(4)
+      expect(messages.last.first).to include('success=false', 'status=raised')
     end
   end
 

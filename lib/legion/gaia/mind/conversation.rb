@@ -192,7 +192,6 @@ module Legion
 
         def discard_turns(identity:, context_key: nil, through: nil, **)
           owner = @store.owner_key(identity: identity)
-          @standing_profile.clear!(owner: owner, context_key: context_key)
           @turns.update do |current|
             current.reject do |key, turn|
               key.first == owner && (!context_key || turn[:key] == context_key) &&
@@ -227,7 +226,7 @@ module Legion
         def combine(typed:, insights:, project_context:, **)
           return typed unless insights
 
-          parsed = typed.merge(insights.slice(:topic, :concepts, :cues, :relevant_ids, :clarification))
+          parsed = typed.merge(insights.slice(:topic, :concepts, :cues, :relevant_ids, :clarification, :direction))
           parsed[:relevant_ids] = [] if parsed[:clarification]
           parsed[:domain] = insights[:domain] if parsed[:domain] == 'general'
           # Language narrows standing claims to the verified project. Compare

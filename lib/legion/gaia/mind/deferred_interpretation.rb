@@ -70,8 +70,8 @@ module Legion
             record_interpretation!(profile: profile, token: token, key: key, result: interpretation, mode: mode)
           end
           if result[:recorded]
-            cache_reviewed_prose(identity: identity, conversation_id: conversation_id, exchange_id: exchange_id,
-                                 input: input, details: result.delete(:reviewed_prose))
+            cache_reviewed_prose(identity:, conversation_id:, exchange_id:, input:,
+                                 details: result.delete(:reviewed_prose))
             log.info do
               "[gaia] #{context} status=recorded execution=deferred " \
                 "evidence_changes=#{result[:evidence_changes].inspect}"
@@ -180,12 +180,9 @@ module Legion
         end
 
         def reviewed_additions(profile:, key:, insights:, mode:, token:)
-          if insights[:preferences].any? do |item|
-            item[:operation] == 'revoke'
-          end && !(mode == :current && profile.revocable_preference?(turn: insights, receipt: key,
-                                                                     token: token))
-            return
-          end
+          revocation = insights[:preferences].any? { |item| item[:operation] == 'revoke' }
+          return if revocation && !(mode == :current && profile.revocable_preference?(turn: insights, receipt: key,
+                                                                                      token: token))
 
           project_context = profile.context[:key] != Legion::Gaia::Mind::Experience::GLOBAL
           turn = combine(typed: key.slice(:domain, :signals, :preferences), insights: insights,
@@ -213,6 +210,9 @@ module Legion
           if complete
             summary[:fallback] -= 1
             summary[:interpreted] += 1
+            if mode == :current && result.dig(:turn, :direction)
+              applied[:reviewed_prose] = (applied[:reviewed_prose] || {}).merge(direction: result[:turn][:direction])
+            end
           end
           if context[:last_inputs].last[:id] == token
             summary.merge!(status: result[:status].to_s, reason: result[:reason]&.to_s)

@@ -12,9 +12,9 @@ RSpec.describe Legion::Gaia, 'applied advice and delivered responses' do
       event_key: 'a' * 64, content: 'Review this release.' }
   end
 
-  def offer(context_key:, exchange: 'original', owner: person)
+  def offer(context_key:, exchange: 'original', owner: person, same_turn: false)
     described_class.advise(caller: { requested_by: { type: :human, principal_id: owner, identity: 'display' } },
-                           conversation_id: 'thread', exchange_id: exchange, context_key: context_key)
+                           conversation_id: 'thread', exchange_id: exchange, context_key: context_key, same_turn:)
   end
 
   def deliver(proposal, **overrides)
@@ -78,8 +78,10 @@ applied: receipt)).to include(recorded: true, durable: true)
                                               project: 'blue', content: text)
         expect(result).to include(observed: true, context_key: key, task: task)
         applies = task == 'release_review' || shared
-        prompt = offer(context_key: key, exchange: task).fetch(:system_prompt)
-        expect(prompt.include?('budget_tokens: 3')).to be(applies)
+        proposal = offer(context_key: key, exchange: task)
+        expect(proposal.fetch(:system_prompt)).not_to include('budget_tokens: 3')
+        notes = Array(proposal[:partner_context_items]).map { |item| item[:text] }.join
+        expect(notes.include?('budget_tokens: 3')).to be(applies)
         stats = { conversation_id: 'thread', context_key: key, domain: task, length_tokens: 4 }
         expect(Legion::Gaia::Gut.check(identity: person, draft_stats: stats)).to include(conflict: applies)
         expect(Legion::Gaia::Gut.check(identity: person, draft_stats: stats.merge(length_tokens: 3)))
@@ -219,6 +221,42 @@ applied: receipt)).to include(recorded: true, durable: true)
     expect(ledger.status_for(identity: person)).to include(pending: 1, completed: 0)
   end
 
+  it 'retains only the profile on a confirmed same-turn retry without recording another delivery' do
+    Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
+    synapses.crystallize(identity: person, domain: 'format', directive: 'Use a table', origin: 'explicit')
+    message = turn.merge(content: 'This time, keep it brief.')
+    key = described_class.observe_turn(**message).fetch(:context_key)
+    original = offer(context_key: key)
+    expect(original.fetch(:partner_directives).first[:text]).to include('brief')
+    expect(original.fetch(:system_prompt)).to include('Use a table')
+    expect(offer(context_key: key, same_turn: true).fetch(:selected)).not_to have_key(:delivered)
+    expect(deliver(original)).to include(recorded: true, durable: true)
+    expect(offer(context_key: key)).to be_empty
+
+    2.times do |attempt|
+      restart if attempt.positive?
+      retry_result = described_class.observe_turn(**message)
+      expect(retry_result).to include(observed: false, reason: :duplicate, same_turn: true, context_key: key)
+      replay = offer(context_key: key, same_turn: true)
+      expect(replay.fetch(:system_prompt)).to eq(original[:system_prompt])
+      expect(replay.keys).to contain_exactly(:system_prompt, :advisory_id, :selected)
+      expect(replay[:selected]).to include(delivered: true, trace_ids: [], behavioral_synapse_ids: [])
+      expect(replay[:selected][:adjustments]).to contain_exactly(include(lifetime: :profile, field: :system_prompt))
+      proof = message.slice(:identity, :conversation_id, :exchange_id)
+                     .merge(context_key: key, advisory_id: replay[:advisory_id])
+      expect(described_class.advisory_current?(**proof)).to be(false)
+      expect(described_class.advisory_current?(**proof, delivered: true)).to be(true)
+      proof.each_key do |field|
+        expect(described_class.advisory_current?(**proof, field => 'other', delivered: true)).to be(false)
+      end
+      expect(deliver(replay, response_id: 'wire-second')).to include(recorded: false)
+      expect(ledger.status_for(identity: person)).to include(pending: 1, completed: 0)
+      expect(report(project: 'blue')[:observations]).to eq(1)
+    end
+    expect(described_class.erase_private_mind!(identity: person)).to include(erased: true)
+    expect(offer(context_key: key, same_turn: true)).to be_empty
+  end
+
   it 'links a named correction to only the applied habit in that domain' do
     Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
     tone = synapses.crystallize(identity: person, domain: 'tone', directive: 'Be direct', origin: 'explicit')
@@ -233,9 +271,11 @@ applied: receipt)).to include(recorded: true, durable: true)
     entries = ledger.corrections_for(identity: person, conversation_id: 'thread', context_key: scope)
     expect(entries.size).to eq(1)
     expect(entries.first[:content_payload]).to include(applied_synapse_ids: [format[:id]], response_id: 'wire-reply')
-    prompt = offer(context_key: scope, exchange: 'next').fetch(:system_prompt)
-    expect(prompt).to include('Use prose', 'Be direct')
-    expect(prompt).not_to include('Use a table')
+    following = offer(context_key: scope, exchange: 'next')
+    prompt = following.fetch(:system_prompt)
+    expect(prompt).to include('Be direct')
+    expect(prompt).not_to include('Use a table', 'Use prose')
+    expect(following[:partner_context_items]).to include(include(kind: 'trace', text: 'Use prose'))
     expect(synapses.for(identity: person, domain: 'tone')[:consecutive_failures]).to eq(0)
   end
 end

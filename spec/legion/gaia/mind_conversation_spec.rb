@@ -19,8 +19,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
   before do
     allow(Legion::LLM).to receive(:started?).and_return(true)
     allow(Legion::LLM).to receive(:structured) do |messages:, system:, schema:, tools:, tool_choice:, caller:,
-                                                   debate:, thinking: nil, conversation_id: nil|
+                                                   debate:, include_metadata:, thinking: nil, conversation_id: nil|
       expect(db.in_transaction?).to be(false)
+      expect(include_metadata).to be(true)
       client = "legion-gaia/#{Legion::Gaia::VERSION}"
       expect(caller).to include(class: Legion::Gaia::Mind::Reasoning.name, client: client, user_agent: client)
       expect(caller[:requested_by]).to include(type: :service, identity: 'gaia:mind', credential: :internal)
@@ -1059,15 +1060,17 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
         expect(Legion::Gaia.observe_turn(**http_turn)).to include(interpretation_status: :queued)
         expect(jobs.first.call).to include(status: :learned)
       end
-      expect(events.map(&:first)).to eq(%i[debug unknown info debug unknown info])
+      expect(events.map(&:first)).to eq(%i[debug unknown info unknown debug unknown info unknown])
       expect(events.map(&:last)).to all(include(conv_id: 'live-thread', exchange_id: 'live-turn'))
       expect(events[0][1]).to include('stage=interpretation', 'thinking=true', 'input_bytes=', http_turn[:content])
       expect(events[1][1]).to include('action=gaia_llm_call source=legion-gaia operation=interpretation api=structured',
                                       "input_bytes=#{Legion::JSON.dump(requests.first).bytesize}", 'thinking=true')
-      expect(events[3][1]).to include('stage=review', 'schema_bytes=')
-      expect(events[4][1]).to include('action=gaia_llm_call source=legion-gaia operation=review api=structured',
+      expect(events[3][1]).to include('action=gaia_llm_result', 'operation=interpretation', 'success=true')
+      expect(events[4][1]).to include('stage=review', 'schema_bytes=')
+      expect(events[5][1]).to include('action=gaia_llm_call source=legion-gaia operation=review api=structured',
                                       "configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]}")
-      expect(events[5][1]).to include('status=ok', 'duration_ms=')
+      expect(events[6][1]).to include('status=ok', 'duration_ms=')
+      expect(events[7][1]).to include('action=gaia_llm_result', 'operation=review', 'success=true')
     end
 
     it 'does not announce a model call when there is no request or the service is stopped' do
@@ -1153,10 +1156,60 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(report).to include(observations: 1, concepts: [])
     end
 
-    it 'keeps interpretation for a linked reply on the current turn' do
+    it 'retains the conservative current-turn path for a link without trusted history' do
       expect(Legion::Gaia.observe_turn(**http_turn, in_reply_to: 'an-earlier-reply')).to include(interpreted: true)
       expect(jobs).to be_empty
       expect(requests.size).to eq(2)
+    end
+
+    it 'queues an ordinary linked reply with both the scoped prior and the admitted dialogue exactly once' do
+      opening = turns[:pattern][:human]
+      Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: true } }) do
+        say(name: :pattern, thread: 'live-thread', event_key: Digest::SHA256.hexdigest('earlier-origin'))
+      end
+      requests.clear
+      rows = [{ role: :user, content: opening }, { role: :assistant, content: 'Hablemos de las cañas del oboe.' }]
+      reply = http_turn.merge(content: '¿Alguna idea para las cañas del oboe?', in_reply_to: 'prior-response')
+      expect(Legion::Gaia.observe_turn(**reply) { |**| rows }).to include(interpretation_status: :queued)
+      rows.last[:content] = 'Changed after admission'
+      expect(requests).to be_empty
+      expect(Legion::Gaia.observe_turn(**reply)).to include(reason: :duplicate)
+      expect(jobs.size).to eq(1)
+      expect(jobs.first.call).to include(success: true)
+      expect(requests.first.fetch(:prior)).to include(include(topic: 'cañas del oboe'))
+      expect(requests.first[:recent_turns]).to eq([{ role: 'user', content: opening },
+                                                   { role: 'assistant', content: 'Hablemos de las cañas del oboe.' }])
+      expect(jobs.first.call).to include(status: :stale)
+      expect(report[:observations]).to eq(2)
+    end
+
+    it 'applies a withdrawal against existing evidence before the provider can reuse it' do
+      teach
+      finish_goal
+      requests.clear
+      expect(Legion::Gaia.observe_turn(**http_turn, content: turns[:withdraw][:human])).to include(interpreted: true)
+      expect(jobs).to be_empty
+      expect(report[:concepts].first).to include(forget_pending: true)
+      expect(report[:pursuits].first).to include(paused: true)
+    end
+
+    it 'preserves a check on the original contact only and never turns it into durable evidence' do
+      question = 'How should I test the deployment rollback?'
+      check = 'Can the previous reader still load the deployment data after rollback?'
+      turns[:probe] = { human: question, interpretation: {
+        domain: 'release_review', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [],
+        direction: { check: check, countercheck: '', ref: '', evidence: question }
+      } }
+      origin = { thread: 'live-thread', id: 'live-turn' }
+      expect(Legion::Gaia.observe_turn(**http_turn, content: question)).to include(interpretation_status: :queued)
+      expect(directives(**origin)).not_to include(check)
+      expect(jobs.first.call).to eq(success: true, status: :interpreted)
+      expect(directives(**origin)).to include(check)
+      expect(requests.size).to eq(1)
+      expect(report).to include(concepts: [], hypotheses: [], observations: 1)
+      expect(Legion::Data::Model::Local::Gaia::Mind.on(database: db).select_map(:snapshot).join).not_to include(check)
+      submit(text: 'How about the next release?', id: 'later', thread: 'live-thread')
+      expect(directives(thread: 'live-thread', id: 'later')).not_to include(check)
     end
   end
 

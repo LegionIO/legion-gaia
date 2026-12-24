@@ -83,11 +83,21 @@ module Legion
             previous_response: params[:in_reply_to] && previous_response, source_type: :human_direct,
             project_context: !params[:project].nil?, clarification: clarification
           )
-          # A linked correction or withdrawal must be resolved before offering
-          # the affected context in this reply.
-          view = { reader: reader, revision: partner.revision, conversation: thread, immediate: !prior.empty? }
+          immediate = immediate_interpretation?(reader:, params:, previous_response:, recent:, identity:, profile:,
+                                                state:)
+          view = { reader: reader, revision: partner.revision, conversation: thread, immediate: immediate }
           view[:dialogue_anchor] = anchor if recent&.any?
           view
+        end
+
+        # A link can be ordinary conversation. Resolve changes to remembered
+        # evidence and feedback on an actual delivered artifact before replying.
+        def immediate_interpretation?(reader:, params:, previous_response:, recent:, identity:, profile:, state:, **)
+          return true if params[:corrected_constraint] || reader.requires_current_reply?
+          return true if params[:in_reply_to] && !previous_response && !recent&.any?
+
+          prior_artifacts(identity: identity, metadata: params, context_key: profile.context[:key],
+                          dialogue: state[:history_epoch] || state[:generation]).any?
         end
 
         # Only the host can supply dialogue, and only for human turns we already

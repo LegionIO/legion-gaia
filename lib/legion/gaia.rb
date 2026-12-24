@@ -84,10 +84,10 @@ module Legion
         @proactive_dispatcher ||= Legion::Gaia::ProactiveDispatcher.new
       end
 
-      def advise(conversation_id:, caller:, messages: [], exchange_id: nil, context_key: nil, **)
+      def advise(conversation_id:, caller:, messages: [], exchange_id: nil, context_key: nil, same_turn: false, **)
         with_active_operation(fallback: nil) do
           Legion::Gaia::Advisory.advise(conversation_id: conversation_id, messages: messages, caller: caller,
-                                        exchange_id: exchange_id, context_key: context_key)
+                                        exchange_id: exchange_id, context_key: context_key, same_turn: same_turn)
         end
       end
 
@@ -415,7 +415,8 @@ module Legion
         end
       end
 
-      def advisory_current?(advisory_id:, identity:, conversation_id:, exchange_id:, context_key:, agent_id: nil, **)
+      def advisory_current?(advisory_id:, identity:, conversation_id:, exchange_id:, context_key:, agent_id: nil,
+                            delivered: false, **)
         return false unless [advisory_id, conversation_id, exchange_id, context_key].all? do |value|
           Legion::Gaia::Mind::Store.valid_id?(value: value)
         end
@@ -423,6 +424,12 @@ module Legion
         result = with_mind(identity, {}) do |active|
           next {} unless private_capability?(capability: :reason, additional: [:learn])
           next {} if agent_id && agent_id != @agent_id
+
+          if delivered == true
+            revision = Legion::Gaia::Advisory.build_advisory(identity:, conversation_id:, exchange_id:, context_key:,
+                                                             same_turn: true, revision_only: true)
+            next { current: revision == advisory_id }
+          end
 
           selected = selection_current?(identity: identity, advisory_id: advisory_id) do |revision|
             # A late interpretation can add evidence after a first greeting

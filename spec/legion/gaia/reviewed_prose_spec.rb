@@ -76,8 +76,10 @@ RSpec.describe Legion::Gaia, 'reviewed human prose' do
           expect(submit_prose(text: text)).to include(reason: :duplicate, learned: false)
           expect(context_state[:threads]).to contain_exactly(include(task: task))
           expect(context_state[:domain_counts]).to eq(release_review: 1)
-          expect(advice(id: 'opening')[:partner_context_items]).to include(include(kind: 'fact',
-                                                                                   text: a_string_including(claim)))
+          opening = advice(id: 'opening')
+          expect(Array(opening[:partner_context_items])).not_to include(include(kind: 'fact'))
+          expect(opening[:system_prompt].to_s).not_to include(claim)
+          expect(report[:concepts]).to include(include(kind: 'need', value: claim))
           tick = described_class.heartbeat
           expect(tick.dig(:results, :sensory_processing, :filtered, 0, :domain)).to eq(task)
           expect(described_class.sensory_buffer).to be_empty

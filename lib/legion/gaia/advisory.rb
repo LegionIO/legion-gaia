@@ -23,7 +23,7 @@ module Legion
 
       # This path reads scoped local evidence only. Selected adjustments are
       # proposals; only the final-output receipt can report that they were applied.
-      def advise(caller:, conversation_id: nil, exchange_id: nil, context_key: nil, **)
+      def advise(caller:, conversation_id: nil, exchange_id: nil, context_key: nil, same_turn: false, **)
         return nil unless Legion::Gaia.started?
 
         identity = human_identity(caller: caller)
@@ -32,10 +32,12 @@ module Legion
         exchange = exchange_id || value_for(hash: caller, key: :exchange_id)
         started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
         advice = build_advisory(identity: identity, conversation_id: conversation_id, context_key: context_key,
-                                exchange_id: exchange)
+                                exchange_id: exchange, same_turn: same_turn)
         elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
-        log.debug("action=advise fields=#{advice.keys.join(',')} duration_ms=#{elapsed}",
-                  conv_id: conversation_id, exchange_id: exchange, duration_ms: elapsed)
+        log.unknown(conv_id: conversation_id, exchange_id: exchange, duration_ms: elapsed) do
+          "action=advise conversation_id=#{conversation_id} exchange_id=#{exchange} " \
+            "#{guidance_summary(advice: advice)} duration_ms=#{elapsed}"
+        end
         advice
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.advisory.advise')
@@ -78,7 +80,8 @@ module Legion
         {}
       end
 
-      def build_advisory(identity:, conversation_id:, exchange_id:, context_key: nil, revision_only: false, **)
+      def build_advisory(identity:, conversation_id:, exchange_id:, context_key: nil, revision_only: false,
+                         same_turn: false, **)
         context = Legion::Gaia.mind&.projection(identity: identity, conversation_id: conversation_id,
                                                 exchange_id: exchange_id, context_key: context_key)
         return {} unless context && (!context_key || context[:scope] == context_key)
@@ -95,10 +98,14 @@ module Legion
                                              slots: slots, recommendations: context[:recommendations]) do |used|
           rendered = used
         end
-        if prompt
-          advisory[:system_prompt] = prompt
-          origins[:system_prompt] = { source: :partner_context }
+        if same_turn == true
+          prior = Legion::Gaia::ResponseAttribution.delivered_profile(
+            identity:, conversation_id:, exchange_id:, context_key:, dialogue_scope: context[:dialogue_scope], prompt:
+          )
+          return prior if revision_only
+          return delivered_advice(identity:, conversation_id:, context_key:, prompt:, advisory_id: prior) if prior
         end
+        apply_profile!(advisory:, origins:, context:, rendered:, prompt:) if prompt
         advisory.compact!
         return {} if advisory.empty? && context[:directives].empty? && Array(context[:items]).empty?
 
@@ -111,6 +118,24 @@ module Legion
                            conversation_id: conversation_id, exchange_id: exchange_id, context: context,
                            selection: { revision: revision, context_key: context_key, replay: context[:replay] })
       end
+
+      def apply_profile!(advisory:, origins:, context:, rendered:, prompt:, **)
+        advisory[:system_prompt] = prompt
+        origins[:system_prompt] = { source: :partner_context }
+        represented = rendered.filter_map { |slot| slot[:source_id] if slot[:type] == :fact }
+        context[:items]&.reject! { |item| item[:kind] == 'fact' && represented.include?(item[:fact_id]) }
+      end
+      private_class_method :apply_profile!
+
+      def delivered_advice(identity:, conversation_id:, context_key:, prompt:, advisory_id:, **)
+        profile = { system_prompt: prompt }
+        selected = selected_provenance(
+          identity:, conversation_id:, advisory_id:, slots: [], advisory: profile,
+          origins: { system_prompt: { source: :partner_context } }
+        )
+        profile.merge(advisory_id: advisory_id, selected: selected.merge(delivered: true, context_key: context_key))
+      end
+      private_class_method :delivered_advice
 
       def selection_revision(advisory:, context:, slots:, **)
         applied = advisory.slice(:system_prompt, :tool_hint, :suppress, :routing_hint)
@@ -204,8 +229,6 @@ module Legion
                  'GAIA and this person work together in LegionIO. Follow the current request first.']
         rendered = build_partner_slots(identity: identity, slots: slots, recommendations: recommendations, &)
         parts << rendered if rendered
-        qualifier = Legion::Gaia::VisibleGrowth.epistemic_qualifier(identity: identity)
-        parts << qualifier if qualifier
         parts.join("\n\n")
       end
 

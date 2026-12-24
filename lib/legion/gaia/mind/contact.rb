@@ -127,12 +127,12 @@ module Legion
           key = turn_key(identity, conversation_id, exchange_id)
           @turns.update do |current|
             row = current[key]
-            next current unless row && row[:delimited]
+            next current unless row && (row[:delimited] || details.keys == [:direction])
             next current unless row.values_at(:generation, :key, :input_id) ==
                                 input.values_at(:generation, :scope, :event_id)
 
             rows = current.merge(key => ::Ractor.make_shareable(row.merge(details), copy: true))
-            discard_domain_counts!(turns: rows, key: key, delayed: true)
+            discard_domain_counts!(turns: rows, key: key, delayed: true) if details.key?(:domain)
             rows.freeze
           end
         end
@@ -190,10 +190,10 @@ module Legion
             end
 
             turn = parse_turn(content, content_type, metadata, project, interpretation&.dig(:turn))
+            turn[:bond] = @standing_profile.before_contact(store: @store, state: state)
             evidence = profile.partner_evidence
-            receipt = accept_turn(identity: identity, state: state, profile: profile, token: token, turn: turn,
-                                  content: content, conversation: conversation, interpretation: interpretation,
-                                  metadata: metadata)
+            receipt = accept_turn(identity:, state:, profile:, token:, turn:, content:, conversation:, interpretation:,
+                                  metadata:)
             receipt.merge(evidence_changes: profile.evidence_changes(previous: evidence))
           end
           [result, turn]

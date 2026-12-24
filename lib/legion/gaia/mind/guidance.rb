@@ -54,7 +54,6 @@ module Legion
           evidence = partner.recalled(turn: turn, conversation: turn&.dig(:conversation))
           resolved = profile.resolve_preferences(turn: turn, seeds: seeds, recall: evidence[:recall])
           preferences = resolved[:preferences]
-          standing = profile.preferences(seeds: seeds)
           items = answer_context(turn, resolved[:recall], evidence[:artifacts])
           items = [] if turn&.dig(:withdrawal)
           dialogue = state[:history_epoch] || state[:generation]
@@ -66,12 +65,12 @@ module Legion
                                      conversation_id: conversation_id, dialogue: dialogue)
           end
           items << prompt if prompt
-          baseline = @standing_profile.project(store: @store, state: state, profile: profile,
-                                               conversation_id: conversation_id, standing: standing,
-                                               artifacts: evidence[:artifacts])
+          baseline = @standing_profile.project(store: @store, state:, profile:, conversation_id:, exchange_id:, turn:,
+                                               seeds:, artifacts: evidence[:artifacts])
           { **baseline, scope: key, dialogue_scope: dialogue, revision: partner.revision,
                         task: turn&.dig(:domain), preferences: as_slots(preferences, identity), items: items,
-                        standing: as_slots(standing, identity), **directions_for(profile, turn, preferences, standing) }
+                        standing: as_slots(baseline[:standing], identity),
+                        **directions_for(profile, turn, preferences, baseline) }
         end
 
         # A standalone history lookup may have no new proposal to read.
@@ -141,18 +140,21 @@ module Legion
           turn&.dig(:key) || context_key || Legion::Gaia::Mind::Experience::GLOBAL
         end
 
-        def directions_for(profile, turn, preferences, standing)
+        def directions_for(profile, turn, preferences, baseline)
+          standing = baseline.fetch(:standing)
+          suggestion = @standing_profile.direction(turn: turn, sources: baseline[:replay])
           local = preferences.reject { |domain, row| standing.dig(domain, :value) == row[:value] }
           directions = @standing_profile.directions(preferences: local, types: PREFERENCE_TYPES, lifetime: :turn)
+          directions << suggestion if suggestion
           if turn
             decision = profile.decide(task: turn[:domain], turn: turn)
             directions.unshift(priority_direction(profile, decision)) if decision[:focus]
           end
-          baseline = @standing_profile.directions(preferences: standing, types: PREFERENCE_TYPES, lifetime: :profile)
+          persistent = @standing_profile.directions(preferences: standing, types: PREFERENCE_TYPES, lifetime: :profile)
           limit = Legion::Settings[:gaia][:learning][:context][:max_directives]
-          selected = (directions.compact + baseline).first(limit)
+          selected = (directions.compact + persistent).first(limit)
           { directives: selected.map { |direction| direction.merge(scope: profile.context[:key]) },
-            recommendations: baseline.first(limit).to_h { |row| [row[:domain], row[:text]] } }
+            recommendations: persistent.first(limit).to_h { |row| [row[:domain], row[:text]] } }
         end
 
         def optional_prompt(profile:, turn:, identity:, conversation_id:, dialogue:)
@@ -186,6 +188,8 @@ module Legion
             turn: turn, recall: recall, artifacts: artifacts
           )
           result[:items].select do |item|
+            next false if item[:source_ids].include?(turn[:input_id])
+
             Legion::Extensions::Agentic::Defense::EpistemicVigilance.eligible_result?(text: item[:text])
           end
         end

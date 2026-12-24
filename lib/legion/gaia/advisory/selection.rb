@@ -143,6 +143,28 @@ module Legion
 
         private
 
+        # This is a selection, not a delivery receipt. An introduction or
+        # notice is separate from substantive help for the current answer.
+        def guidance_summary(advice:, **)
+          selected = advice.fetch(:selected, {})
+          profile = Array(selected[:sources]).count { |row| row[:field].to_s == 'system_prompt' }
+          additions = Array(selected[:adjustments]).filter_map do |item|
+            next unless item[:source] == :mind && item[:lifetime] == :turn
+
+            item[:kind] || item[:field]
+          end
+          helpful = additions - Legion::Gaia::VisibleGrowth::PROMPTS.keys - ['withdrawal']
+          reason = if advice.empty?
+                     :no_authorized_context
+                   elsif helpful.empty?
+                     :no_new_check_or_relevant_history
+                   else
+                     :selected
+                   end
+          "reason=#{reason} profile_items=#{profile} profile_bytes=#{advice[:system_prompt].to_s.bytesize} " \
+            "turn_items=#{helpful.size} added=#{additions.empty? ? :none : additions.join(',')}"
+        end
+
         # A standing direction that did not fit in the profile can still
         # guide this answer. Keep it within the original directive budget,
         # defer to a turn override, and never repeat it on a later message.
@@ -207,7 +229,9 @@ module Legion
             id = trace[:source_id].to_s
             next unless Legion::Gaia::Mind::Store.valid_id?(value: id)
 
-            text = trace[:content].to_s[0, length]
+            content = trace[:content]
+            content = content.map { |key, value| "#{key}: #{value}" }.join(', ') if content.is_a?(Hash)
+            text = content.to_s[0, length]
             next unless Legion::Extensions::Agentic::Defense::EpistemicVigilance.eligible_result?(text: text)
 
             context[:items] << { kind: 'trace', text: text, trace_id: id, domain: trace[:domain] }

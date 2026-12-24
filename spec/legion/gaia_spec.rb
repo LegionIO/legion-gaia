@@ -464,7 +464,8 @@ RSpec.describe Legion::Gaia do
         corrected_constraint: 'Use short bullets', domain: 'communication'
       ))
       following = Legion::Gaia::Advisory.advise(caller: caller, conversation_id: 'c1', exchange_id: 'next')
-      expect(following.fetch(:system_prompt)).to include('Use short bullets')
+      expect(following.fetch(:partner_context_items)).to include(include(kind: 'trace', text: 'Use short bullets'))
+      expect(following.fetch(:system_prompt)).not_to include('Use short bullets')
       expect(following.fetch(:system_prompt)).not_to include('Use long paragraphs')
       expect(Legion::Gaia::BehavioralSynapse.for(identity: 'A', domain: 'communication')[:confidence])
         .to be_within(0.0001).of(0.7)

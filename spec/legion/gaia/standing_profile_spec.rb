@@ -56,7 +56,47 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
     turns
   end
 
-  it 'uses corroborated knowledge in the original language and removes a held fact before deletion' do
+  it 'adds an established interest from the next turn without restating it or crossing bonds' do
+    statement = 'Me interesan los grabados botánicos.'
+    value = 'Grabados con motivos botánicos'
+    query = '¿Cuál es una buena muestra de grabados?'
+    item = { kind: 'interest', topic: 'grabados', value: value, action: 'assert', scope: 'standing',
+             ref: '', cues: ['grabados'], source: 'explicit', confidence: 0.95, evidence: statement }
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+      input = Legion::JSON.load(messages.last.fetch(:content))
+      data = if input[:candidates]
+               { checks: input[:candidates].map { |row| { ref: row[:ref], supported: row[:evidence] == statement } } }
+             else
+               { domain: 'general', topic: 'grabados', cues: ['grabados'], preferences: [], signals: [],
+                 relevant_ids: input[:human] == query ? input[:prior].map { |row| row[:ref] } : [],
+                 concepts: input[:human] == statement ? [item] : [] }
+             end
+      { valid: true, data: data }
+    end
+    submit(text: statement, id: 'opening')
+    concept = report[:concepts].fetch(0)
+    expect(advice(id: 'opening')[:system_prompt]).not_to include(value)
+    submit(text: query, id: 'next')
+    next_turn = advice(id: 'next')
+    baseline = next_turn.fetch(:system_prompt)
+    expect(baseline.scan(value).length).to eq(1)
+    expect(Array(next_turn[:partner_context_items])).not_to include(include(kind: 'fact'))
+    submit(text: query, thread: 'new', project: 'orchard', id: 'other')
+    expect(advice(id: 'other', thread: 'new')[:system_prompt]).to eq(baseline)
+    expect(advice(id: 'other', thread: 'new', user: 'foreign')[:system_prompt]).to be_nil
+    restart
+    submit(text: statement, id: 'again')
+    expect(advice(id: 'again')[:system_prompt]).to eq(baseline)
+    removed = Legion::Gaia.record_concept_feedback(identity: person, concept_id: concept[:id],
+                                                   outcome: 'forgotten', confirm: true, evidence_id: 'remove')
+    expect(removed).to include(recorded: true)
+    expect(advice(id: 'again')[:system_prompt]).not_to include(value)
+    restart
+    expect(advice(id: 'new')[:system_prompt]).not_to include(value)
+  end
+
+  it 'keeps the current restatement out of both layers and recalls it on a later related request' do
     turns = rehearsal
     submit(text: turns[:pattern][:human], thread: 'first', id: 'pattern')
     tentative = report[:hypotheses].first
@@ -64,8 +104,14 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
     submit(text: turns[:echo][:human], thread: 'second', id: 'echo')
     fact = report[:concepts].first
     expect(fact[:evidence_ids].size).to eq(2)
-    expect(advice(thread: 'second', id: 'echo')[:system_prompt]).to include(fact.fetch(:value), 'Inferred')
+    present = advice(thread: 'second', id: 'echo')
+    expect(present[:system_prompt]).not_to include(fact.fetch(:value))
+    expect(Array(present[:partner_context_items])).not_to include(include(kind: 'fact'))
     expect(advice(thread: 'first', id: 'pattern')[:system_prompt]).not_to include(fact.fetch(:value))
+    submit(text: turns[:leaving][:human], thread: 'third', id: 'leaving')
+    later = advice(thread: 'third', id: 'leaving')
+    expect(later[:system_prompt]).to eq(present[:system_prompt])
+    expect(later[:partner_context_items]).to include(include(kind: 'fact', text: include(fact[:value], 'Inferred')))
     # This test has not prepared the second referent (the finished goal).
     # The human withdrawal here addresses the original opportunity alone.
     withdrawal = turns[:withdraw][:interpretation]
@@ -74,29 +120,34 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
     submit(text: turns[:withdraw][:human], thread: 'withdraw', id: 'withdraw')
     expect(report[:concepts].first[:forget_pending]).to be(true)
     expect(advice(thread: 'second', id: 'later')[:system_prompt]).not_to include(fact[:value])
+    expect(Array(advice(thread: 'third', id: 'leaving')[:partner_context_items])).not_to include(include(kind: 'fact'))
   end
 
-  it 'rebuilds from retained facts after restart and immediately honors an owner correction without a model call' do
+  it 'keeps corrected opportunities in the record without promoting them to standing instructions' do
     turns = rehearsal
     submit(text: turns[:pattern][:human], thread: 'first')
     submit(text: turns[:echo][:human], thread: 'second')
     fact = report[:concepts].first
     restart
     expect(Legion::LLM).not_to receive(:structured)
-    expect(advice(id: 'after-restart')[:system_prompt]).to include(fact.fetch(:value))
+    expect(advice(id: 'after-restart')[:system_prompt]).not_to include(fact.fetch(:value))
     replacement = 'Una lista para comparar partituras del ensayo.'
     receipt = Legion::Gaia.record_concept_feedback(identity: person, concept_id: fact[:id], outcome: 'corrected',
                                                    replacement: replacement, evidence_id: 'edit')
     expect(receipt[:recorded]).to be(true)
     updated = advice(id: 'updated')
-    expect(updated[:system_prompt]).to include(replacement, 'Reported')
-    expect(updated[:system_prompt]).not_to include(fact[:value])
+    expect(report[:concepts].first).to include(value: replacement, source: 'explicit')
+    expect(updated[:system_prompt]).not_to include(fact[:value], replacement)
     expect(advice(id: 'updated', user: 'unrelated')[:system_prompt]).to be_nil
   end
 
   it 'keeps an exception on its own turn and resumes the established style on the next request' do
     submit(text: 'I prefer detailed answers.', id: 'regular')
-    baseline = advice(id: 'regular')
+    first = advice(id: 'regular')
+    expect(first[:system_prompt]).not_to include('detailed')
+    expect(directions(offer: first, lifetime: :turn).join).to include('detailed')
+    submit(text: 'Can we ship?', id: 'after')
+    baseline = advice(id: 'after')
     expect(directions(offer: baseline, lifetime: :profile).join).to include('detailed')
     submit(text: 'This time, keep it brief.', id: 'exception')
     exception = advice(id: 'exception')
@@ -117,11 +168,27 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
     expect(patch[:system_prompt]).not_to include('detailed')
   end
 
+  it 'keeps the same profile bytes when existing preferences are restated in another order' do
+    short = 'I prefer short answers.'
+    format = 'I prefer markdown.'
+    submit(text: short, id: 'style')
+    submit(text: format, id: 'format')
+    messages = ['Continue.', short, 'Please continue.', format, 'Can we proceed?']
+    profiles = messages.each_with_index.map do |text, index|
+      id = "repeat-#{index}"
+      submit(text:, thread: id, id:)
+      advice(thread: id, id:).fetch(:system_prompt)
+    end
+    expect(profiles.first).to include('brief', 'markdown')
+    expect(profiles.uniq).to eq([profiles.first])
+  end
+
   it 'keeps one standing exposure and one active exception when only one directive fits' do
     rules = Legion::Extensions::Mesh::Helpers::PreferenceProfile::INSTRUCTION_MAP.fetch(:verbosity)
     policy = { show_milestones: false, context: { max_directives: 1 } }
     Legion::Settings.with_overlay(gaia: { learning: policy }) do
-      inputs = ['I prefer detailed answers.', 'This time, keep it brief.', 'What next?', 'I prefer short answers.']
+      submit(text: 'I prefer detailed answers.', id: 'initial')
+      inputs = ['What did we miss?', 'This time, keep it brief.', 'What next?', 'I prefer short answers.']
       projections = inputs.each_with_index.map do |text, index|
         exchange = "limited-#{index}"
         submit(text: text, id: exchange)
@@ -130,10 +197,15 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
         projection = Legion::LLM::Inference::EnrichmentInjector.gaia_projection(advisory: offer, **scope)
         ids = projection.fetch(:adjustment_ids)
         expect(ids.uniq).to eq(ids)
-        expect(ids.size).to eq(index == 1 ? 2 : 1)
+        expect(ids.size).to eq([1, 3].include?(index) ? 2 : 1)
         applied = scope.merge(exchange_id: exchange, advisory_id: offer[:advisory_id], adjustment_ids: ids)
         receipt = acknowledge(reference: applied, response_id: "reply-#{index}")
-        expect(receipt.dig(:receipt, :selected, :sources)).to contain_exactly(include(type: :preference))
+        sources = receipt.dig(:receipt, :selected, :sources)
+        if index == 3
+          expect(sources).to be_empty
+        else
+          expect(sources).to contain_exactly(include(type: :preference))
+        end
         projection
       end
       baseline, exception, ordinary, corrected = projections
@@ -145,8 +217,10 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
       else
         expect(exception[:content]).to start_with(baseline[:content]).and include(rules[:concise])
       end
-      expect(corrected[:content]).to include(rules[:concise])
-      expect(corrected[:content]).not_to include(rules[:detailed])
+      expect(corrected[:turn_block].text).to include(rules[:concise])
+      expect(corrected[:content]).not_to include(rules[:detailed], rules[:concise])
+      submit(text: 'Please continue.', id: 'fresh', thread: 'new-thread')
+      expect(advice(thread: 'new-thread', id: 'fresh')[:system_prompt]).to include(rules[:concise])
     end
   end
 
@@ -156,7 +230,8 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
       Legion::Settings.with_overlay(gaia: policy) do
         submit(text: 'I prefer detailed answers.', id: 'style')
         submit(text: 'I prefer markdown.', id: 'format')
-        ordinary = advice(id: 'format')
+        submit(text: 'Can we proceed?', id: 'ordinary')
+        ordinary = advice(id: 'ordinary')
         submit(text: 'This time, keep it brief.', id: 'override')
         exception = advice(id: 'override')
         expect(exception[:system_prompt]).to eq(ordinary[:system_prompt])
@@ -274,18 +349,16 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
     expect(advisory.turn_contexts(**submission)).to eq({})
   end
 
-  it 'keeps the selected facts stable until their evidence changes or the conversation changes' do
-    pins = described_class.new
-    key = { owner: 'owner', context_key: 'global', thread: 'thread', dialogue: 'current' }
-    base = { kind: 'interest', topic: 'instrumentos', value: 'Violín', id: 'a', evidence_ids: ['one'],
-             source: 'explicit' }
+  it 'orders only standing interests and preferences independently of activity, task and project' do
+    profile = described_class.new
+    base = { kind: 'interest', scope: 'standing', topic: 'instrumentos', value: 'Violín',
+             id: 'a', evidence_ids: ['one'], source: 'explicit' }
     another = base.merge(id: 'b', value: 'Trompeta')
-    ids = ->(**params) { pins.select(**key, **params).map { |row| row[:source_id] } }
-    expect(ids.call(facts: [base])).to eq(['a'])
-    expect(ids.call(facts: [another, base])).to eq(['a'])
-    expect(ids.call(thread: 'other', facts: [another, base])).to contain_exactly('a', 'b')
-    expect(ids.call(facts: [another])).to eq(['b'])
-    pins.clear!(owner: 'owner', context_key: 'global')
-    expect(ids.call(facts: [another, base])).to contain_exactly('a', 'b')
+    excluded = [base.merge(id: 'c', scope: 'project'), base.merge(id: 'd', kind: 'need'),
+                base.merge(id: 'e', kind: 'opportunity'), base.merge(id: 'f', scope: 'turn')]
+    active = [another, base, *excluded]
+    expect(profile.select(facts: active).map { |row| row[:source_id] }).to eq(%w[a b])
+    expect(profile.select(facts: active.reverse)).to eq(described_class.new.select(facts: active))
+    expect(profile.select(facts: [another])).to contain_exactly(include(source_id: 'b'))
   end
 end

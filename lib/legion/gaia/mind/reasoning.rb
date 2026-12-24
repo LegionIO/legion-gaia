@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'securerandom'
 require 'timeout'
 require 'legion/extensions/agentic/language/partner_insights'
 require 'legion/extensions/extinction/containment'
@@ -14,6 +15,12 @@ module Legion
       # Only the leased Executive job can supply prior decision turns.
       # Human interpretation and independent verification remain separate.
       module Reasoning
+        PURPOSE = {
+          'interpretation' => :interpret_human_turn, 'review' => :check_proposed_changes,
+          'plan' => :plan_goal, 'work' => :draft_artifact, 'verify' => :verify_artifact,
+          'research' => :select_tool
+        }.freeze
+
         class << self
           include Legion::Logging::Helper
 
@@ -24,7 +31,6 @@ module Legion
           def ask(request:, stage: nil, conversation_id: nil, exchange_id: nil, **)
             return { success: false, reason: :unavailable } unless request && enabled?
 
-            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
             input = request.fetch(:input)
             system = request.fetch(:system)
             schema = request.fetch(:schema)
@@ -39,33 +45,83 @@ module Legion
                 "thinking=#{options.dig(:thinking, :enabled)} history_messages=#{history.length} input=#{message}"
             end
 
-            # A service request uses normal routing and audit without starting
-            # another human conversation or asking GAIA to advise itself.
+            # Bare planning and verification have no human conversation ID.
+            # This correlation stays local to the log, outside the model input.
+            call = "source=legion-gaia operation=#{operation} api=structured call_id=#{SecureRandom.hex(12)} #{context}"
             client = "legion-gaia/#{Legion::Gaia::VERSION}"
             log.unknown(conv_id: conversation_id, exchange_id: exchange_id) do
-              "action=gaia_llm_call source=legion-gaia operation=#{operation} api=structured " \
-                "input_bytes=#{message.bytesize} system_bytes=#{system.bytesize} " \
-                "recent_messages=#{Array(input[:recent_turns]).size} " \
-                "configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]} " \
-                "history_messages=#{history.length} max_tokens=#{options[:max_tokens]} " \
-                "thinking=#{stage ? options[:thinking][:enabled] : :default}"
+              "action=gaia_llm_call #{call} status=starting #{request_details(input:, operation:, options:)} " \
+                "input_bytes=#{message.bytesize} system_bytes=#{system.bytesize} history_messages=#{history.length}"
             end
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond)
             result = Legion::LLM.structured(
               messages: history + [{ role: :user, content: message }],
-              system: system, schema: schema,
+              system: system, schema: schema, include_metadata: true,
               tools: [], tool_choice: { mode: :none }, debate: false, **options,
               caller: { class: name, client: client, user_agent: client,
                         requested_by: { identity: 'gaia:mind', type: :service, credential: :internal } }
             )
-            structured_result(result: result, started: started, context: context, conversation_id: conversation_id,
-                              exchange_id: exchange_id)
+            outcome = structured_result(result:, started:, context:, conversation_id:, exchange_id:)
           rescue Legion::LLM::Errors::InvalidRequest, Legion::LLM::Errors::InvalidRoutingContext,
                  Legion::LLM::Errors::CapabilityUnsupported
             raise
           rescue IOError, SystemCallError, Timeout::Error, Legion::JSON::ParseError, Legion::LLM::LLMError => e
             handle_exception(e, level: :warn, operation: 'gaia.mind.reason')
-            { success: false, reason: e.is_a?(Timeout::Error) ? :timeout : :provider_error }
+            outcome = { success: false, reason: e.is_a?(Timeout::Error) ? :timeout : :provider_error }
+          ensure
+            if started
+              elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :millisecond) - started
+              log.unknown(conv_id: conversation_id, exchange_id: exchange_id, duration_ms: elapsed) do
+                "action=gaia_llm_result #{call} duration_ms=#{elapsed} #{result_details(result:, outcome:, input:)}"
+              end
+            end
           end
+
+          def request_details(input:, operation:, options:, **)
+            added = input.except(:stage, :phase, :purpose, :human).filter_map do |key, value|
+              key if value && value != [] && value != {}
+            end
+            thinking = options.key?(:thinking) ? options[:thinking][:enabled] : :default
+            sources = Array(input.dig(:observation, :sources)).size
+            "purpose=#{input[:purpose] || PURPOSE.fetch(operation.to_s, :goal)} phase=#{input[:phase] || operation} " \
+              "added=#{added.empty? ? :none : added.join(',')} recent_messages=#{Array(input[:recent_turns]).size} " \
+              "prior_items=#{Array(input[:prior]).size} tool_sources=#{sources} " \
+              "available=#{Array(input[:available]).size} " \
+              "configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]} " \
+              "max_tokens=#{options[:max_tokens] || :default} thinking=#{thinking}"
+          end
+          private :request_details
+
+          def result_details(result:, outcome:, input:, **)
+            result = {} unless result.is_a?(Hash)
+            meta = result[:metadata] || {}
+            tokens = meta[:tokens] || {}
+            routing = meta[:routing] || {}
+            success = outcome&.dig(:success) == true
+            status = success ? :ok : outcome&.dig(:reason) || :raised
+            data = success ? outcome.fetch(:data) : {}
+            usage = %i[input output thinking total].map { |key| "#{key}_tokens=#{tokens.fetch(key, :unreported)}" }
+            "status=#{status} success=#{success} stop_reason=#{meta.dig(:stop, :reason) || :unreported} " \
+              "request_id=#{meta[:request_id]} service_conversation_id=#{meta[:conversation_id]} " \
+              "provider=#{routing[:provider]} instance=#{routing[:instance]} " \
+              "model=#{routing[:model] || result[:model]} " \
+              "#{usage.join(' ')} result=#{data.empty? ? :none : data.keys.join(',')} #{proposals(input:, data:)}"
+          end
+          private :result_details
+
+          # Report the specific proposal, without treating it as an applied
+          # tool choice, reviewed evidence or successfully delivered answer.
+          def proposals(input:, data:, **)
+            fields = data.filter_map { |field, value| "#{field}=#{value.length}" if value.is_a?(Array) }
+            if input[:stage] == 'research' && data.key?(:action)
+              allowed = data[:action] == 'done' || Array(input[:available]).include?(data[:action])
+              fields << "proposed_action=#{allowed ? data[:action] : :unavailable}"
+            end
+            fields << "proposed_pass=#{data[:passed]}" if [true, false].include?(data[:passed])
+            fields << "direction_proposed=#{data[:direction].is_a?(Hash)}" if data.key?(:direction)
+            fields.join(' ')
+          end
+          private :proposals
 
           def exchange(request:, stage:, conversation_id:, **)
             options = { conversation_id: conversation_id }.compact
@@ -80,6 +136,9 @@ module Legion
             phase = operation == 'research' ? input[:phase] : operation
             return [[], options] if %w[plan verify].include?(operation) && !input[:observation].is_a?(Hash)
 
+            # The selector must return a complete action and question. Keep
+            # reasoning available for the plan, work product and verification.
+            options[:thinking] = { enabled: false } if operation == 'research'
             options[:conversation_id] ||= request[:conversation_id] if request[:conversation_id]
             if %w[plan verify].include?(phase)
               validate_exchange!(request: request, operation: operation, conversation_id: options[:conversation_id])

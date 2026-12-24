@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.7] - 2026-12-24
+
+### Changed
+- Let ordinary follow-ups use the Learning worker with verified recent dialogue. Keep corrections, withdrawals, open clarifications and delivered work feedback on the current response path. Requires `lex-agentic-language >= 0.1.25`.
+- Build the system profile from the established bond before admitting a new contact. Keep current requests, project evidence, corrections and single-turn checks in their own scope.
+- Let a screened verification question guide the current answer without recording a personal claim, issuing a tool or repeating it in history.
+- Report reasoning purpose and supplied context before dispatch and the terminal model, token counts, finish reason and outcome afterward.
+
+### Fixed
+- On a confirmed retry of a delivered submission, recover only the current authorized profile and record no second receipt. Requires `legion-llm >= 0.16.90`.
+- Select research tools with thinking disabled so a small structured decision can return its complete action and question. Preserve conversation thinking, the ordinary goal stages and explicit output limits.
+- Keep a new or restated claim out of its own prior context. When a standing fact already appears in the profile, omit its duplicate from the turn.
+
 ## [0.13.6] - 2026-12-23
 
 ### Added

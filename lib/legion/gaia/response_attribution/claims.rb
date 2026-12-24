@@ -95,6 +95,21 @@ module Legion
           claim
         end
 
+        def feedback_rejection(identity:, observation:, feedback_id:, state:)
+          return :missing_feedback_id unless feedback_id
+          return :identity_mismatch if observation[:identity] && observation[:identity].to_s != identity.to_s
+          return :unmatched unless state && !state[:erased]
+          return :duplicate_feedback if state[:receipts].values.any? { |receipt| receipt[:feedback_id] == feedback_id }
+          if retired_match(identity: identity, state: state, correlation: { feedback_id: feedback_id })
+            return :duplicate_feedback
+          end
+
+          references = observation.values_at(:advisory_id, :in_reply_to, :exchange_id, :response_id)
+          return :missing_correlation if state[:compacted] && references.none? { |ref| identifier(value: ref) }
+
+          nil
+        end
+
         def prepare_claim(identity:, observation:, state:)
           feedback_id = identifier(value: observation[:feedback_id])
           reason = feedback_rejection(identity: identity, observation: observation,
