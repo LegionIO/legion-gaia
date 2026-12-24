@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.22] - 2026-12-24
+
+### Added
+- List goal IDs for the current owner and project at `GET /api/gaia/goals`. Leave drafts and source passages out of the list.
+
+### Fixed
+- Show an explicit retry on project goal detail when an authorized source has gone stale. Keep the draft withheld and suppress the hint during a hold.
+- Keep the original reply link when a reviewed correction repeats a requirement without changing the work. Actual changes, withdrawals and holds still invalidate stale replies. Requires `lex-agentic-memory` 0.2.16.
+
 ## [0.13.21] - 2026-12-24
 
 ### Added

@@ -361,6 +361,22 @@ module Legion
         end
       end
 
+      def register_goals_route(app:, **)
+        register_owner_route(app: app, verb: :get, path: '/api/gaia/goals') do |identity, project|
+          unless params.empty? && request.body&.read(1).to_s.empty?
+            halt 400, json_error('invalid_request', 'goal listing accepts no parameters')
+          end
+
+          report = Legion::Gaia::Disclosure.owner_records(identity: identity, project: project)
+          halt 409, json_response(report, status_code: 409) unless report[:available]
+
+          goals = (Array(report[:pursuits]) + Array(report[:goals])).map do |entry|
+            entry.slice(:id, :status, :stage, :kind, :deliverable, :verified, :evidence_count, :paused, :forget_pending)
+          end
+          json_response({ scope: project ? 'project' : 'standing', goals: goals, count: goals.size })
+        end
+      end
+
       def register_detail_route(app:, **)
         { concept: %i[concepts hypotheses], goal: %i[pursuits goals] }.each do |kind, fields|
           register_owner_route(app: app, verb: :get, path: "/api/gaia/#{kind}s/:#{kind}_id") do |identity, project|
@@ -439,6 +455,7 @@ module Legion
         register_dream_route(app: app)
         register_concepts_route(app: app)
         register_goal_review_routes(app: app)
+        register_goals_route(app: app)
         register_detail_route(app: app)
         register_concept_feedback_route(app: app)
         register_goal_feedback_route(app: app)

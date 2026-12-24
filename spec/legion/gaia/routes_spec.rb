@@ -929,6 +929,9 @@ RSpec.describe Legion::Gaia::Routes do
       capture_route(registration: :register_detail_route, verb: :get,
                     path: '/api/gaia/concepts/:concept_id')
     end
+    let(:goals_route) do
+      capture_route(registration: :register_mind_routes, verb: :get, path: '/api/gaia/goals')
+    end
     let(:goal_route) do
       capture_route(registration: :register_detail_route, verb: :get,
                     path: '/api/gaia/goals/:goal_id')
@@ -947,6 +950,30 @@ RSpec.describe Legion::Gaia::Routes do
       allow(Legion::Gaia).to receive(:mind_report).with(identity: 'human-a')
                                                   .and_return({ available: true, concepts: [concept],
                                                                 hypotheses: [candidate], pursuits: [goal] })
+    end
+
+    it 'lists only the current project goal IDs, status and recognized labels' do
+      local = goal.merge(scope: 'project', deliverable: 'checklist')
+      different = goal.merge(scope: 'standing', id: 'f' * 64)
+      report = { available: true, goals: [different], pursuits: [local] }
+      expect(Legion::Gaia).to receive(:mind_report).with(identity: 'human-a', project: 'green').and_return(report)
+      ctx = build_route_context(gaia_up: true, env: owner_env(project: 'green'))
+      item = { id: local[:id], status: 'ready', stage: 'feedback', deliverable: 'checklist', verified: true,
+               evidence_count: 0 }
+      expect(ctx.instance_exec(&goals_route)).to eq(status: 200, body: { scope: 'project', goals: [item], count: 1 })
+      expect(ctx.cache_options).to eq(%i[private no_store])
+    end
+
+    it 'excludes the artifact and disallows selecting a scope from query or body' do
+      ctx = build_route_context(gaia_up: true)
+      expected = { scope: 'standing', goals: [goal.slice(:id, :status, :stage, :verified)], count: 1 }
+      expect(ctx.instance_exec(&goals_route)[:body]).to eq(expected)
+
+      expect(Legion::Gaia).not_to receive(:mind_report)
+      [{ params: { owner: 'other' } }, { params: { project: 'green' } }, { body: '{}' }].each do |extra|
+        ctx = build_route_context(gaia_up: true, **extra)
+        expect(catch(:halt) { ctx.instance_exec(&goals_route) }.first).to eq(400)
+      end
     end
 
     it 'limits trusted project detail to actionable labels and counts while filtering other scopes' do
@@ -1010,7 +1037,7 @@ RSpec.describe Legion::Gaia::Routes do
     it 'denies unauthenticated access before reading storage' do
       expect(Legion::Gaia).not_to receive(:mind_report)
       ctx = build_route_context(gaia_up: true, env: owner_env(identity: nil))
-      [concepts_route, concept_route, goal_route].each do |route|
+      [concepts_route, concept_route, goals_route, goal_route].each do |route|
         expect(catch(:halt) { ctx.instance_exec(&route) }.first).to eq(401)
       end
     end
@@ -1103,6 +1130,7 @@ RSpec.describe Legion::Gaia::Routes do
       expect(Legion::Gaia::Disclosure).not_to receive(:report)
       routes = {
         register_ticks_route: '/api/gaia/ticks', register_mind_route: '/api/gaia/mind',
+        register_goals_route: '/api/gaia/goals',
         register_concepts_route: '/api/gaia/concepts', register_detail_route: '/api/gaia/goals/:goal_id',
         register_partner_report_route: '/api/gaia/partner/:identity/report'
       }

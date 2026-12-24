@@ -134,6 +134,23 @@ RSpec.describe Legion::Gaia::Disclosure do
     expect(project).to eq(standing.merge(scope: 'project', evidence_count: 0))
   end
 
+  it 'retains a permitted project source refresh without opening a withheld draft' do
+    row = { id: 'c' * 64, deliverable: 'checklist', requires_evidence: true, source_status: 'withheld',
+            next_action: :retry, status: 'ready', stage: 'feedback', verified: false,
+            artifact: { title: 'old', body: 'private' }, research_calls: [{ tool: 'private' }] }
+    rows = [row, row.except(:next_action), row.merge(verified: true), row.merge(requires_evidence: false),
+            row.merge(review_status: 'withheld'), row.merge(paused: true), row.merge(forget_pending: true),
+            row.merge(status: 'completed', stage: 'closed'), row.merge(reason: 'unknown'),
+            row.merge(outcome: 'unhelpful')]
+    allow(Legion::Gaia).to receive(:mind_report).with(identity: 'alice', project: 'gate')
+                                                .and_return({ available: true, pursuits: rows })
+    records = described_class.owner_records(identity: 'alice', project: 'gate').fetch(:pursuits)
+    expect(records.size).to eq(rows.size)
+    expect(records.first).to include(next_action: :retry, verified: false, source_status: 'withheld')
+    expect(records.drop(1).filter_map { |item| item[:next_action] }).to be_empty
+    expect(Legion::JSON.dump(records)).not_to include('private', 'research_calls', 'artifact')
+  end
+
   it 'offers a scoped retry only for eligible withheld checklists' do
     row = { id: 'c' * 64, deliverable: 'checklist', review_status: 'withheld', verified: false,
             reason: 'unsupported_details', next_action: 'retry', status: 'ready', stage: 'feedback',

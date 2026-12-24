@@ -478,6 +478,8 @@ Set `extensions.agentic.executive.goal_management.retry_seconds` to change
 the interval. If Dispatch declines to queue the job, the next heartbeat
 can try again immediately.
 
+Use `GET /api/gaia/goals` to find the ID of an ongoing pursuit. This returns the current `scope`, `count` and `goals` with IDs and status. The list accepts no body or query parameters. Open `GET /api/gaia/goals/:goal_id/review` for the corresponding research. Selecting a project leaves the standing summary unchanged.
+
 The host binds the project independently of text in a request. With a trusted
 project, `scopes` identifies the standing `goals` and `decision` alongside
 project-specific `activity`, `bootstrap` and optional `pending_actions`. Look at
@@ -924,8 +926,7 @@ Confidence and bond strength never grant permission.
 - Idle decay: `confidence * 0.998^hours`.
 - Autonomy ladder, driven by confidence: `observe` 0.0–0.3, `filter` 0.3–0.6, `transform` 0.6–0.8,
   `autonomous` 0.8–1.0.
-- Auto-revert: after exactly 3 consecutive failures, the mutation's recorded `before_state` is
-  restored automatically.
+- On eligible workflows, Synapse attempts a revert when failures reach the configured threshold. Check `reverted` to verify restoration. Technical review workflows require a measured destination result.
 
 **Knowledge confidence — two tiers, two gems:**
 
@@ -1076,13 +1077,13 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.14
+### Minimum companion versions for 0.13.22
 
 | Provider | Supported behavior |
 |----------|--------------------|
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.56`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions, passage selection and sole-expert checks |
-| `lex-agentic-memory 0.2.13`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
+| `lex-agentic-memory 0.2.16`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.39`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
@@ -1095,7 +1096,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `legion-llm 0.16.92`, `lex-llm 0.8.14` | Authenticated turn ingestion, standing profiles, turn-specific guidance, confirmed artifact delivery and structured inference metadata |
 
 PR checks install published dependencies from RubyGems. CI and the dependency
-scan use the same 24 companion revisions under `.ci-dependencies`, including
+scan use the same 25 companion revisions under `.ci-dependencies`, including
 the exact commits of `legion-llm` and `lex-llm` specified in the workflow.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
@@ -1671,6 +1672,7 @@ GAIA registers routes with [`Legion::API`](https://github.com/LegionIO/LegionIO)
 | `GET` | `/api/gaia/concepts` or `/api/gaia/concepts/:concept_id` | Inspect supported and tentative observations. |
 | `POST` | `/api/gaia/concepts/:concept_id/feedback` | Supply an evidence ID and `confirmed`, `corrected`, `rejected` or `kept`. |
 | `DELETE` | `/api/gaia/concepts/:concept_id` | Forget one concept with explicit confirmation and a stable evidence ID. |
+| `GET` | `/api/gaia/goals` | List goal and pursuit IDs and progress in the current scope. The list omits drafts and source passages. |
 | `GET` | `/api/gaia/goals/:goal_id` | Inspect standing work and any released artifact, or project status and recognized labels in a trusted project. |
 | `POST` | `/api/gaia/goals/:goal_id/feedback` | Record a scoped outcome and independent evidence ID. |
 | `POST` | `/api/gaia/ingest` | Normalize human input. The server establishes the owner. |

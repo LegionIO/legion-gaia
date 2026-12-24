@@ -98,13 +98,8 @@ module Legion
           return if concepts.empty? && references.empty? && !@context[:knowledge]
 
           claims = claims.filter_map { |item| scoped_claim(item) }
-          changed = claims.any? { |item| %w[correct reject resolved].include?(item[:action]) }
+          changed = observe_claims!(claims:, turn:, conversation:, token:)
           rotate_dialogue!(token) if turn[:withdrawal] || changed
-          turn[:concepts] = claims
-          @context[:knowledge] = Legion::Extensions::Agentic::Memory::PartnerKnowledge.observe(
-            state: @context[:knowledge], scope: @scope, conversation:, turn:, evidence_id: token,
-            held_ids: held_knowledge_ids
-          )
           log.debug do
             "[gaia] action=stage_knowledge scope=#{@context[:key]} event_id=#{token} claims=#{claims.size} " \
               "goals=#{goals.size} references=#{references.size} revised=#{changed}"
@@ -199,6 +194,21 @@ module Legion
         end
 
         private
+
+        def observe_claims!(claims:, turn:, conversation:, token:, **)
+          changed = claims.any? { |item| %w[correct reject resolved].include?(item[:action]) }
+          # The original proposal count includes other goals, holds and
+          # out-of-scope records that Memory will never see.
+          single = Array(turn[:concepts]).size == 1
+          turn[:concepts] = claims
+          @context[:knowledge] = Legion::Extensions::Agentic::Memory::PartnerKnowledge.observe(
+            state: @context[:knowledge], scope: @scope, conversation:, turn:, evidence_id: token,
+            held_ids: held_knowledge_ids
+          ) do |unchanged_work_id:, **|
+            changed = false if single && claims.first[:ref] == unchanged_work_id
+          end
+          changed
+        end
 
         def apply_feedback(goals, delivered, minimum, token)
           goals.each_with_index do |goal, index|

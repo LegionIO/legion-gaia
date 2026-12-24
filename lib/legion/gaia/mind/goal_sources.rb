@@ -1,17 +1,24 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   module Gaia
     class Mind
       # The partnership owns the scoped snapshot and Executive owns the
       # source bindings. Check only the requested work.
       module GoalSources
+        include Legion::Logging::Helper
+        extend Legion::Logging::Helper
+
         # A failed citation check can explain a closed attempt without
         # disclosing the draft, its document labels or a model's explanation.
         def self.reason_fields(row:, **)
           reason = row[:reason].to_s
           return detail_fields(row:) if reason == 'unsupported_details'
           return {} if row[:paused] || row[:forget_pending]
+          return { next_action: :retry } if source_refresh?(row:)
+
           if row[:requires_review] == true && %w[missing_review invalid_review].include?(reason)
             return { reason: reason.to_sym }
           end
@@ -21,6 +28,13 @@ module Legion
 
           { reason: reason.to_sym }
         end
+
+        def self.source_refresh?(row:, **)
+          row.values_at(:status, :stage, :source_status) == %w[ready feedback withheld] &&
+            row[:requires_evidence] == true && row[:verified] == false && row[:next_action].to_s == 'retry' &&
+            row.values_at(:review_status, :reason, :outcome).all?(&:nil?)
+        end
+        private_class_method :source_refresh?
 
         # Both owner views expose the same reason. A finished goal can
         # explain the omission without inviting another attempt.
@@ -132,7 +146,8 @@ module Legion
             hidden[:next_action] = :retry if row[:stage] == 'feedback' && !row[:paused] && !row[:forget_pending]
           else
             hidden[:source_status] = 'withheld'
-            hidden[:next_action] = :retry if status == :stale && row[:stage] == 'feedback' && !row[:review_status]
+            hidden[:next_action] = :retry if status == :stale && row[:stage] == 'feedback' &&
+                                             !row[:review_status] && !row[:paused] && !row[:forget_pending]
           end
           return hidden unless row.key?(:research_turns)
 
