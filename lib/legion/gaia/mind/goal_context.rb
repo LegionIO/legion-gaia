@@ -178,7 +178,7 @@ module Legion
                      :prepare_locally
                    end
           evidence = [@scope, goal[:id], action, revisions]
-          evidence.concat(fact.values_at(:evidence_requirement, :review_requirement).compact)
+          evidence.concat(fact.values_at(:evidence_requirement, :review_requirement, :deliverable_requirement).compact)
           { next_action: action, revision: @store.digest(parts: evidence) }
         end
 
@@ -199,8 +199,8 @@ module Legion
             :min_explicit_confidence, :min_inferred_confidence, :min_inferred_evidence, :candidate_limit, :max_waiting,
             :max_prior_grades
           )
-          options = facts.flat_map { |fact| approaches.fetch(fact[:kind]) }.uniq.sort
-          available = options.select { |method| available?(method: method) }
+          options = facts.flat_map { |row| row.dig(:deliverable_requirement, :format) || approaches.fetch(row[:kind]) }
+          available = options.uniq.sort.select { |method| available?(method: method) }
           evidence = facts.map { |fact| eligibility_evidence(fact: fact) }
           @store.digest(parts: [@scope, reference_scope, evidence.sort_by(&:first), available, policy,
                                 agentic[:self][:initiative], agentic[:learning][:initiative_attempts],

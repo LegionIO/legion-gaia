@@ -161,6 +161,8 @@ module Legion
       # copying a claim, a document label or a review transcript.
       def requirement_fields(row:)
         fields = row.slice(:requires_evidence, :requires_review).select { |_, required| required == true }
+        formats = Legion::Extensions::Agentic::Memory::PartnerKnowledge::APPROACHES
+        fields[:deliverable] = row[:deliverable] if formats.include?(row[:deliverable])
         fields[:source_status] = 'withheld' if row[:source_status] == 'withheld'
         fields[:review_status] = 'withheld' if row[:review_status] == 'withheld'
         reason = row[:reason].to_s

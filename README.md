@@ -310,14 +310,21 @@ requested title only for this turn. GAIA checks any required citations
 before offering the title and again before supplying the verified work.
 The usual description from the plan remains available for other requests.
 
-When interpretation is available in time, Language may suggest a concrete
-check for this answer, with a countercheck where useful. It must ground the
-suggestion in the current human request. A named earlier source must still
-be eligible. Directly supported suggestions can use the interpretation
-alone. Language can request an independent review for a suggestion even
-when no other change is pending. The check belongs only to this turn and
+Language may suggest a concrete check for this answer, with a countercheck
+where useful. It must ground the suggestion in the current human request.
+A named earlier source must still be eligible. Language can submit the
+check for independent review alongside other proposals. Approving a check
 cannot create a fact, authorize work or count as feedback. A late result
 cannot revise an already delivered answer or move the check to another turn.
+
+The schema's `maxLength` counts Unicode code points. It takes the smaller
+of `max_clause_bytes` and `max_evidence_bytes` as a character limit for
+each proposed check (384 by default). GAIA rechecks the complete
+suggestion in UTF-8 bytes against the current
+`extensions.agentic.language.partner.max_evidence_bytes` budget (768 by
+default), counting the newline between two checks. If the pair no longer
+fits, GAIA withholds it intact. The separate `max_value_bytes` setting
+controls concept labels stored in memory.
 
 When an interpretation finishes while the answer is in flight, GAIA checks
 the original standing profile again. A new check or fact can arrive without
@@ -630,6 +637,23 @@ can be replaced while the reviewer and all required sources remain
 available. Withdrawing access to the reviewer sets `review_status: "withheld"`
 and hides the draft. Inspecting a goal never starts another challenge.
 
+### When one task calls for a particular format
+
+“Make this a checklist and say what would pass each check” can apply to
+one existing need. Language resolves the request to that need and asks
+for an independent vote. Memory keeps the accepted format and any stated
+conditions with the need. A correction to the same work preserves its
+existing citation and review requirements. Two different needs keep
+their own requirements.
+
+Executive offers only the requested format for that work. A checklist
+pairs each proposed check with a pass condition and leaves the box empty.
+A comparison pairs alternatives with differences. Diagnostic questions
+include observations that would help answer them. A draft supplies the
+text itself. Verification must identify a supporting excerpt for each
+explicit condition. The owner sees the format in `deliverable`. These
+task instructions do not change the person's general response style.
+
 ### When the person asks for citations
 
 A musician might ask for a reusable rehearsal checklist and a passage
@@ -936,18 +960,18 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.11
+### Minimum companion versions for 0.13.12
 
 | Provider | Supported behavior |
 |----------|--------------------|
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.56`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions, passage selection and sole-expert checks |
-| `lex-agentic-memory 0.2.12`, `lex-mesh 0.4.13` | Goal state, scoped evidence, preferences and routed delivery |
+| `lex-agentic-memory 0.2.13`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.35`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
+| `lex-agentic-language 0.1.36`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.12`, `lex-agentic-homeostasis 0.1.12` | Goal selection, stage research, required challenges, owner review, recovery and backoff |
+| `lex-agentic-executive 0.2.13`, `lex-agentic-homeostasis 0.1.12` | Goal selection, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
 | `lex-agentic-social 0.2.4`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |

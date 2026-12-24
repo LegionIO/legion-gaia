@@ -88,13 +88,17 @@ module Legion
           return if ref && !sources[:fact_ids].include?(ref) && !sources[:goal_ids].include?(ref)
 
           pieces = row.values_at(:check, :countercheck).compact.uniq
-          limit = Legion::Settings[:extensions][:agentic][:language][:partner][:max_value_bytes]
+          limit = Legion::Settings[:extensions][:agentic][:language][:partner][:max_evidence_bytes]
           return unless pieces.all? do |text|
-            text.is_a?(String) && !text.strip.empty? &&
             Legion::Extensions::Agentic::Defense::EpistemicVigilance.safe_label?(text: text, max_bytes: limit)
           end
 
-          { field: 'turn_direction', text: pieces.join("\n"), advisory_type: :partner_hint, lifetime: :turn,
+          # Recheck the entire approved suggestion against the current
+          # transient byte budget, including the one separating newline.
+          text = pieces.join("\n")
+          return if text.bytesize > limit
+
+          { field: 'turn_direction', text: text, advisory_type: :partner_hint, lifetime: :turn,
             replayable: false, temporary: true }
         end
 

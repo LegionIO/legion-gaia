@@ -118,6 +118,33 @@ RSpec.describe Legion::Gaia::Mind::GoalContext do
     expect(choose(state: state)).to eq(original(state: state))
   end
 
+  it 'keeps a reviewed work format on that need despite a contrary recommendation from prior grades' do
+    expect(choose(state: next_need)).to include(approach: 'draft', reason: :revised_after_feedback)
+    facts.last[:deliverable_requirement] = { format: 'checklist', criteria: ['Record size differences.'] }
+    state = review
+    expect(state[:needs]).to contain_exactly(include(options: ['checklist'], clarifying_options: []))
+    decision = choose(state:)
+    expect(decision).to include(status: :chosen, approach: 'checklist')
+    expect(decision.fetch(:scores)).to contain_exactly(include(approach: 'checklist'))
+    expect(review(selection: decision)[:selected]).to include(approach: 'checklist', deliverable: 'checklist')
+    expect(facts).not_to include(include(kind: 'preference'))
+  end
+
+  it 'binds a reserved plan to the original format and each requested condition' do
+    allow(store).to receive(:digest) { |parts:| Digest::SHA256.hexdigest(Legion::JSON.dump(parts)) }
+    fact = need(topic: 'garden')
+    facts << fact
+    goal = { id: 'draft', approach: 'checklist', need_id: fact[:id] }
+    initial = context.plan(goal:)
+    fact[:deliverable_requirement] = { format: 'checklist', criteria: [] }
+    marked = context.plan(goal:)
+    expect(marked[:revision]).not_to eq(initial[:revision])
+    fact[:deliverable_requirement][:criteria] << 'Record size differences.'
+    expect(context.plan(goal:)[:revision]).not_to eq(marked[:revision])
+    fact.delete(:deliverable_requirement)
+    expect(context.plan(goal:)).to eq(initial)
+  end
+
   it 'rejects another owner and ignores foreign execution history in a fresh scope' do
     state = next_need
     other = owner.merge(identity: Digest::SHA256.hexdigest('another-owner'))

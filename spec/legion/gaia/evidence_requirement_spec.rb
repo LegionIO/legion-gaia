@@ -457,6 +457,177 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
       { content: [{ type: 'text', text: Legion::JSON.dump(data) }] }
     end
 
+    context 'when reviewed corrections qualify one existing need' do
+      let(:source_question) { 'Which passages in the venue and safety manuals support each rehearsal checklist item?' }
+      let(:sources) { "#{source_question} Use venue.md and safety.md as the sources." }
+      let(:criteria) { ['State what counts as a clear stage', 'Describe the exit sign test'] }
+      let(:other_need) { need.sub('rehearsal', 'concert') }
+      let(:two_changes) { "#{sources} #{amendment.gsub('rehearsal', 'concert')}" }
+      let(:format_request) { "Make the rehearsal work a checklist. #{criteria.join('. ')}." }
+      let(:amendment) { "#{challenge} #{format_request}" }
+      let(:product) { { format: 'checklist', criteria: } }
+      let(:draft_title) { 'Hall opening card' }
+      let(:request) { 'Show me the saved Hall opening card.' }
+      let(:conditions) do
+        ['The stage is free of obstructions before admission.', 'Every exit sign is unobstructed during rehearsal.']
+      end
+
+      def interpret(input:, **)
+        text = input[:human]
+        return super unless [need, other_need, sources, amendment, two_changes].include?(text)
+
+        if input[:candidates]
+          votes = input[:candidates].map do |item|
+            expect(item).to include(group: 'concepts', proposal: include(kind: 'need', action: 'correct'))
+            { ref: item[:ref], supported: text == sources || operator.fetch(:accept_product, true) }
+          end
+          return { checks: votes }
+        end
+
+        pending = { kind: 'need', topic: '', value: '', action: 'correct', scope: 'standing', ref: 'p1',
+                    cues: [], source: 'explicit', confidence: 0.95 }
+        rows = if [need, other_need].include?(text)
+                 subject = text == need ? topic : 'concert'
+                 [pending.merge(topic: subject, value: "Audience arrival checklist for each #{subject}",
+                                action: 'assert', ref: '', cues: [subject, 'audience'], evidence: text)]
+               else
+                 corrections(input:, pending:)
+               end
+        refs = rows.filter_map { |row| row[:ref] unless row[:ref].empty? }
+        { domain: 'general', topic: '', cues: [], preferences: [], signals: [], relevant_ids: refs, concepts: rows }
+      end
+
+      def corrections(input:, pending:)
+        text = input[:human]
+        needs = input[:prior].select { |row| row[:kind] == 'need' }.to_h { |row| [row[:topic], row[:ref]] }
+        rows = []
+        if text.include?(sources)
+          rows << pending.merge(ref: needs.fetch(topic), evidence: source_question,
+                                evidence_requirement: requirement.merge(evidence: source_question))
+        end
+        return rows if text == sources
+
+        name = text == two_changes ? 'concert' : topic
+        check = challenge.sub(topic, name)
+        rows << pending.merge(ref: needs.fetch(name), evidence: check,
+                              review_requirement: constraint.merge(claim: claim.sub(topic, name), evidence: check),
+                              deliverable_requirement: product.merge(evidence: format_request.sub(topic, name)))
+      end
+
+      def answer(input:, **)
+        result = super
+        return result unless %w[plan work verify].include?(input[:stage])
+
+        expect(input).to include(approach: product[:format], need: include(deliverable_requirement: product,
+                                                                           review_requirement: constraint,
+                                                                           evidence_requirement: requirement))
+        case input[:stage]
+        when 'work'
+          result.except(:body).merge(checks: bodies, pass_conditions: [conditions.first, "#{conditions.last} #{note}"])
+        when 'verify'
+          result.merge(deliverable_quotes: operator.fetch(:conditions, conditions))
+        else result
+        end
+      end
+
+      def qualify
+        submit(text: need)
+        submit(text: sources)
+        expect(goal).to include(requires_evidence: true)
+        expect(goal).not_to have_key(:deliverable)
+        submit(text: amendment)
+        expect(report[:preferences]).to be_empty
+        expect(report[:concepts].size).to eq(1)
+      end
+
+      it 'keeps the sources, challenge and checklist together without learning a general style' do
+        qualify
+        expect(report[:concepts].first).to include(deliverable_requirement: product,
+                                                   evidence_requirement: requirement, review_requirement: constraint)
+        bind_host
+        expect(Array.new(3) { IndividualityDemo.idle_tick[:status] }).to eq(%i[planned drafted ready])
+        expect(queries).to eq([requirement[:references]])
+        expect(reviews.size).to eq(1)
+        bind_host
+        item = goal
+        flags = { deliverable: 'checklist', requires_review: true, requires_evidence: true, verified: true }
+        expect(item).to include(flags.merge(approach: 'checklist'))
+        view = described_class.goal_review(identity: person, goal_id: item[:id])
+        expect(view[:goal]).to include(flags)
+        expect(view[:goal]).not_to have_key(:deliverable_requirement)
+        body = item.dig(:artifact, :body)
+        expect(body.lines.grep(/^- \[ \]/).size).to eq(2)
+        expect(body).to include(*conditions, *requirement[:references], note)
+        expect(body.lines.last.strip).to eq('[Plexus · agreement · same model ID]')
+        submit(text: request, id: 'product')
+        expect(advice(id: 'product')[:partner_context_items])
+          .to include(include(kind: 'artifact', text: "#{draft_title}\n#{body}"))
+        expect(report[:preferences]).to be_empty
+        expect(report[:observations]).to eq(4)
+      end
+
+      it 'does not combine corrections to two different needs in the same input' do
+        submit(text: need)
+        submit(text: other_need)
+        submit(text: two_changes)
+        bind_host
+        tasks = report[:concepts].to_h { |row| [row[:topic], row] }
+        expect(tasks.keys).to contain_exactly('rehearsal', 'concert')
+        rehearsal = tasks.fetch('rehearsal')
+        expect(rehearsal).to include(evidence_requirement: requirement)
+        expect(rehearsal.keys).not_to include(:deliverable_requirement, :review_requirement)
+        concert = tasks.fetch('concert')
+        expect(concert).to include(deliverable_requirement: product,
+                                   review_requirement: constraint.merge(claim: claim.sub(topic, 'concert')))
+        expect(concert).not_to have_key(:evidence_requirement)
+        expect(report[:preferences]).to be_empty
+      end
+
+      it 'applies the linked work correction before dispatch even when ordinary learning is queued' do
+        jobs = []
+        runner = Legion::Extensions::Agentic::Learning::TurnJobs
+        allow(runner).to receive_messages(hosted?: true, available?: true)
+        allow(runner).to receive(:submit) do |operation:, **|
+          jobs << operation
+          { success: true, status: :queued }
+        end
+        speak = lambda do |content|
+          described_class.observe_turn(identity: person, conversation_id: 'same', exchange_id: SecureRandom.uuid,
+                                       content:, event_key: Digest::SHA256.hexdigest(content))
+        end
+        Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: false } }) do
+          expect(speak.call(need)).to include(interpretation_status: :queued)
+          expect(jobs.shift.call).to include(success: true, status: :learned)
+          expect(speak.call(sources)).to include(interpretation_status: :interpreted)
+          expect(speak.call(amendment)).to include(interpretation_status: :interpreted)
+          expect(jobs).to be_empty
+          expect(goal).to include(deliverable: 'checklist', requires_evidence: true, requires_review: true)
+          expect(speak.call('Is there a rehearsal this week?')).to include(interpretation_status: :queued)
+        end
+      end
+
+      it 'keeps the prior source requirement if the later correction is declined' do
+        operator[:accept_product] = false
+        qualify
+        bind_host
+        expect(report[:concepts].first).to include(evidence_requirement: requirement)
+        expect(report[:concepts].first.keys).not_to include(:deliverable_requirement, :review_requirement)
+        expect(goal.keys).not_to include(:deliverable, :requires_review)
+        expect(goal[:requires_evidence]).to be(true)
+      end
+
+      it 'withholds a cited checklist if verification invents a passage supporting a condition' do
+        operator[:conditions] = ['All checks ran successfully.', conditions.last]
+        qualify
+        expect(Array.new(3) { IndividualityDemo.idle_tick[:status] }).to eq(%i[planned drafted retry])
+        bind_host
+        expect(goal).to include(verified: false, deliverable: 'checklist')
+        expect(goal).not_to have_key(:artifact)
+        submit(text: request, id: 'unverified')
+        expect(Array(advice(id: 'unverified')[:partner_context_items])).not_to include(include(kind: 'artifact'))
+      end
+    end
+
     it 'retains the exact challenge and its two current document citations through a restart' do
       prepared = prepare_work
       expect(prepared).to include(requires_review: true, verified: true)

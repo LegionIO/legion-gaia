@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.12] - 2026-12-24
+
+### Added
+- Keep a person's reviewed format and conditions on the requested work alongside its citation and challenge requirements. Show the requested format on owner goal and review records.
+
+### Fixed
+- Recheck a pending plan when the requested format or criteria change. Earlier feedback cannot replace an explicit checklist request with another format.
+- Keep turn-specific checks within the live evidence budget, including the newline between checks. A short limit on stored concepts no longer drops a longer transient check.
+
 ## [0.13.11] - 2026-12-24
 
 ### Fixed

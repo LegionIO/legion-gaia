@@ -121,9 +121,11 @@ RSpec.describe Legion::Gaia::Disclosure do
   end
 
   it 'reports required checks on either goal scope without exposing the underlying request or reviewer data' do
-    fields = { requires_review: true, requires_evidence: true, review_status: 'withheld', source_status: 'withheld' }
+    fields = { requires_review: true, requires_evidence: true, review_status: 'withheld',
+               source_status: 'withheld', deliverable: 'checklist' }
     row = fields.merge(id: 'a' * 64, status: 'ready', stage: 'feedback', verified: false,
                        review_requirement: { claim: 'private assumption' }, evidence_requirement: { source: 'file' },
+                       deliverable_requirement: { format: 'checklist', criteria: ['private instruction'] },
                        research_turns: [{ question: 'sensitive' }], artifact: { title: 'old', body: 'text' })
     allow(Legion::Gaia).to receive(:mind_report).and_return({ available: true, pursuits: [row] })
     standing = described_class.owner_records(identity: 'alice')[:pursuits].first
@@ -134,7 +136,7 @@ RSpec.describe Legion::Gaia::Disclosure do
 
   it 'discloses only supported requirement labels on a blocked project record' do
     row = { id: 'b' * 64, requires_evidence: 'not a flag', source_status: 'sensitive', review_status: 'private',
-            requires_review: true, reason: 'missing_review', status: 'blocked' }
+            requires_review: true, reason: 'missing_review', status: 'blocked', deliverable: 'arbitrary wording' }
     allow(Legion::Gaia).to receive(:mind_report).and_return({ available: true, pursuits: [row] })
     project = described_class.owner_records(identity: 'alice', project: 'gate')[:pursuits].first
     expect(project).to eq(id: row[:id], scope: 'project', evidence_count: 0, requires_review: true,

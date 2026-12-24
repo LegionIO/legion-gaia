@@ -49,7 +49,7 @@ module Legion
 
         # Report required checks without exposing reviewer conversations.
         def reviewed_goal(goal:, project:)
-          view = goal.slice(:id, :status, :stage, :approach, :verified, :outcome, :attempts, :replans,
+          view = goal.slice(:id, :status, :stage, :approach, :deliverable, :verified, :outcome, :attempts, :replans,
                             :requires_evidence, :source_status, :requires_review, :review_status, :next_action)
           reason = goal[:reason].to_s
           view[:reason] = reason.to_sym if goal[:requires_review] && %w[missing_review invalid_review].include?(reason)

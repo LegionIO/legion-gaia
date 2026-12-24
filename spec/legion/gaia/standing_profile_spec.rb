@@ -56,6 +56,92 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
     turns
   end
 
+  describe '#direction' do
+    subject(:profile) { described_class.new }
+
+    let(:check) do
+      'Does the child’s own completion record name the destination task and the same parent and relationship ' \
+        'identifiers as the original handoff, and is there independent evidence from the destination runner ' \
+        'that its result was stored for this exact attempt before the scheduler selected the expected next ' \
+        'step in the workflow?'
+    end
+    let(:other) { 'Could another attempt account for that result?' }
+    let(:sources) { { fact_ids: ['prior'], goal_ids: [] } }
+    let(:turn) { { direction: { ref: 'prior', check:, countercheck: nil } } }
+
+    it 'fits a complete UTF-8 check in transient guidance even under a smaller stored concept limit' do
+      expect(check.length).to eq(320)
+      expect(check.bytesize).to eq(322)
+      limits = { max_value_bytes: 16, max_evidence_bytes: check.bytesize }
+      Legion::Settings.with_overlay(extensions: { agentic: { language: { partner: limits } } }) do
+        expect(profile.direction(turn:, sources:)).to include(text: check, lifetime: :turn,
+                                                              replayable: false, temporary: true)
+      end
+    end
+
+    it 'carries a reviewed check once on the answering turn without creating partner evidence' do
+      human = 'How can I verify a child task completed independently after a parent handoff?'
+      calls = []
+      allow(Legion::LLM).to receive(:started?).and_return(true)
+      allow(Legion::LLM).to receive(:structured) do |messages:, **|
+        input = Legion::JSON.load(messages.last[:content])
+        calls << input
+        if input[:candidates]
+          expect(input[:candidates]).to include(include(group: 'direction', proposal: include(check:)))
+          votes = input[:candidates].map { |row| { ref: row[:ref], supported: true } }
+          next { valid: true, data: { checks: votes } }
+        end
+
+        question = { kind: 'question', domain: 'general', focus: 'verification', scope: 'turn', alternative: '',
+                     evidence: human }
+        proposal = { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], concepts: [],
+                     signals: [question], direction: { check:, countercheck: '', ref: '', evidence: human } }
+        { valid: true, data: proposal }
+      end
+      submit(text: human, id: 'parent')
+      offer = advice(id: 'parent')
+      expect(calls.size).to eq(2)
+      expect(directions(offer:, lifetime: :turn)).to eq([check])
+      projected = Legion::LLM::Inference::EnrichmentInjector.gaia_projection(
+        advisory: offer, identity: person, conversation_id: 'c', context_key: 'global'
+      )
+      expect(projected.fetch(:turn_block).text.scan(check).size).to eq(1)
+      expect(projected[:content].to_s).not_to include(check)
+      expect(projected[:replay_block]&.text.to_s).not_to include(check)
+      issued = scope.merge(exchange_id: 'parent', advisory_id: offer.fetch(:advisory_id))
+      expect(Legion::Gaia.advisory_current?(**issued)).to be(true)
+      limits = { max_evidence_bytes: check.bytesize - 1 }
+      Legion::Settings.with_overlay(extensions: { agentic: { language: { partner: limits } } }) do
+        expect(Legion::Gaia.advisory_current?(**issued)).to be(false)
+      end
+      expect(calls.size).to eq(2)
+      expect(report).to include(observations: 1, concepts: [], preferences: {}, pursuits: [])
+    end
+
+    it 'counts the joining newline and never sends a partial check when the live byte budget shrinks' do
+      turn[:direction][:countercheck] = other
+      text = "#{check}\n#{other}"
+      limits = { max_evidence_bytes: text.bytesize }
+      Legion::Settings.with_overlay(extensions: { agentic: { language: { partner: limits } } }) do
+        expect(profile.direction(turn:, sources:)[:text]).to eq(text)
+      end
+      limits[:max_evidence_bytes] -= 1
+      Legion::Settings.with_overlay(extensions: { agentic: { language: { partner: limits } } }) do
+        expect(profile.direction(turn:, sources:)).to be_nil
+      end
+    end
+
+    it 'requires live source eligibility and applies a tighter Defense boundary to every part' do
+      expect(profile.direction(turn:, sources: { fact_ids: [], goal_ids: [] })).to be_nil
+      expect(profile.direction(turn: turn.merge(withdrawal: true), sources:)).to be_nil
+      turn[:direction] = { check: other, countercheck: check, ref: 'prior' }
+      policy = { defense: { conversation_boundary: { label_bytes: other.bytesize } } }
+      Legion::Settings.with_overlay(extensions: { agentic: policy }) do
+        expect(profile.direction(turn:, sources:)).to be_nil
+      end
+    end
+  end
+
   it 'adds an established interest from the next turn without restating it or crossing bonds' do
     statement = 'Me interesan los grabados botánicos.'
     value = 'Grabados con motivos botánicos'
