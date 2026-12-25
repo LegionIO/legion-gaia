@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.25] - 2026-12-24
+
+### Fixed
+- Retain the current signed amendment as evidence for another amount change after restart. Superseded dialogue and delivery rights stay retired.
+- Distinguish a feedback receipt that finished processing from one that changed evidence. Keep earlier changes visible when a later batch completes without a new effect. Replayed and superseded feedback earns no additional credit.
+- Apply a reviewed correction to the matching style or priority before selecting guidance. Preserve unrelated choices and literal vetoes.
+- Bind an amount-only correction to the exact earlier signed statement when a saved title contains extra words. Require the same owner, scope, active evidence and independent approval whether waiting or using the queue. Requires Language 0.1.50.
+
 ## [0.13.24] - 2026-12-24
 
 ### Fixed

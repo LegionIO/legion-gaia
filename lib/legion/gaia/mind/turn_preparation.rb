@@ -2,6 +2,7 @@
 
 require 'legion/extensions/agentic/language/partner_insights'
 require 'legion/extensions/agentic/language/settings'
+require 'legion/gaia/mind/deferred_condition'
 require 'legion/gaia/mind/turn_learning'
 require 'legion/logging/helper'
 
@@ -75,21 +76,21 @@ module Legion
           content = frame.content
           partner = profile.partnership
           thread = partner.thread(conversation_id: conversation)
-          clarification = linked_question(identity: identity, profile: profile, thread: thread,
-                                          conversation: conversation, state: state, params: params)
+          clarification = linked_question(identity:, profile:, thread:, conversation:, state:, params:)
           prior = [clarification.delete(:prior)] if clarification
           prior ||= partner.prior(conversation: thread, content:)
           recent, copied, anchor = review_dialogue(frame:, identity:, state:, thread:, language:, partner:,
                                                    clarification:, &)
+          match = Legion::Gaia::Mind::DeferredCondition.restatement(frame:, prior:, profile:, language:, state:,
+                                                                    store: @store, &method(:human_proof))
           reader = Legion::Extensions::Agentic::Language::PartnerInsights.new(
-            content:, prior: prior, recent_turns: recent || [],
-            domain: params[:domain], content_type: frame.content_type,
+            content:, prior:, recent_turns: recent || [], domain: params[:domain], content_type: frame.content_type,
             previous_response: params[:in_reply_to] && previous_response, source_type: :human_direct,
-            project_context: !params[:project].nil?, clarification: clarification, quoted_checklists: true
+            project_context: !params[:project].nil?, clarification:, quoted_checklists: true, statement_match: match
           )
           immediate = immediate_interpretation?(reader:, params:, previous_response:, recent:, identity:, profile:,
                                                 state:)
-          view = { reader:, revision: partner.revision(conversation: thread), conversation: thread, immediate: }
+          view = { reader:, revision: partner.revision(conversation: thread), conversation: thread, immediate:, match: }
           if Legion::Gaia::Mind::TurnLearning.queueable?(frame:, immediate:)
             view[:question_need] = partner.question_need(frame:, prior:, anchor:)
           end
@@ -150,18 +151,19 @@ module Legion
 
         # Bind the latest admitted API input to the existing conversation
         # marker. A correction or replacement invalidates this proof.
-        def remember_human!(profile:, state:, turn:, metadata:, retry_digest:, interpretation:, receipt:, **)
+        def remember_human!(profile:, state:, turn:, metadata:, retry_digest:, interpretation:, receipt:, token:, **)
           return unless retry_digest && metadata[:cold_human] == true && metadata[:channel_id].to_s == 'api'
           return unless %i[interpreted queued partial].include?(interpretation&.dig(:status))
-          return if receipt[:history_changed] || turn[:withdrawal] || turn[:reaction] || turn[:clarification]
+          return if turn[:withdrawal] || turn[:reaction] || turn[:clarification]
+
+          if receipt[:history_changed]
+            return remember_amendment!(state:, profile:, token:, interpretation:, digest: retry_digest)
+          end
 
           limits = Legion::Settings[:extensions][:agentic][:language][:partner]
           return unless limits[:max_recent_messages].positive? && limits[:max_recent_bytes].positive?
 
-          row = profile.context.fetch(:last_inputs).last
-          thread = row[:conversation]
-          anchor = profile.partnership.dialogue_anchor(conversation: thread)
-          row[:human_proof] = human_proof(state:, thread:, anchor:, digest: retry_digest)
+          bind_input!(state:, profile:, token:, digest: retry_digest)
         end
 
         def human_proof(state:, thread:, anchor:, digest:, **)

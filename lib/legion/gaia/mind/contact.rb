@@ -3,6 +3,7 @@
 require 'legion/gaia/mind/attachment'
 require 'legion/gaia/mind/bond_evidence'
 require 'legion/gaia/mind/pending_tick'
+require 'legion/gaia/mind/reviewed_choice'
 require 'legion/gaia/mind/turn_learning'
 require 'legion/logging/helper'
 
@@ -43,6 +44,9 @@ module Legion
             **metadata.slice(:domain, :role, :quoted, :forwarded, :document, :tool_call_id, :tool_result, :replayed)
           )
           parsed[:observed_domain] = parsed[:domain]
+          if insights&.dig(:reviewed_choice)
+            Legion::Gaia::Mind::ReviewedChoice.reconcile!(typed: parsed, revision: insights[:reviewed_choice], project:)
+          end
           parsed = combine(typed: parsed, insights: insights, project_context: !project.nil?)
           Legion::Gaia::Mind::TurnLearning.resolve_task!(turn: parsed, insights:, project:)
           limits = Legion::Settings[:extensions][:agentic][:language][:partner]
@@ -82,11 +86,11 @@ module Legion
         # Retain the fields needed to recognize a repeated choice.
         # Only the local reader retains the prompt and the previous answer.
         def interpretation_receipt(state:, profile:, token:, turn:, interpretation:, metadata:)
-          key = interpretation.slice(:policy, :revision, :conversation).merge(
+          key = interpretation.slice(:policy, :revision, :conversation, :amendment_digest).merge(
             domain: turn[:domain],
             forecast: profile.pending_forecast,
             preferences: turn[:preferences].map { |item| item.slice(:domain, :scope, :task) },
-            signals: turn[:signals].map { |item| item.slice(:domain, :focus, :scope) }
+            signals: turn[:signals].map { |item| item.slice(:domain, :focus, :scope, :kind) }
           )
           key[:contact_clock] = contact_clock if clock_contact?(turn:, metadata:)
           revision = interpretation_revision(state:, profile:, key:, token:, observations: state[:observations])
@@ -164,6 +168,8 @@ module Legion
           identity, conversation_id, project = origin.values_at(:identity, :conversation, :project)
           turn = nil
           ratings = linked_ratings(identity:, project:, metadata:, content:, interpretation:)
+          # Only the local job receives the digest of the actual admitted input.
+          interpretation = interpretation.merge(amendment_digest: retry_digest) if interpretation&.dig(:match)
           result = @store.update(identity:, event:, replay_key: metadata[:event_key], retry_digest:) do |state, token|
             prior = legacy_input(**origin, state: state)
             next prior if prior
@@ -182,7 +188,7 @@ module Legion
             evidence = profile.partner_evidence
             receipt = accept_turn(identity:, state:, profile:, token:, turn:, content:, conversation:, interpretation:,
                                   metadata:, ratings:)
-            remember_human!(profile:, state:, turn:, metadata:, retry_digest:, interpretation:, receipt:)
+            remember_human!(profile:, state:, turn:, metadata:, retry_digest:, interpretation:, receipt:, token:)
             changes = profile.evidence_changes(previous: evidence)
             remember_contact_clock!(state:, turn:, metadata:, changes:)
             receipt.merge(evidence_changes: changes)

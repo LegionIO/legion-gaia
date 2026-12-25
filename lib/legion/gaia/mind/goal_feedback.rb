@@ -1,11 +1,15 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+
 module Legion
   module Gaia
     class Mind
       # Resolve current source permissions for direct ratings and replies
       # to delivered drafts before starting a write transaction.
       module GoalFeedback
+        include Legion::Logging::Helper
+
         private
 
         # A caller may repeat a prior answer to check authorship. Only the

@@ -3,6 +3,7 @@
 require 'legion/gaia/mind/goal_context'
 require 'legion/gaia/mind/partnership'
 require 'legion/gaia/mind/reasoning'
+require 'legion/gaia/mind/reviewed_choice'
 require 'legion/gaia/mind/turn_preparation'
 require 'legion/logging/helper'
 
@@ -240,13 +241,8 @@ module Legion
           parsed[:preferences] = typed[:preferences] + insights[:preferences].reject do |item|
             observed.include?(choice_key.call(item, :task))
           end
-          seen = typed[:signals].map { |item| choice_key.call(item, :focus) }
-          parsed[:signals] = typed[:signals] + insights[:signals].reject do |item|
-            # A difficulty in an open subject must not become a standing
-            # priority for every other subject classified as "general".
-            (item[:domain] == 'general' && item[:scope] != 'turn') ||
-              seen.include?(choice_key.call(item, :focus))
-          end
+          parsed[:signals] = Legion::Gaia::Mind::ReviewedChoice.signals(literal: typed[:signals],
+                                                                        reviewed: insights[:signals], key: choice_key)
           parsed
         end
       end

@@ -1653,9 +1653,7 @@ module Legion
         return claim unless claim[:claimed]
 
         receipt = claim.fetch(:receipt)
-        effects = receipt.dig(:effects, :remaining).any?
-        result = dispatch_claimed_feedback(receipt: receipt, store: store)
-        result.merge(feedback_recorded: effects && result[:completed] == true && result[:durable] == true)
+        dispatch_claimed_feedback(receipt: receipt, store: store)
       rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.evaluate_calibration')
         { graded: false, reason: :calibration_failed }

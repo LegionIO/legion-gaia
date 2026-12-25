@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/gaia/bond_registry'
+require 'legion/gaia/mind/deferred_condition'
 require 'legion/gaia/mind/experience'
 require 'legion/logging/helper'
 
@@ -98,8 +99,26 @@ module Legion
           return unless applied[:recorded] && epoch != state[:history_epoch]
           return unless supported_needs?(profile:, token:, interpretation:)
 
+          remember_amendment!(state:, profile:, token:, interpretation:, digest: key[:amendment_digest])
           discard_measurements!(state:, context_key: input[:scope])
           applied.merge(history_changed: true)
+        end
+
+        def remember_amendment!(state:, profile:, token:, interpretation:, digest:, **)
+          return unless digest && interpretation&.dig(:condition)&.replaced?(profile:, token:)
+          return unless plain_interpretation?(interpretation:)
+
+          input = Legion::Gaia::Mind::DeferredCondition.amount_input(digest:)
+          bind_input!(state:, profile:, token:, digest: input)
+        end
+
+        def bind_input!(state:, profile:, token:, digest:, **)
+          row = profile.context.fetch(:last_inputs).last
+          return unless row && row[:id] == token
+
+          thread = row[:conversation]
+          anchor = profile.partnership.dialogue_anchor(conversation: thread)
+          row[:human_proof] = human_proof(state:, thread:, anchor:, digest:)
         end
 
         def delayed_need(state:, input:, references:, identity:, interpretation:)

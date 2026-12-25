@@ -165,6 +165,231 @@ RSpec.describe Legion::Gaia, 'a previously interpreted question during queued le
     expect(facts('same')).to contain_exactly(include(text: include(rule)))
   end
 
+  context 'when the named condition retains a longer scoped subject' do
+    let(:topic) { 'revisión de los paquetes de Cedro' }
+    let(:short_name) { 'revisión de paquetes de Cedro' }
+    let(:source) { super().sub(topic, short_name) }
+    let(:question) { "En la #{topic}, el lector rechazó cinco registros. ¿Se cumple el límite?" }
+    let(:change) { source.sub('máximo 7', 'máximo 3') }
+
+    [true, false].each do |wait|
+      it "replaces only the cited condition across a restart with waiting #{wait}" do
+        establish
+        old = report[:concepts].first
+        Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: wait } }) do
+          event = observe('update', text: change)
+          if wait
+            expect(event).to include(learned: true, interpretation_status: :interpreted)
+          else
+            expect(event).to include(learned: false, interpretation_status: :queued)
+            expect(report[:concepts]).to eq([old])
+            expect(finish('update')).to include(success: true, status: :learned)
+          end
+        end
+        expect(calls.last[:candidates]).to contain_exactly(include(prior: include(topic: topic, value: rule)))
+        restart
+        expect(report[:concepts]).to contain_exactly(include(topic: topic, value: replacement))
+        observe('new')
+        expect(facts('new')).to be_empty
+        expect(finish('new')).to include(success: true)
+        observe('again')
+        expect(facts('again')).to contain_exactly(include(text: include(replacement)))
+      end
+    end
+
+    it 'keeps a short reference ineligible outside the signed history window' do
+      establish
+      original = report[:concepts]
+      options = { agentic: { language: { partner: { max_recent_messages: 0 } } } }
+      Legion::Settings.with_overlay(extensions: options) do
+        expect(observe('no-history', text: change)).to include(interpretation_status: :queued)
+        expect(finish('no-history')).to include(success: true, status: :interpreted)
+      end
+      expect(report[:concepts]).to eq(original)
+      expect(calls.none? { |entry| entry[:candidates] }).to be(true)
+    end
+
+    context 'when the restatement also changes a qualifier' do
+      let(:change) { super().sub('lector anterior', 'lector suplente') }
+
+      it 'requires the prior human wording outside the changed amount' do
+        establish
+        original = report[:concepts]
+        expect(observe('qualifier', text: change)).to include(interpretation_status: :queued)
+        expect(finish('qualifier')).to include(success: true, status: :interpreted)
+        expect(report[:concepts]).to eq(original)
+      end
+    end
+
+    context 'when the reviewer vetoes the signed restatement' do
+      let(:approve_change) { false }
+
+      it 'cannot turn an exact occurrence into independent approval' do
+        establish
+        original = report[:concepts]
+        observe('no-consent', text: change)
+        expect(finish('no-consent')).to include(success: true, status: :interpreted)
+        expect(calls.last[:candidates]).to contain_exactly(include(evidence: change, prior: include(topic: topic)))
+        expect(report[:concepts]).to eq(original)
+      end
+    end
+
+    context 'when the person changes only the amount several times' do
+      let(:edits) do
+        %w[7 3 6 4].to_h do |n|
+          [source.sub('máximo 7', "máximo #{n}"), rule.sub('máximo 7', "máximo #{n}")]
+        end
+      end
+
+      def extract(input)
+        result = super
+        old = input[:prior].find { |row| row[:kind] == 'need' && row[:topic] == topic }
+        value = edits[input[:human]]
+        return result unless old && value
+
+        claim = { kind: 'need', action: 'correct', scope: 'standing', topic: '', ref: old[:ref], source: 'explicit',
+                  confidence: 0.96, cues: [], evidence: input[:human], value: value }
+        result.merge(concepts: [claim])
+      end
+
+      def vote(input)
+        return super unless input[:candidates].first&.dig(:prior) && edits.key?(input[:human])
+
+        checks = input[:candidates].map do |row|
+          approved = row[:evidence] == input[:human] && row.dig(:proposal, :value) == edits[input[:human]]
+          { ref: row[:ref], supported: approved && approve_change }
+        end
+        { checks: checks }
+      end
+
+      def revise(id, limit, wait: false)
+        text = source.sub('máximo 7', "máximo #{limit}")
+        Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: wait } }) do
+          update = observe(id, text: text)
+          if wait
+            expect(update).to include(learned: true, interpretation_status: :interpreted)
+          else
+            expect(update).to include(learned: false, interpretation_status: :queued)
+            expect(finish(id)).to include(success: true, status: :learned)
+          end
+        end
+        restart
+        expect(report[:concepts]).to contain_exactly(include(value: edits.fetch(text)))
+      end
+
+      it 'renews only the latest signed amendment across both review modes and repeated amounts' do
+        establish
+        %w[3 6 4 7 3].each_with_index do |limit, index|
+          id = "change-#{index}"
+          revise(id, limit, wait: index.odd?)
+          context = store.read(identity: person)[:contexts].first
+          signed = context[:last_inputs].select { |entry| entry[:human_proof] }
+          expect(signed.map { |entry| entry[:id] }).to eq(report[:concepts].first[:evidence_ids])
+          expect(signed.size).to eq(1)
+          expect(Legion::JSON.dump(context)).not_to include(source, change, 'amendment_digest')
+        end
+        expect(report[:observations]).to eq(7)
+      end
+
+      it 'does not credit the same request twice or let a spent job replace a newer limit' do
+        establish
+        revise('first-change', 3)
+        before = report[:concepts]
+        calls.clear
+        expect(observe('first-change', text: change)).to include(observed: false, learned: false, reason: :duplicate)
+        expect(calls).to be_empty
+        expect(report[:concepts]).to eq(before)
+        revise('second-change', 6)
+        expect(finish('first-change')).to include(success: false, status: :stale)
+        expect(report[:observations]).to eq(4)
+      end
+
+      it 'does not reopen the previous dialogue from the new marker' do
+        establish
+        revise('first-change', 3)
+        calls.clear
+        result = described_class.observe_turn(identity: person, conversation_id: 'first-change', exchange_id: 'query',
+                                              content: question, event_key: Digest::SHA256.hexdigest('query'),
+                                              cold_human: true) { [{ role: :user, content: change }] }
+        expect(result).to include(interpretation_status: :queued)
+        expect(finish('query')).to include(success: true)
+        expect(calls.first[:recent_turns]).to be_nil
+      end
+
+      it 'keeps the revised target private and requires a current history window' do
+        establish
+        revise('first-change', 3, wait: true)
+        original = report[:concepts]
+        text = source.sub('máximo 7', 'máximo 6')
+        observe('peer', text: text, owner: 'peer')
+        expect(finish('peer')).to include(success: true, status: :interpreted)
+        expect(Array(report(user: 'peer')[:concepts])).to be_empty
+        observe('other', text: text, project: 'south')
+        expect(finish('other')).to include(success: true, status: :interpreted)
+        expect(Array(report(project: 'south')[:concepts])).to be_empty
+        %i[max_recent_bytes max_recent_messages].each do |key|
+          limits = { agentic: { language: { partner: { key => 0 } } } }
+          Legion::Settings.with_overlay(extensions: limits) do
+            observe(key.to_s, text: text)
+            expect(finish(key.to_s)).to include(success: true, status: :interpreted)
+          end
+        end
+        expect(report[:concepts]).to eq(original)
+      end
+
+      it 'cannot restore a forgotten need from an older amendment' do
+        establish
+        revise('first-change', 3)
+        result = described_class.record_concept_feedback(identity: person, concept_id: report[:concepts].first[:id],
+                                                         evidence_id: 'forget', outcome: 'forgotten', confirm: true)
+        expect(result).to include(recorded: true)
+        restart
+        observe('again', text: source.sub('máximo 7', 'máximo 6'))
+        expect(finish('again')).to include(success: true, status: :interpreted)
+        expect(report[:concepts]).to be_empty
+      end
+
+      it 'cannot finish a queued amendment after erasure' do
+        establish
+        revise('first-change', 3)
+        observe('next', text: source.sub('máximo 7', 'máximo 6'))
+        expect(described_class.erase_private_mind!(identity: person)).to include(erased: true)
+        expect(finish('next')).to include(success: false, status: :stale)
+        restart
+        expect(store.read(identity: person)).to be_nil
+      end
+    end
+
+    context 'when the reviewer vetoes the exact correction' do
+      let(:approve_change) { false }
+      let(:change) { "Corrijo el requisito de la #{topic}. Ahora #{replacement.sub('rechaza', 'debe rechazar')}." }
+
+      it 'retains the former rule only after the referenced comparison goes to review' do
+        establish
+        original = report[:concepts]
+        expect(observe('amend', text: change)).to include(learned: false, interpretation_status: :interpreted)
+        expect(calls.last[:candidates]).to contain_exactly(include(evidence: change, prior: include(topic: topic)))
+        restart
+        expect(report[:concepts]).to eq(original)
+      end
+    end
+
+    context 'when the interpreter names a different project in its proposed edit' do
+      let(:change) { "Corrijo el requisito de la #{topic.sub('Cedro', 'Olivo')}. Ahora #{replacement}." }
+
+      it 'keeps an unrelated change out even if the reviewer would approve the wrong nomination' do
+        establish
+        original = report[:concepts]
+        expect(observe('crossed', text: change)).to include(learned: false, interpretation_status: :interpreted)
+        expect(calls.none? { |entry| entry[:candidates] }).to be(true)
+        restart
+        expect(report[:concepts]).to eq(original)
+        observe('same')
+        expect(facts('same')).to contain_exactly(include(text: include(rule)))
+      end
+    end
+  end
+
   context 'when a new statement gives only a revised amount' do
     let(:change) { "En cada #{topic}, necesito que #{replacement.sub('rechaza', 'rechace').sub('espera', 'espere')}." }
 

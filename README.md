@@ -377,6 +377,10 @@ Inline interpretation reports `interpreted`, `partial` or `offline` on the
 same receipt. A disabled interpreter reports `disabled`. A contact that
 needed no interpretation can report `skipped`.
 
+When a reply closes an earlier feedback receipt, only a new durable change
+counts toward `learned`. A replay or an adjustment to an already superseded
+priority can finish without changing the person's evidence.
+
 The Learning runner reports `interpreted` for a completed interpretation
 that changed no partner evidence. A later `learned` result means that
 worker committed a change to preferences, choices, priorities, vetoes,
@@ -416,6 +420,20 @@ a successful review. The worker rechecks the owner, scope, current need
 and revision. A late result cannot overwrite a correction. Advice based on
 the old limit expires when the correction commits. The first question after a
 correction may receive no advice until GAIA selects the updated evidence.
+
+A saved title can include words absent from the original statement.
+To match that shorter wording, GAIA checks the earlier signed input for
+the same active need within the configured history window. Only the
+amount may differ. Missing proof or another change leaves a short
+reference unresolved. The comparison stores no new transcript. A later
+correction can use the current signed amendment within the same history
+limits. The comparison cannot reopen retired dialogue or grant credit
+for an earlier answer.
+
+A direct correction of a style or priority can affect the current reply
+when the reviewer confirms the new choice for the same task and scope.
+A separate preference, a refusal and an unrelated project keep their
+own meaning.
 
 If an interpretation is already running, a neutral follow-up can finish
 first. GAIA can still record the original explicit need when it can verify
@@ -1127,7 +1145,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.24
+### Minimum companion versions for 0.13.25
 
 | Provider | Supported behavior |
 |----------|--------------------|
@@ -1136,7 +1154,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-memory 0.2.18`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
 | `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
-| `lex-agentic-language 0.1.48`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
+| `lex-agentic-language 0.1.50`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
 | `lex-agentic-executive 0.2.21`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
@@ -1797,8 +1815,10 @@ positive and finite, and the interval must fit within the timeout.
 ### `POST /api/gaia/ingest`
 
 Send a human text turn with stable `conversation_id` and `exchange_id` values.
-A committed turn returns HTTP 200 with `learned: true`. A router handoff returns
-202. Repeated turns return 409, excluded text returns 422 and unavailable
+A committed turn returns HTTP 200. Check `learned` and `evidence_changes`
+to see whether this turn changed partner evidence. An acknowledged contact
+can have `learned: false`. A router handoff returns 202. Repeated turns
+return 409, excluded text returns 422 and unavailable
 storage returns 503. The server derives the owner and project from its
 authenticated request context. Two projects can reuse a conversation,
 exchange or feedback ID independently. The receipt preserves the exchange

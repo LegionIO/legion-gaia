@@ -11,6 +11,7 @@ RSpec.describe Legion::Gaia, 'evidence shared by literal and reviewed readings' 
   let(:turn_jobs) { Legion::Extensions::Agentic::Learning::TurnJobs }
   let(:jobs) { [] }
   let(:reviews) { [] }
+  let(:approved) { true }
   let(:proposal) do
     signal = { kind: 'friction', domain: task, focus: 'rollback', alternative: '', scope: 'standing', evidence: human }
     { domain: task, topic: '', cues: [], relevant_ids: [], preferences: [], signals: [signal], concepts: [] }
@@ -27,9 +28,11 @@ RSpec.describe Legion::Gaia, 'evidence shared by literal and reviewed readings' 
       input = Legion::JSON.load(messages.first.fetch(:content))
       next { valid: true, data: proposal } unless input.key?(:candidates)
 
-      candidate = input.fetch(:candidates).fetch(0)
-      reviews << candidate.fetch(:proposal)
-      { valid: true, data: { checks: [{ ref: candidate.fetch(:ref), supported: true }] } }
+      checks = input.fetch(:candidates).map do |candidate|
+        reviews << candidate.fetch(:proposal)
+        { ref: candidate.fetch(:ref), supported: approved }
+      end
+      { valid: true, data: { checks: checks } }
     end
   end
 
@@ -91,6 +94,133 @@ RSpec.describe Legion::Gaia, 'evidence shared by literal and reviewed readings' 
         expect(observe(id: 'style', project: 'blue')).to include(interpreted: true)
         expect(directives(id: 'style').join).to include('detailed')
         expect(report(project: 'blue')[:preferences]).to eq('verbosity' => 'concise')
+      end
+    end
+  end
+
+  context 'when an earlier literal reading covers only part of the turn' do
+    let(:human) { "I prefer markdown. I prefer concise answers. #{change}" }
+    let(:change) { 'I now prefer detailed answers.' }
+    let(:citation) { change }
+    let(:proposal) do
+      setting = { domain: 'verbosity', value: 'detailed', task: '', operation: 'set',
+                  scope: 'standing', evidence: citation }
+      super().merge(domain: 'general', signals: [], preferences: [setting])
+    end
+
+    it 'uses the reviewed correction and retains an independent format in the project' do
+      allow(turn_jobs).to receive(:hosted?).and_return(true)
+      expect(observe(id: 'revised', project: 'blue')).to include(interpreted: true)
+      expect(jobs).to be_empty
+      expect(reviews).to contain_exactly(include(value: 'detailed', scope: 'project'))
+      expect(directives(id: 'revised').join).to include('detailed', 'markdown')
+      restart
+      expect(report(project: 'blue')[:preferences]).to eq('verbosity' => 'detailed', 'format' => 'markdown')
+      expect(report(project: 'red')[:preferences]).to be_empty
+    end
+
+    context 'when a separate preference follows the correction' do
+      let(:human) { "I prefer concise answers. #{change} I prefer markdown." }
+      let(:proposal) do
+        original = super()
+        format = { domain: 'format', value: 'markdown', operation: 'set', task: '',
+                   scope: 'standing', evidence: 'I prefer markdown.' }
+        original.merge(preferences: [format, *original[:preferences]])
+      end
+
+      it 'uses the order of human clauses regardless of the proposal order' do
+        observe(id: 'ordered', project: nil)
+        expect(report[:preferences]).to eq('verbosity' => 'detailed', 'format' => 'markdown')
+      end
+    end
+
+    context 'with an independent veto' do
+      let(:approved) { false }
+
+      it 'does not adopt the proposed alternative' do
+        observe(id: 'denied', project: nil)
+        expect(reviews).to contain_exactly(include(value: 'detailed'))
+        expect(report[:preferences]).to eq('verbosity' => 'concise', 'format' => 'markdown')
+      end
+    end
+
+    context 'with an incomplete quote' do
+      let(:citation) { 'prefer detailed answers' }
+
+      it 'keeps the literal choice even under a positive vote' do
+        observe(id: 'fragment', project: nil)
+        expect(report[:preferences]).to include('verbosity' => 'concise')
+      end
+    end
+
+    context 'when review broadens a temporary exception' do
+      let(:change) { 'For this reply, I now prefer detailed answers.' }
+
+      it 'never turns the temporary wording into a standing preference' do
+        observe(id: 'temporary', project: nil)
+        expect(report[:preferences]).to include('verbosity' => 'concise')
+      end
+    end
+
+    context 'when a literal setting is revoked' do
+      let(:human) { "Forget my verbosity preference. #{change}" }
+
+      it 'never replaces the revocation with a proposed value' do
+        observe(id: 'veto', project: nil)
+        expect(report[:preferences]).to be_empty
+      end
+    end
+
+    context 'when the complete final instruction disagrees with the model' do
+      let(:change) { 'Actually, I prefer terse answers instead.' }
+
+      it 'trusts the final literal choice' do
+        observe(id: 'contrary', project: nil)
+        expect(report[:preferences]).to include('verbosity' => 'terse')
+      end
+    end
+  end
+
+  context 'when a preferred method changes' do
+    let(:human) { "For code reviews, I prefer tests. #{change}" }
+    let(:change) { 'For code reviews, I now prefer performance.' }
+    let(:proposal) do
+      signal = { domain: 'code_review', kind: 'preference', focus: 'performance',
+                 alternative: '', scope: 'standing', evidence: change }
+      super().merge(domain: 'code_review', signals: [signal])
+    end
+
+    it 'makes the same choice for the current response and the next one' do
+      expect(observe(id: 'priority', project: nil)).to include(interpreted: true)
+      expect(directives(id: 'priority')).to contain_exactly(include('Prioritize performance'))
+      expect(report[:selected_goal]).to include(focus: 'performance', explicit: true)
+    end
+
+    context 'with a conflicting domain on a reviewed correction' do
+      let(:proposal) do
+        original = super()
+        original.merge(signals: [original[:signals].first.merge(domain: 'release_review')])
+      end
+
+      it 'does not redirect a code review correction into a release priority' do
+        observe(id: 'wrong-task', project: nil)
+        expect(reviews).to contain_exactly(include(domain: 'release_review'))
+        expect(described_class.decide(identity: person, task: 'release_review')).to include(status: :abstained)
+        expect(directives(id: 'wrong-task')).to contain_exactly(include('Prioritize tests'))
+      end
+    end
+
+    context 'with a conflicting queued proposal about the same literal choice' do
+      let(:change) { 'For code reviews, I prefer tests.' }
+      let(:human) { change }
+
+      it 'prevents a late competing preference from overriding the direct one' do
+        allow(turn_jobs).to receive(:hosted?).and_return(true)
+        expect(observe(id: 'delayed', project: nil)).to include(interpreted: false)
+        expect(jobs.size).to eq(1)
+        expect(jobs.first.call).to include(success: true, status: :interpreted)
+        expect(jobs.first.call).to include(success: false, status: :stale)
+        expect(report[:selected_goal]).to include(focus: 'tests')
       end
     end
   end

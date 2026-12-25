@@ -105,15 +105,17 @@ module Legion
       def drain_feedback(identity:)
         remaining = Legion::Settings[:gaia][:learning][:attribution][:max_recent_receipts]
         result = { success: false, status: :stale }
+        learned = false
         remaining.times do
           pending = Legion::Gaia::ResponseAttribution.pending_feedback(identity: identity).first(remaining)
           break if pending.empty?
 
           result = resume_feedback(pending: pending)
+          learned ||= result[:status] == :learned
           remaining -= pending.length
           break if remaining.zero? || !result[:success]
         end
-        result
+        learned && result[:success] ? { success: true, status: :learned } : result
       end
 
       def finish_feedback_job(key:, result:)
@@ -145,7 +147,9 @@ module Legion
           handle_exception(e, level: :warn, operation: 'gaia.recover_feedback')
           { graded: false, reason: :learning_flush_failed }
         end
-        return { success: true, status: :learned } if results.all? { |row| row[:completed] == true }
+        if results.all? { |row| row[:completed] == true }
+          return { success: true, status: results.any? { |row| row[:feedback_recorded] } ? :learned : :interpreted }
+        end
         return { success: false, status: :stale } if results.all? { |row| row[:reason] == :stale_feedback }
         return { success: false, status: :failed } if results.any? { |row| row[:reason] == :learning_flush_failed }
 
@@ -230,6 +234,9 @@ module Legion
       def advance_feedback(receipt:, store:)
         ledger = Legion::Gaia::ResponseAttribution
         plan = receipt.fetch(:effects)
+        # Completion retires the receipt even when every destination declined
+        # or already applied its effect. Only count writes made on this pass.
+        changed = false
         plan[:remaining].dup.each do |stage|
           return { graded: false, reason: :feedback_pending } unless ledger.feedback_ready?(receipt: receipt)
 
@@ -244,12 +251,15 @@ module Legion
           unless ledger.checkpoint_feedback(receipt: receipt, stage: stage, result: result, store: store)
             return { graded: false, reason: :learning_flush_failed }
           end
+
+          changed ||= result[:changed] == true
         end
         return { graded: false, reason: :feedback_pending } unless ledger.feedback_ready?(receipt: receipt)
 
-        ledger.complete_feedback(identity: receipt[:identity], advisory_id: receipt[:advisory_id],
-                                 feedback_id: receipt[:feedback_id], store: store,
-                                 growth: receipt.dig(:effects, :growth))
+        completion = ledger.complete_feedback(identity: receipt[:identity], advisory_id: receipt[:advisory_id],
+                                              feedback_id: receipt[:feedback_id], store: store,
+                                              growth: receipt.dig(:effects, :growth))
+        completion.merge(feedback_recorded: changed && completion[:completed] && completion[:durable])
       end
 
       def feedback_effect(stage:, receipt:, store:)
@@ -257,10 +267,13 @@ module Legion
         when 'priority'
           result = mind.grade(identity: receipt[:identity], receipt: receipt,
                               reaction: receipt.dig(:effects, :reaction))
-          {} if result && (result[:recorded] || %i[duplicate superseded explicit_priority].include?(result[:reason]))
+          return unless result
+          return result.slice(:changed) if result[:recorded]
+
+          {} if %i[duplicate superseded explicit_priority].include?(result[:reason])
         when 'correction'
           result = record_correction_trace(identity: receipt[:identity], applied: receipt)
-          {} if result[:stored] && result[:durable]
+          { changed: result[:replayed] == false } if result[:stored] && result[:durable]
         when 'calibration'
           calibrate_receipt(receipt: receipt, store: store)
         when 'behavior'
@@ -281,7 +294,7 @@ module Legion
         return unless result[:success] && result[:receipt_id] == plan[:id] && result[:reaction_score]
         return unless flush_effect?(name: [:calibration, identity], store: store)
 
-        { score: result[:reaction_score] }
+        { score: result[:reaction_score], changed: result[:replayed] == false }
       end
 
       def grade_behavior(receipt:, store:)
@@ -295,16 +308,18 @@ module Legion
           receipt_id: plan[:id], sequence: plan[:sequence]
         )
         return unless result && result[:found] != false && flush_effect?(name: :behavioral_synapse, store: store)
-        return {} unless Legion::Settings[:gaia][:learning][:show_milestones] == true
+
+        effect = { changed: result[:replayed] == false }
+        return effect unless Legion::Settings[:gaia][:learning][:show_milestones] == true
 
         message = Legion::Gaia::VisibleGrowth.transition(
           identity: receipt[:identity], entry: result, old_mode: result[:previous_mode],
           context_key: receipt[:context_key], receipt_id: plan[:id]
         )
-        return {} unless message
+        return effect unless message
 
         revision = Legion::Gaia::VisibleGrowth.behavior_revision(entry: result)
-        { growth: { synapse_id: plan[:synapse_id], revision: revision } }
+        effect.merge(growth: { synapse_id: plan[:synapse_id], revision: revision })
       end
 
       def flush_effect?(name:, store:)

@@ -45,6 +45,40 @@ RSpec.describe Legion::Gaia, 'recovering delivered feedback' do
     end
   end
 
+  %i[explicit superseded inferred].each do |kind|
+    it "checks learning and replay across restarts for a linked rejection (#{kind} priority)" do
+      if kind == :explicit
+        submit(text: 'For releases, always check rollback first.')
+      else
+        2.times { submit(text: 'The rollback check helped.') }
+      end
+      submit(text: 'Can we ship?', id: 'question')
+      proposal = advice(id: 'question')
+      priority = proposal.dig(:selected, :adjustments).find { |item| item[:field] == 'partner_priority' }
+      expect(priority[:focus]).to eq('rollback')
+      applied = { conversation_id: 'c', exchange_id: 'question', response_id: 'answer', delivery_status: :returned,
+                  context_key: proposal.dig(:selected, :context_key), adjustment_ids: [priority[:adjustment_id]] }
+      expect(described_class.record_response_applied(identity: person, advisory_id: proposal[:advisory_id],
+                                                     applied: applied)).to include(durable: true)
+      submit(text: 'For releases, always check upgrade first.') if kind == :superseded
+      restart
+
+      reaction = { identity: person, conversation_id: 'c', exchange_id: 'feedback', in_reply_to: 'answer',
+                   content: 'The rollback check did not help.' }
+      expected = kind == :inferred ? [:feedback] : []
+      expect(described_class.observe_turn(**reaction)).to include(observed: true, learned: expected.any?,
+                                                                  evidence_changes: expected)
+      restart
+      expect(ledger.status_for(identity: person)).to include(completed: 1, retryable: 0, pending: 0)
+      expect(described_class.observe_turn(**reaction)).to include(observed: false, learned: false, reason: :duplicate)
+      submit(text: 'Can we ship?', id: 'repeat')
+      priorities = Array(advice(id: 'repeat').dig(:selected, :adjustments)).filter_map do |item|
+        item[:focus] if item[:field] == 'partner_priority'
+      end
+      expect(priorities).to eq({ explicit: ['rollback'], superseded: ['upgrade'], inferred: [] }.fetch(kind))
+    end
+  end
+
   context 'when hosted by the learning job engine' do
     let(:scheduler) { Legion::Extensions::Agentic::Learning::TurnJobs }
     let(:jobs) { [] }
@@ -161,6 +195,19 @@ RSpec.describe Legion::Gaia, 'recovering delivered feedback' do
       allow(ledger).to receive(:checkpoint_feedback).and_call_original
       recover
       expect(jobs.fetch(1)[:operation].call).to eq(success: true, status: :learned)
+      expect(grade_count).to eq(1)
+      expect(successes).to eq(1)
+    end
+
+    it 'finishes a replayed final effect without reporting another learning event' do
+      interrupt_after(stage: 'behavior')
+      react
+      expect(jobs.fetch(0)[:operation].call).to eq(success: false, status: :failed)
+      expect(successes).to eq(1)
+      allow(ledger).to receive(:checkpoint_feedback).and_call_original
+      restart
+      expect(jobs.fetch(1)[:operation].call).to eq(success: true, status: :interpreted)
+      expect(ledger.status_for(identity: person)).to include(completed: 1, retryable: 0)
       expect(grade_count).to eq(1)
       expect(successes).to eq(1)
     end

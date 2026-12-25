@@ -5,6 +5,7 @@ require 'timeout'
 require 'legion/extensions/agentic/language/partner_insights'
 require 'legion/extensions/extinction/containment'
 require 'legion/gaia/mind/deferred_condition'
+require 'legion/gaia/mind/reviewed_choice'
 require 'legion/gaia/version'
 require 'legion/json'
 require 'legion/llm'
@@ -240,7 +241,7 @@ module Legion
 
             # A reviewer can reject a proposed action but cannot add a new one.
             proof = ask(request: review, stage: :review, **correlation) if review
-            turn = reader.reviewed(result: proof, include_task_source: true)
+            turn = Legion::Gaia::Mind::ReviewedChoice.read(view:, review:, proof:)
             turn = turn.merge(work_revision: view[:work_revision]) if view[:work_revision]
             data = view.slice(:policy, :revision, :conversation, :dialogue_anchor)
             data.merge!(Legion::Gaia::Mind::DeferredCondition.reviewed(view:, review:, proof:, turn:))
