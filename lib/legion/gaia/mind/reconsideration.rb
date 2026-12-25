@@ -20,6 +20,7 @@ module Legion
         private
 
         def reconsider_context(identity, state, context)
+          restore_check_credit(identity:, state:, context:)
           previous = context[:eligibility_revision]
           return unless previous && state[:observations].positive? && eligible_context?(context, identity)
 
@@ -46,6 +47,37 @@ module Legion
 
             partner.refresh(imprint: profile.imprint)
             { recorded: reconsideration_allowed?(identity) && original.eligibility_revision == revision }
+          end
+        end
+
+        # Only trusted restoration runs this check. Resolve current passages
+        # before taking the local writer and never while selecting a new need.
+        def restore_check_credit(identity:, state:, context:)
+          return unless context[:goal_research]&.any? || context.key?(:excluded_source_checks)
+          return unless reconsideration_allowed?(identity)
+
+          partner = Legion::Gaia::Mind::Partnership.new(store: @store, state:, context:)
+          excluded = partner.restored_check_exclusions
+          return if excluded == context.fetch(:excluded_source_checks, [])
+
+          key = context.fetch(:key)
+          result = @store.update(identity:) do |live, _|
+            unless live[:generation] == state[:generation] && reconsideration_allowed?(identity)
+              next { recorded: false }
+            end
+
+            row = live[:contexts].find { |item| item[:key] == key }
+            next { recorded: false } unless row && row == context
+
+            if excluded.empty?
+              row.delete(:excluded_source_checks)
+            else
+              row[:excluded_source_checks] = excluded
+            end
+            { recorded: true }
+          end
+          log.debug do
+            "[gaia] action=restore_check_credit recorded=#{result[:recorded]} scope=#{key} excluded=#{excluded.size}"
           end
         end
 

@@ -100,6 +100,7 @@ module Legion
         def valid_work_state?(context:)
           return false if context.key?(:eligibility_revision) && !digest_key?(context[:eligibility_revision])
           return false if context.key?(:goal_retry_revision) && !digest_key?(context[:goal_retry_revision])
+          return false if context.key?(:excluded_source_checks) && !valid_check_ids?(context[:excluded_source_checks])
 
           Legion::Gaia::Mind::ReleaseCheck.valid?(context: context) &&
             Legion::Extensions::Agentic::Executive::GoalManagement::WorkCycle.valid_operation?(context: context) &&

@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.27] - 2026-12-24
+
+### Fixed
+- Recheck pending source-backed work when restoring the owner. Exclude an unsupported attempt from new method choices while preserving its audit history, other checks and human ratings. Missing access cannot create a failed check.
+
 ## [0.13.26] - 2026-12-24
 
 ### Added

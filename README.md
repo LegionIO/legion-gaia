@@ -825,6 +825,18 @@ an unsupported literal, GAIA omits the artifact and reports
 The original request remains intact. An owner can retry when the report shows
 `next_action: "retry"`.
 
+During owner restoration, GAIA rechecks pending, ungraded products that
+need their cited passages to verify a detail. If the current passages
+disprove support, a digest ties that finding to the original scope,
+attempt, sealed draft and exact citations. The next method choice leaves
+out that attempt and its technical check. Its audit history stays intact.
+Completed personal ratings keep their original evidence.
+
+An unavailable source cannot create or clear this finding. A later
+supported check can clear it, and a replacement draft has its own identity.
+Inspecting a goal stays read-only. Selecting work on an unrelated turn
+does not open the earlier documents.
+
 Direct owner ratings of sourced work require current access to its cited
 documents. The same check applies to a conversation reply rating a requested
 checklist or a draft with a mathematical limit. For other products a reply

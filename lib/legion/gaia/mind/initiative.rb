@@ -231,7 +231,7 @@ module Legion
           @initiative ||= Legion::Extensions::Agentic::Executive::GoalManagement::Initiative.new(
             owner: { agent_id: @store.agent_id, identity: @state.fetch(:owner), generation: @state.fetch(:generation) },
             context: @context, scope: @scope, knowledge: method(:knowledge),
-            selector: goal_context.method(:choose),
+            selector: method(:choose_supported_work),
             budget: Legion::Extensions::Agentic::Homeostasis::Metabolism::Helpers::IdleBudget.method(:idle_budget),
             imprint: -> { Legion::Gaia::Mind::Experience.imprint_for(state: @state) }
           )

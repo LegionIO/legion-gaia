@@ -73,6 +73,23 @@ module Legion
         end
         private_class_method :shared_observation?
 
+        # A previous verifier may have accepted a detail its own passages
+        # cannot support. Never turn missing access into a negative judgment.
+        def restored_check_exclusions(**)
+          pending = pending_source_checks
+          return [] if pending.empty?
+
+          checks = checked_sources(goal_ids: pending.keys, detail_checks_only: true)
+          prior = @context.fetch(:excluded_source_checks, [])
+          pending.filter_map do |id, binding|
+            case checks.dig(id, :status)
+            when :unsupported_details then binding[:digest]
+            when :current then nil
+            else binding[:digest] if prior.include?(binding[:digest])
+            end
+          end.sort
+        end
+
         # A direct grade or retry of an invalid review needs current sources.
         # Replacing stale citations instead needs a confirmed rejected batch.
         def feedback_sources(goal_id:, checklist_only: false, linked_rating: false, **)
@@ -103,6 +120,35 @@ module Legion
 
         private
 
+        # The seal covers the original claim, work and review. The attempt
+        # and exact cited spans distinguish a replacement from the old work.
+        def pending_source_checks
+          bindings = Array(@context[:goal_research]).to_h { |row| [row[:goal_id], row] }
+          return {} if bindings.empty?
+
+          Array(@context.dig(:pursuit, :goals)).each_with_object({}) do |goal, pending|
+            row = bindings[goal[:id]]
+            next unless row && row[:source_spans]&.any? && goal[:seal]
+            next unless goal.values_at(:status, :stage) == %w[ready feedback] && !goal[:outcome]
+
+            parts = [@scope, goal[:id], goal[:seal], row[:attempt_id], row[:primary_sources], row[:source_spans]]
+            pending[goal[:id]] = { attempt_id: row[:attempt_id], digest: @store.digest(parts:) }
+          end
+        end
+
+        # Keep the original audit intact. Only the evidence for selecting a
+        # method omits the affected attempt and the check that credited it.
+        def choose_supported_work(history:, **)
+          blocked = @context[:excluded_source_checks]
+          if blocked
+            omitted = pending_source_checks.values.filter_map do |row|
+              row[:attempt_id] if blocked.include?(row[:digest])
+            end
+            history = history.reject { |event| omitted.include?(event[:attempt_id] || event[:id]) }
+          end
+          goal_context.choose(history:, **)
+        end
+
         def feedback_check?(goal:, checklist_only:, linked_rating:)
           return false unless goal && goal[:status] == 'ready' && goal[:requires_evidence]
           return false if checklist_only && goal[:deliverable] != 'checklist'
@@ -127,13 +173,14 @@ module Legion
         # The host reauthorizes one batch per selected goal. Only identifiers
         # and the verdict can leave this read except for the directly requested
         # answer, which can include verified passages for that request alone.
-        def checked_sources(goal_ids:, delivery: nil)
+        def checked_sources(goal_ids:, delivery: nil, detail_checks_only: false)
           return {} if goal_ids.empty?
 
           checks = {}
           batches = initiative.source_receipts(goal_ids:) do |goal_id:, spans:, verify:, **|
             checks[goal_id] = { spans:, verify: }
           end
+          batches = batches.slice(*checks.keys) if detail_checks_only
           batches.to_h do |id, sources|
             check = checks.fetch(id, {})
             display = nil

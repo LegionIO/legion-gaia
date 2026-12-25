@@ -835,6 +835,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
 
       context 'with a saved checklist that predates operational detail checks' do
         let(:delivered_habit) { nil }
+        let(:restore_permission) { true }
         let(:conditions) { ['The stage is cleared within 45 seconds.', super().last] }
         let(:verifier) { Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::ChecklistEvidence }
 
@@ -845,6 +846,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
           @prior_id = prepare_checklist
           acknowledge_work(habit: delivered_habit)
           allow(verifier).to receive(:supported?).and_call_original
+          operator[:current] = restore_permission
           bind_host
           stages.clear
           checks.clear
@@ -880,6 +882,78 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
           end
         end
 
+        def stored_context
+          owner_store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+          owner_store.read(identity: person).fetch(:contexts).find { |row| row[:key] == 'global' }
+        end
+
+        it 'retains only a digest for the failed check and leaves later owner reads free of writes' do
+          saved = stored_context
+          expect(saved.fetch(:excluded_source_checks)).to contain_exactly(a_string_matching(/\A[a-f0-9]{64}\z/))
+          expect(goal).to include(verified: false, reason: 'unsupported_details')
+          expect(described_class.goal_review(identity: person, goal_id: @prior_id)).to include(research_withheld: true)
+          expect(stored_context).to eq(saved)
+          expect(stages).to be_empty
+
+          operator[:current] = false
+          bind_host
+          expect(stored_context[:excluded_source_checks]).to eq(saved[:excluded_source_checks])
+        end
+
+        it 'can restore the same attempt on positive verification without writing over its audit records' do
+          saved = stored_context
+          expect(saved.fetch(:excluded_source_checks).size).to eq(1)
+          allow(verifier).to receive(:supported?).and_return(true)
+          bind_host
+          expect(stored_context).not_to have_key(:excluded_source_checks)
+          expect(stored_context[:pursuit]).to eq(saved[:pursuit])
+          expect(goal).to include(verified: true)
+        end
+
+        context 'when the passages cannot be confirmed at restoration' do
+          let(:restore_permission) { false }
+
+          it 'leaves the original history intact and does not turn missing access into a rejection' do
+            saved = stored_context
+            expect(saved).not_to have_key(:excluded_source_checks)
+            operator[:current] = true
+            expect(goal).to include(verified: false, reason: 'unsupported_details')
+            expect(stored_context).to eq(saved)
+            bind_host
+            expect(stored_context.fetch(:excluded_source_checks).size).to eq(1)
+          end
+        end
+
+        it 'does not credit a withheld checklist when selecting work for an unrelated need after restart' do
+          expect(goal).to include(verified: false, review_status: 'withheld', reason: 'unsupported_details')
+          bind_host
+          choices = []
+          selector = Legion::Extensions::Agentic::Self
+          allow(selector).to receive(:choose_initiative).and_wrap_original do |original, **arguments|
+            original.call(**arguments).tap { |choice| choices << choice }
+          end
+          text = 'I need an orchard calendar for spring irrigation before the new season.'
+          allow(self).to receive(:interpret).and_wrap_original do |original, input:, **arguments|
+            next original.call(input: input, **arguments) unless input[:human] == text && !input[:candidates]
+
+            { domain: 'general', topic: 'orchard', cues: ['orchard'], relevant_ids: [],
+              preferences: [], signals: [], concepts: [
+                { kind: 'need', action: 'assert', scope: 'standing', topic: 'orchard calendar',
+                  value: 'Seasonal orchard calendar for spring irrigation', ref: '', cues: ['orchard'],
+                  source: 'explicit', confidence: 0.99, evidence: text }
+              ] }
+          end
+          checks.clear
+          submit(text: text, thread: 'orchard', id: 'orchard-need')
+          chosen = choices.select { |choice| choice[:status] == :chosen }
+          expect(chosen.size).to eq(1)
+          expect(checks).to be_empty
+          adopted = report[:pursuits].find { |item| item[:id] != @prior_id }
+          expect(adopted).to include(status: 'active', approach: chosen.first[:approach])
+          expect(chosen.first).to include(reason: :supported_need, outcome_ids: [])
+          expect(chosen.first.fetch(:scores).map { |score| score.fetch(:technical).fetch(:successes) }).to all(eq(0))
+        end
+
         it 'withholds unsupported conditions, rejects grades and allows one explicit replacement' do
           lookup = { identity: person, goal_id: @prior_id }
           item = goal
@@ -900,6 +974,9 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
           expect(goal[:id]).not_to eq(@prior_id)
           expect(goal).to include(status: 'active', stage: 'plan', requires_evidence: true, requires_review: true)
           expect(stages).to be_empty
+          bind_host
+          expect(stored_context).not_to have_key(:excluded_source_checks)
+          expect(goal).to include(status: 'active', stage: 'plan')
         end
 
         it 'refuses an earlier linked rating and does not return the draft by name' do
