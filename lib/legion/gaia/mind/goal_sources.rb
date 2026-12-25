@@ -51,6 +51,28 @@ module Legion
           { reason: :unsupported_details, next_action: :retry }
         end
 
+        # Use only the pursuit the normal projection already selected. Another
+        # ready product may coexist, but it cannot share this need or receipt.
+        def self.distinct_review?(pursuit:, report:, **)
+          open = report[:pursuits].select { |row| %w[active ready].include?(row[:status]) }
+          match, others = open.partition { |row| row[:id] == pursuit[:id] }
+          return false unless match == [pursuit]
+          return false if report[:selected_pursuit] && report[:selected_pursuit] != pursuit
+
+          call = pursuit.fetch(:research).first
+          others.all? do |other|
+            next false unless other[:status] == 'ready' && other[:need_id] && other[:id]
+            next false if other[:need_id] == pursuit[:need_id] || other[:objective] == pursuit[:objective]
+
+            Array(other[:research]).none? { |entry| shared_observation?(entry:, call:) }
+          end
+        end
+
+        def self.shared_observation?(entry:, call:, **)
+          entry[:id] == call[:id] || (entry[:tool] == call[:tool] && Array(entry[:sources]).intersect?(call[:sources]))
+        end
+        private_class_method :shared_observation?
+
         # A direct grade or retry of an invalid review needs current sources.
         # Replacing stale citations instead needs a confirmed rejected batch.
         def feedback_sources(goal_id:, checklist_only: false, linked_rating: false, **)

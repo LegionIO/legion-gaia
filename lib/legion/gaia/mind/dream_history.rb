@@ -67,15 +67,16 @@ module Legion
           proposed = evidence.merge(outcomes: Array(evidence[:outcomes]) | additions.keys,
                                     next_checks: Array(evidence[:next_checks]) | additions.values.compact)
           packed = narrator.project(tick_results: {}, evidence: proposed)
-          return unless baseline.all? { |key, items| (items - Array(packed[key])).empty? }
+          return additions unless baseline.all? { |key, items| (items - Array(packed[key])).empty? }
 
           summaries = additions.keys & Array(packed[:outcomes])
-          return if summaries.empty?
+          return additions if summaries.empty?
 
           evidence[:outcomes] = Array(evidence[:outcomes]) | summaries
           checks = additions.values_at(*summaries).compact & Array(packed[:next_checks])
           evidence[:next_checks] = Array(evidence[:next_checks]) | checks if checks.any?
-          :included
+          # Preserve the full set here so a partial projection cannot qualify.
+          additions
         end
 
         def feedback_item(row:, **)
@@ -89,6 +90,64 @@ module Legion
                     end
           check = "Before reusing #{method}, check whether another approach fits the current need."
           [summary, row[:latest_helpful] ? nil : check]
+        end
+
+        # Keep the person's questions separate from the result of reviewing
+        # the text. Neither review nor a past aggregate answers a future check.
+        def fit_requested_checks!(goal:, report:, evidence:, feedback:)
+          return if evidence.keys.intersect?(%i[open_goals questions conflicts hypotheses])
+
+          # Only checks actually admitted by this projection's feedback stage can coexist.
+          prior = feedback.is_a?(Hash) ? feedback : {}
+          return unless evidence[:outcomes]&.any? && evidence[:outcomes].drop(1) == prior.keys
+          return unless Array(evidence[:next_checks]) == prior.values.compact
+
+          checks = requested_questions(goal:, facts: report[:concepts], evidence:)
+          return unless checks
+
+          scope = 'The review assessed the checklist text. The count covers earlier runs of the operation.'
+          outcomes = evidence[:outcomes] + [scope]
+          outcomes << 'An earlier draft failed review and required a new plan.' if goal[:replans] == 1
+          proposed = evidence.merge(next_checks: checks + prior.values.compact, outcomes:)
+          narrator = Legion::Extensions::Agentic::Language::Helpers::Dream
+          evidence.replace(proposed) if narrator.project(tick_results: {}, evidence: proposed) == proposed
+        end
+
+        def requested_questions(goal:, facts:, evidence:)
+          needs = facts.select { |row| row.values_at(:kind, :id) == ['need', goal[:need_id]] }
+          return unless needs.one?
+
+          need = needs.first
+          return unless need[:source] == 'explicit'
+          return if need.values_at(:paused, :forget_pending).any?
+
+          support = Array(goal[:evidence_ids])
+          return if support.empty? || (support - Array(need[:evidence_ids])).any?
+
+          original = "#{need[:topic]} (explicit need) #{need[:value]}"
+          observations = Array(evidence[:observations])
+          return unless observations.first == original && observations.count(original) == 1
+          return unless need.dig(:deliverable_requirement, :format) == 'checklist'
+
+          checks = need.dig(:deliverable_requirement, :criteria)
+          grammar = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding
+          return unless checks.is_a?(Array) && checks.any?
+          return unless checks.all? { |text| grammar.inquiry_question?(text: text) }
+
+          checks if distinct_questions?(need:, facts:, support:, checks:)
+        end
+
+        def distinct_questions?(need:, facts:, support:, checks:)
+          fold = ->(text) { text.unicode_normalize(:nfkc).downcase(:fold).gsub(/[[:space:]]+/, ' ').strip }
+          labels = checks.map(&fold)
+          return false unless labels.uniq == labels
+
+          facts.none? do |other|
+            next if other[:kind] != 'need' || other[:id] == need[:id]
+
+            support.intersect?(Array(other[:evidence_ids])) ||
+              labels.intersect?(Array(other.dig(:deliverable_requirement, :criteria)).grep(String).map(&fold))
+          end
         end
 
         def dream_preview(profile:, plan:, report:, prior:, preview:, generation:, **)

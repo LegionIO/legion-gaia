@@ -35,6 +35,7 @@ module Legion
               turn[:domain] = task
             elsif %i[conflict ambiguous].include?(source)
               turn[:domain] = 'general'
+              turn[:unresolved_task] = true
               turn[:signals].reject! { |row| row[:kind] == 'question' && row[:domain] == 'general' }
             end
           end
@@ -155,8 +156,8 @@ module Legion
           owner = subject.fetch(:identity)
           return { success: false, status: :stale } unless current_interpretation?(active, owner, input, &current)
 
-          result = Legion::Gaia::Mind::Reasoning.interpret(view: view) do
-            current_interpretation?(active, owner, input, &current)
+          result = Legion::Gaia::Mind::Reasoning.interpret(view: view) do |priority|
+            current_interpretation?(active, owner, input, priority:, &current)
           end
           return { success: false, status: :stale } if result&.dig(:status) == :stale
 
@@ -197,10 +198,10 @@ module Legion
           end
         end
 
-        def current_interpretation?(active, owner, input, &)
+        def current_interpretation?(active, owner, input, priority: nil, &)
           with_active_operation(fallback: false) do
             active.equal?(mind) && understand? && learning_job_available? &&
-              active.interpretation_current?(identity: owner, input:, &)
+              active.interpretation_current?(identity: owner, input:, priority:, &)
           end
         end
       end

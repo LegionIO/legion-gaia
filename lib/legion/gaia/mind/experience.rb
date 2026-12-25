@@ -133,6 +133,7 @@ module Legion
           exclusions = Array(turn&.dig(:signals)).filter_map do |signal|
             signal[:focus] if signal[:kind] == 'exclude' && signal[:domain] == task
           end
+          exclusions.concat(Array(turn&.dig(:disputed_focus, task)))
           available = options || Legion::Extensions::Agentic::Language::PartnerSignals::FOCI.keys
           choices = available.map(&:to_s) - exclusions
           immediate = Array(turn&.dig(:signals)).sort_by { |item| item[:scope] == 'turn' ? 0 : 1 }.find do |signal|

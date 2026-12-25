@@ -142,6 +142,26 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
     end
   end
 
+  it 'omits a complete requested check from the offer and credits only the delivered profile' do
+    submit(text: 'For code reviews, I prefer tests.')
+    step = Legion::Gaia::Mind::Preparation::STEPS.fetch('tests')
+    submit(text: "Review this patch. #{step}", id: 'exact')
+    offer = advice(id: 'exact')
+    expect(directions(offer:, lifetime: :turn)).to be_empty
+    expect(offer.dig(:selected, :adjustments)).not_to include(include(field: 'partner_priority'))
+    projection = Legion::LLM::Inference::EnrichmentInjector.gaia_projection(advisory: offer, **scope)
+    expect(projection).not_to have_key(:turn_block)
+    reference = scope.merge(advisory_id: offer.fetch(:advisory_id), exchange_id: 'exact',
+                            adjustment_ids: projection.fetch(:adjustment_ids))
+    expect(acknowledge(reference:)).to include(recorded: true, durable: true)
+    expect(acknowledge(reference:)).to include(recorded: false, reason: :duplicate_receipt)
+
+    submit(text: "Review this patch. #{step.sub('after', 'before')}", id: 'changed')
+    changed = advice(id: 'changed')
+    expect(changed.fetch(:system_prompt)).to eq(offer.fetch(:system_prompt))
+    expect(directions(offer: changed, lifetime: :turn)).to contain_exactly(a_string_including(step))
+  end
+
   it 'adds an established interest from the next turn without restating it or crossing bonds' do
     statement = 'Me interesan los grabados botánicos.'
     value = 'Grabados con motivos botánicos'

@@ -196,6 +196,43 @@ RSpec.describe Legion::Gaia, 'evidence shared by literal and reviewed readings' 
       expect(report[:selected_goal]).to include(focus: 'performance', explicit: true)
     end
 
+    context 'when review declines the proposed replacement' do
+      let(:approved) { false }
+      let(:human) { "For code reviews, I prefer tests. I changed my mind. #{change}" }
+
+      it 'withholds the disputed focus for this turn without reinforcing or replacing the active priority' do
+        submit(text: 'For code reviews, I prefer tests.', project: 'blue')
+        before = report(project: 'blue').fetch(:selected_goal)
+        allow(turn_jobs).to receive(:hosted?).and_return(true)
+        expect(observe(id: 'declined', project: 'blue')).to include(interpreted: true, evidence_changes: [])
+        expect(reviews).to contain_exactly(include(domain: 'code_review', focus: 'performance', scope: 'project'))
+        expect(directives(id: 'declined')).to be_empty
+        expect(jobs).to be_empty
+        restart
+        expect(report(project: 'blue')[:selected_goal]).to eq(before)
+        submit(text: 'Review this patch.', project: 'blue', id: 'next')
+        expect(directives(id: 'next')).to contain_exactly(a_string_including('Prioritize tests'))
+      end
+
+      context 'with a separate literal format' do
+        let(:human) { "I prefer markdown. #{super()}" }
+
+        it 'keeps the format without creating a first priority' do
+          expect(observe(id: 'format', project: nil)).to include(evidence_changes: [:preferences])
+          expect(report).to include(selected_goal: nil, preferences: { 'format' => 'markdown' })
+        end
+      end
+
+      context 'with a literal veto' do
+        let(:human) { "For code reviews, stop checking tests. #{change}" }
+
+        it 'keeps the explicit rejection' do
+          observe(id: 'veto', project: nil)
+          expect(report[:vetoes]).to include(include(domain: 'code_review', focus: 'tests'))
+        end
+      end
+    end
+
     context 'with a conflicting domain on a reviewed correction' do
       let(:proposal) do
         original = super()

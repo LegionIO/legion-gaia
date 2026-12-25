@@ -153,7 +153,7 @@ module Legion
 
         # A completed goal can still appear in an earlier narration. Check its
         # permissions without inserting those old findings back into the prompt.
-        def dream_research_access(profile:, report:, pursuit:, evidence:, **)
+        def dream_research_access(profile:, report:, pursuit:, evidence:, feedback: nil, **)
           previous = profile.context.fetch(:dream_reviews, []).any? do |row|
             row[:fingerprints].key?(:tool_observations)
           end
@@ -169,10 +169,29 @@ module Legion
           return :withheld unless goals.size == ids.size
 
           restrictions = goals.filter_map do |goal|
-            add_dream_research!(goal: goal, evidence: evidence) if goal[:id] == selected
+            add_dream_research!(goal:, pursuit:, report:, evidence:, feedback:) if goal[:id] == selected
             review_restriction(goal: goal) if goal[:research_withheld]
           end
           restrictions unless restrictions.empty?
+        end
+
+        # Both owner reads must describe the same work. A similar count from
+        # a different tool call, source revision or retired draft cannot qualify.
+        def measured_checklist?(goal:, pursuit:, turns:)
+          return false unless turns.one?
+          return false unless goal.values_at(:status, :stage, :deliverable) == %w[ready feedback checklist]
+          return false unless goal[:review_basis] == 'model_and_text_checks' && goal[:research_status] == 'recorded'
+          return false if goal.values_at(:paused, :forget_pending, :research_withheld).any?
+          return false if goal.values_at(:source_status, :review_status).include?('withheld')
+
+          fields = %i[id need_id revision evidence_ids stage status deliverable objective verified review_basis replans]
+          return false unless pursuit.slice(*fields) == goal.slice(*fields)
+
+          turn = turns.first
+          return false unless turn[:stage] == 'work' && turn[:sources].one?
+          return false unless turn[:tool] == Legion::Extensions::Agentic::Executive::SYNAPSE_REFLECTION
+
+          pursuit[:research] == [turn.slice(:id, :tool, :sources)]
         end
 
         # A partial view cannot authorize a journal that described different
@@ -183,8 +202,8 @@ module Legion
         end
 
         # A personal review may reflect on findings that contributed to this
-        # exact artifact. Only the owner review can see the original questions.
-        def add_dream_research!(goal:, evidence:, **)
+        # exact artifact. Only the owner review can see the original tool queries.
+        def add_dream_research!(goal:, evidence:, pursuit: nil, report: nil, feedback: nil, **)
           return unless goal[:verified]
 
           turns = goal.fetch(:research_turns).select { |turn| contributed?(turn: turn) }
@@ -197,7 +216,15 @@ module Legion
               "#{name} supplied #{count} cited #{count == 1 ? 'source' : 'sources'} during drafting."
             end
           end
-          fit_research!(evidence: evidence, items: items, turns: turns, goal: goal) if items.any?
+          return if items.empty?
+
+          fit_research!(evidence:, items:, turns:, goal:)
+          return unless pursuit && report
+          return unless evidence[:tool_observations] == items && measured_checklist?(goal:, pursuit:, turns:)
+
+          return unless Legion::Gaia::Mind::GoalSources.distinct_review?(pursuit:, report:)
+
+          fit_requested_checks!(goal:, report:, evidence:, feedback:)
         end
 
         def contributed?(turn:, **)

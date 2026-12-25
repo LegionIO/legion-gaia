@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.13.26] - 2026-12-24
+
+### Added
+- Report when the configured recovery streak for a paused forecast exceeds the active history window. Keep the existing thresholds, retained evidence and decision unchanged.
+- Let a private dream retain the selected checklist’s approved questions and operation count alongside distinct needs and earlier method feedback when all evidence fits. Distinguish a failed draft review from an operation failure. Keep the ordinary narrator and its existing request.
+
+### Fixed
+- Retain one approved task priority when a neutral acknowledgment finishes first. Require the original permission, evidence and intervening history. A correction, revocation or unresolved turn still supersedes the late answer.
+- When review declines a conflicting task priority, withhold the disputed choice on that turn. Keep earlier evidence unchanged and preserve unrelated instructions and explicit rejections.
+- Omit a repeated priority when the request already gives the exact check after a complete task heading. Keep prepared questions, methods backed by results and separate guidance for the current answer.
+
 ## [0.13.25] - 2026-12-24
 
 ### Fixed

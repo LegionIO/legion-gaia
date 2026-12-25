@@ -2,6 +2,7 @@
 
 require 'legion/gaia/bond_registry'
 require 'legion/gaia/mind/deferred_condition'
+require 'legion/gaia/mind/turn_review'
 require 'legion/gaia/mind/experience'
 require 'legion/logging/helper'
 
@@ -49,9 +50,11 @@ module Legion
             turn.values_at(:direction, :requested_goal_id, :work_revision, :clarification, :withdrawal, :reaction).none?
         end
 
-        def neutral_result?(input:, interpretation:, result:)
-          input[:evidence_changes] == [] && result[:evidence_changes] == [] &&
-            plain_interpretation?(interpretation:) && interpretation[:turn][:concepts].empty?
+        def neutral_reading(input:, interpretation:, result:)
+          return unless input[:evidence_changes] == [] && result[:evidence_changes] == []
+          return unless plain_interpretation?(interpretation:) && interpretation[:turn][:concepts].empty?
+
+          { confirmed_neutral: true, empty_reading: interpretation[:empty_reading] }
         end
 
         def explicit_needs?(interpretation:)
@@ -69,8 +72,7 @@ module Legion
           stale = { recorded: false, reason: :stale_interpretation }
           profile, mode = interpretation_profile(state:, input:, references:)
           unless profile
-            profile, retained = delayed_need(state:, input:, references:, identity:, interpretation:)
-            mode = :independent
+            profile, retained, mode = delayed_result(state:, input:, references:, identity:, interpretation:)
           end
           return stale unless profile && interpretation_authorized?(identity:, input:, &)
 
@@ -121,8 +123,9 @@ module Legion
           row[:human_proof] = human_proof(state:, thread:, anchor:, digest:)
         end
 
-        def delayed_need(state:, input:, references:, identity:, interpretation:)
-          return unless state && state[:generation] == input[:generation] && explicit_needs?(interpretation:)
+        def delayed_profile(state:, input:, identity:, priority:, references: nil)
+          return if priority && !priority.is_a?(Legion::Gaia::Mind::TurnReview::Priority)
+          return unless state && state[:generation] == input[:generation]
           return unless input[:observations].is_a?(Integer) && input[:observations].between?(1, state[:observations])
 
           context = state[:contexts].find { |row| row[:key] == input[:scope] }
@@ -130,6 +133,7 @@ module Legion
 
           rows = neutral_history(state:, context:, input:)
           return unless rows
+          return if priority && !priority.eligible?(input:, rows:)
 
           profile = Legion::Gaia::Mind::Experience.new(store: @store, state:, key: context[:key], references:)
           token = input[:event_id]
@@ -137,14 +141,30 @@ module Legion
                                              observations: input[:observations])
           return unless revision == input[:interpretation_revision]
 
-          # Reuse the independent reducer's all-or-nothing retention checks. Memory
-          # must also have confirmed every proposed need as a fact for this event.
-          retained = lambda do
-            supported_needs?(profile:, token:, interpretation:) &&
-              same_relationship?(identity:, original: input[:original_bond]) &&
-              neutral_history(state:, context:, input:) == rows
+          [profile, rows]
+        end
+
+        def delayed_result(state:, input:, references:, identity:, interpretation:)
+          priority = interpretation[:priority]
+          if priority
+            return unless priority.is_a?(Legion::Gaia::Mind::TurnReview::Priority)
+            return unless interpretation[:status] == :interpreted && priority.approved?(turn: interpretation[:turn])
+          else
+            return unless explicit_needs?(interpretation:)
           end
-          [profile, retained]
+          profile, rows = delayed_profile(state:, input:, identity:, priority:, references:)
+          return unless profile
+
+          token = input[:event_id]
+
+          # Recheck the original evidence token and the entire interval after
+          # staging. Losing authority at either end rolls back the write.
+          retained = lambda do
+            (priority ? priority.retained?(profile:, token:) : supported_needs?(profile:, token:, interpretation:)) &&
+              same_relationship?(identity:, original: input[:original_bond]) &&
+              neutral_history(state:, context: profile.context, input:) == rows
+          end
+          [profile, retained, priority ? :priority : :independent]
         end
 
         def supported_needs?(profile:, token:, interpretation:)

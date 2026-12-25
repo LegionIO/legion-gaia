@@ -188,6 +188,215 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
     end
   end
 
+  context 'when the person requested checks on a verified checklist' do
+    let(:questions) { ['Did the next report reach the queue?', 'Did a standalone run also fail?'] }
+    let(:need) do
+      { id: 'request', kind: 'need', topic: 'Report', value: 'Prepare my recovery checklist.', source: 'explicit',
+        deliverable_requirement: { format: 'checklist', criteria: questions }, evidence_ids: ['accepted'] }
+    end
+    let(:turn) do
+      { id: 'work', stage: 'work', status: 'observed', outcome: 'drafted', provided_to: ['work'], current_draft: true,
+        tool: Legion::Extensions::Agentic::Executive::SYNAPSE_REFLECTION, sources: [{ id: 17, digest: 'a' * 64 }],
+        summary: 'Synapse confirmed 0 successes and 2 failures for this operation in the last hour.' }
+    end
+    let(:pursuit) do
+      { id: 'goal', revision: 4, need_id: need[:id], evidence_ids: ['accepted'], verified: true,
+        status: 'ready', stage: 'feedback', deliverable: 'checklist', objective: 'Prepare a recovery checklist.',
+        research: [turn.slice(:id, :tool, :sources)], review_basis: 'model_and_text_checks', replans: 1 }
+    end
+    let(:work) { pursuit.except(:research).merge(research_status: 'recorded', research_turns: [turn]) }
+    let(:others) { [] }
+    let(:earlier) { [] }
+    let(:needs) { [] }
+    let(:second) do
+      { id: 'unrelated', kind: 'need', topic: 'Library', value: 'Prepare the archive index.', source: 'explicit',
+        deliverable_requirement: { format: 'checklist', criteria: ['Can the catalogue find every book?'] },
+        evidence_ids: ['separate'] }
+    end
+
+    # Start at the two scoped owner reads. Keep approval, narration, packing,
+    # the current-context comparison and the journal on their ordinary paths.
+    def attach_work
+      allow(described_class.mind).to receive(:dream_profile).and_wrap_original do |read, **args|
+        profile = read.call(**args)
+        next unless profile
+
+        partner = profile.partnership
+        data = partner.report.merge(concepts: needs + [need], pursuits: earlier + [pursuit] + others)
+        allow(partner).to receive(:report).and_return(data)
+        allow(partner).to receive(:reviewed_goals) do |goal_ids:|
+          goal_ids.map { |id| id == pursuit[:id] ? work : earlier.find { |row| row[:id] == id } }
+        end
+        profile
+      end
+    end
+
+    def ordinary_checklist
+      submit(text: 'I prefer short answers.', project: project)
+      attach_work
+      expect(run_reserved_review).to include(success: true)
+      prompts.fetch(0).fetch(:current)
+    end
+
+    it 'retains the exact questions, a failed earlier review and the separate operation count on one request' do
+      current = ordinary_checklist
+      expect(current[:next_checks]).to eq(questions)
+      expect(prompts.first[:reflection]).to eq(tentative: true, field: 'next_checks', index: 0)
+      expect(current[:outcomes]).to include(include('checklist text'), include('earlier draft failed review'))
+      expect(current[:tool_observations]).to eq(["During drafting, #{turn[:summary]}"])
+      expect(Legion::JSON.dump(current)).not_to include('sources', 'accepted', 'a' * 64)
+      expect(context_state[:pending_release_check]).to be_nil
+      expect(context_state[:dream_reviews]).to contain_exactly(include(disposition: 'reviewed'))
+      expect(Legion::LLM).to have_received(:chat).once
+    end
+
+    it 'does not infer a failed review from two failed operations' do
+      pursuit[:replans] = 0
+      current = ordinary_checklist
+      expect(current[:next_checks]).to eq(questions)
+      expect(current[:outcomes]).not_to include(include('failed review'))
+    end
+
+    def earlier_product
+      needs << second
+      earlier << pursuit.merge(id: 'another', need_id: 'unrelated', evidence_ids: ['separate'],
+                               objective: 'Review the archive index.', research: nil)
+    end
+
+    def previous_method
+      feedback = [{ approach: 'draft', observations: 1, latest_helpful: false }]
+      allow(described_class.mind).to receive(:add_dream_feedback!) do |evidence:, **|
+        described_class.mind.send(:fit_feedback!, feedback:, evidence:)
+      end
+    end
+
+    it 'follows the already selected need even when it was not the newest statement' do
+      needs << second
+      current = ordinary_checklist
+      expect(current[:observations]).to eq(['Report (explicit need) Prepare my recovery checklist.',
+                                            'Library (explicit need) Prepare the archive index.'])
+      expect(current[:next_checks]).to eq(questions)
+      expect(current[:tool_observations]).to eq(["During drafting, #{turn[:summary]}"])
+    end
+
+    it 'allows a separate ready product without borrowing its question' do
+      earlier_product
+      expect(ordinary_checklist[:next_checks]).to eq(questions)
+    end
+
+    it 'withholds checks when two distinct needs would render as the same observation' do
+      needs << second.merge(topic: need[:topic], value: need[:value])
+      current = ordinary_checklist
+      expect(current[:observations]).to include('Report (explicit need) Prepare my recovery checklist.')
+      expect(current).not_to have_key(:next_checks)
+    end
+
+    it 'does not take over the agenda when a different task is active' do
+      earlier_product
+      earlier.first.merge!(status: 'active', stage: 'work', verified: false)
+      expect(ordinary_checklist).not_to have_key(:next_checks)
+    end
+
+    it 'rejects a stale selection after another product has taken priority' do
+      earlier_product
+      snapshot = { pursuits: earlier + [pursuit], selected_pursuit: earlier.first }
+      expect(Legion::Gaia::Mind::GoalSources.distinct_review?(pursuit:, report: snapshot)).to be(false)
+    end
+
+    it 'does not attribute a shared question to one of two needs' do
+      second[:deliverable_requirement][:criteria] = [questions.first.upcase]
+      needs << second
+      expect(ordinary_checklist).not_to have_key(:next_checks)
+    end
+
+    it 'holds the additional questions when two needs share the same supporting event' do
+      needs << second.merge(evidence_ids: need[:evidence_ids])
+      expect(ordinary_checklist).not_to have_key(:next_checks)
+    end
+
+    it 'does not reuse a source attached to two ready drafts even under different call IDs' do
+      earlier_product
+      earlier.first[:research] = [pursuit[:research].first.merge(id: 'another-call')]
+      expect(ordinary_checklist).not_to have_key(:next_checks)
+    end
+
+    it 'keeps the requested checks ahead of earlier method feedback when all material fits' do
+      earlier_product
+      previous_method
+      current = ordinary_checklist
+      prior = 'Before reusing draft, check whether another approach fits the current need.'
+      expect(current[:next_checks]).to eq(questions + [prior])
+      expect(current[:outcomes]).to include('The person rated the draft approach unhelpful.')
+      expect(prompts.first[:reflection]).to eq(tentative: true, field: 'next_checks', index: 0)
+      expect(Legion::LLM).to have_received(:chat).once
+    end
+
+    it 'keeps previous feedback intact when only some of the extra checks would fit' do
+      previous_method
+      policy = { agentic: { language: { narrator: { dream_item_limit: 2 } } } }
+      current = Legion::Settings.with_overlay(extensions: policy) { ordinary_checklist }
+      expect(current[:next_checks]).to contain_exactly(include('Before reusing draft'))
+      expect(current[:outcomes]).to include('The person rated the draft approach unhelpful.')
+      expect(current[:tool_observations]).to eq(["During drafting, #{turn[:summary]}"])
+      expect(current[:outcomes].size).to eq(2)
+    end
+
+    it 'withholds the questions for an active goal using the same need' do
+      others << pursuit.merge(id: 'different', status: 'active', stage: 'work', verified: false, research: nil)
+      expect(ordinary_checklist).not_to have_key(:next_checks)
+    end
+
+    it 'requires the current need to retain the evidence that supported this goal' do
+      need[:evidence_ids] = ['replacement']
+      current = ordinary_checklist
+      expect(current).not_to have_key(:next_checks)
+      expect(current[:outcomes].size).to eq(1)
+    end
+
+    it 'compares the exact approved source digest even if the call, operation and source IDs match' do
+      pursuit[:research].first[:sources] = [{ id: 17, digest: 'b' * 64 }]
+      expect(ordinary_checklist).not_to have_key(:next_checks)
+    end
+
+    it 'does not credit an approval lost while the ordinary narration was in flight' do
+      submit(text: 'I prefer short answers.', project: project)
+      attach_work
+      during_narration << -> { work[:research_withheld] = true }
+      expect(run_reserved_review).to include(success: false, status: :stale)
+      expect(context_state[:dream_reviews]).to be_nil
+      expect(Legion::LLM).to have_received(:chat).once
+    end
+
+    it 'withholds both the questions and the review explanation when only part would fit' do
+      policy = { agentic: { language: { narrator: { dream_item_limit: 1 } } } }
+      current = Legion::Settings.with_overlay(extensions: policy) { ordinary_checklist }
+      expect(current).not_to have_key(:next_checks)
+      expect(current[:outcomes].size).to eq(1)
+    end
+
+    it 'keeps a concurrent release tied to its approved local reference and exact check' do
+      with_sources(reference, check) do
+        goal = teach
+        attach_work
+        expect(run_reserved_review).to include(success: true)
+        current = prompts.first.fetch(:current)
+        expect(current[:next_checks]).to eq([Legion::Gaia::Mind::Preparation::STEPS.fetch('rollback')])
+        expect(current[:outcomes]).not_to include(include('earlier draft'))
+        expect(context_state[:pending_release_check]).to include(goal_id: goal[:id], revision: goal[:revision])
+      end
+    end
+
+    it 'does not replace a missing local approval with a grant from another project' do
+      with_sources(approval(file: 'release_review.md', project: 'another'), check) do
+        teach
+        attach_work
+        expect(run_reserved_review).to include(success: true)
+        expect(prompts.first.dig(:current, :next_checks) & questions).to be_empty
+        expect(context_state[:pending_release_check]).to be_nil
+      end
+    end
+  end
+
   it 'keeps an approved release check alongside the distinct steps of another active pursuit' do
     with_sources(reference, check) do
       goal = teach

@@ -41,6 +41,30 @@ module Legion
         class << self
           include Legion::Logging::Helper
 
+          # Only the transient turn gets a focus. Require one complete task
+          # heading and one exact step, without extra prose or quoted text.
+          def note_supplied_step!(content:, turn:, **)
+            return if turn[:routing_only] || turn[:domain] != turn[:observed_domain]
+
+            task = Legion::Extensions::Agentic::Language::PartnerSignals::HEADINGS[turn[:domain]]
+            return unless task && content.is_a?(String) && content.valid_encoding?
+
+            heading, check = content.split(/\p{Sentence_Terminal}[[:blank:]]+/, 2)
+            focus = STEPS.key(check)
+            return unless focus
+
+            title = heading.downcase
+            turn[:supplied_step] = focus if title[task] == title
+          end
+
+          def repeats_request?(turn:, decision:, prepared:, **)
+            return false unless turn[:supplied_step] && turn[:supplied_step] == decision[:focus]
+            return false if prepared || decision[:method] || Array(decision[:method_evidence_ids]).any?
+
+            # Keep priorities that can earn feedback on an actual delivery.
+            %i[current_request explicit_priority].include?(decision[:reason])
+          end
+
           def prepare(agenda:, context:, **)
             Legion::Extensions::Agentic::Executive::GoalManagement::WorkCycle.prepare(
               agenda: agenda, context: context, render: method(:build)

@@ -15,7 +15,9 @@ module Legion
           turn = view.fetch(:reader).reviewed(result: proof, include_task_source: true)
           return turn unless view[:immediate] && proof&.dig(:success)
 
-          row = correction(input: review.fetch(:input), turn:)
+          input = review.fetch(:input)
+          declined = declined_priority(input:, proof:)
+          row = correction(input:, turn:, declined:)
           return turn unless row
 
           group = row[:group].to_sym
@@ -24,24 +26,45 @@ module Legion
 
           return turn if group == :signals && choice[:domain] != turn[:domain]
 
-          turn.merge(reviewed_choice: [group, choice])
+          turn.merge(reviewed_choice: [group, choice, row.equal?(declined)])
         end
+
+        # A declined replacement is not an endorsement of the opening clause.
+        # Require one competing priority and a complete, unambiguous vote set.
+        def self.declined_priority(input:, proof:, **)
+          candidates = input.fetch(:candidates)
+          priorities = candidates.select { |row| row[:group] == 'signals' && row.dig(:proposal, :kind) == 'preference' }
+          return unless priorities.one? && %w[standing project].include?(priorities.first.dig(:proposal, :scope))
+
+          votes = proof.dig(:data, :checks)
+          return unless votes.is_a?(Array) && votes.size == candidates.size
+          return unless votes.include?({ ref: priorities.first[:ref], supported: false })
+
+          refs = candidates.map { |row| row[:ref] }
+          return unless votes.all? do |vote|
+            vote.is_a?(Hash) && vote.size == 2 && [true, false].include?(vote[:supported]) && refs.delete(vote[:ref])
+          end
+
+          priorities.first
+        end
+        private_class_method :declined_priority
 
         # Walk back only across other, separately approved choices. A later
         # unclassified clause or a competing choice leaves the literal intact.
-        def self.correction(input:, turn:, **)
+        def self.correction(input:, turn:, declined: nil, **)
           grammar = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding
-          approved = input.fetch(:candidates).select do |row|
+          choices = input.fetch(:candidates).select do |row|
             item = row[:proposal]
             %w[preferences signals].include?(row[:group]) && turn.fetch(row[:group].to_sym).include?(item) &&
               (item[:operation] == 'set' || item[:kind] == 'preference')
           end
-          return if approved.empty?
+          choices << declined if declined
+          return if choices.empty?
 
           seen = []
           input.fetch(:human).split(grammar::ASSISTANT_BREAK).drop(1).reverse_each do |part|
             clause = part.strip
-            matches = approved.select { |row| [clause, clause.delete_suffix('.')].include?(row[:evidence]) }
+            matches = choices.select { |row| [clause, clause.delete_suffix('.')].include?(row[:evidence]) }
             break unless matches.one?
 
             domain = matches.first[:proposal][:domain]
@@ -50,6 +73,7 @@ module Legion
             text = clause.downcase.tr('’', "'").squeeze(' ')
             return matches.first if text.match?(grammar::AMENDMENT) ||
                                     text.match?(Legion::Extensions::Agentic::Language::PartnerSignals::REVISION)
+            break if matches.first.equal?(declined)
 
             seen << domain
           end
@@ -90,15 +114,19 @@ module Legion
         end
 
         def self.reconcile!(typed:, revision:, project:, **)
-          group, change = revision
+          group, change, declined = revision
           return if group == :signals && (change[:domain] == 'general' || change[:domain] != typed[:domain])
 
           typed.fetch(group).reject! do |row|
             next false if row.except(:scope) == change.except(:scope)
+            next false if declined && row[:focus] == change[:focus]
 
             scope = project && row[:scope] == 'standing' ? 'project' : row[:scope]
-            scope == change[:scope] && row.values_at(:domain, :task, :operation, :kind) ==
-              change.values_at(:domain, :task, :operation, :kind)
+            next false unless scope == change[:scope] && row.values_at(:domain, :task, :operation, :kind) ==
+                                                         change.values_at(:domain, :task, :operation, :kind)
+
+            typed[:disputed_focus] = { row[:domain] => row[:focus] } if declined
+            true
           end
         end
       end

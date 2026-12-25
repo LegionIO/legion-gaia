@@ -150,7 +150,9 @@ module Legion
           if turn
             decision = profile.decide(task: turn[:domain], turn: turn)
             covered = @standing_profile.covered_question?(decision:, turn:, items:, suggestion:, recall:)
-            directions.unshift(priority_direction(profile, decision, suggestion:)) if decision[:focus] && !covered
+            if decision[:focus] && !covered
+              directions.unshift(priority_direction(profile, decision, suggestion:, turn:))
+            end
           end
           persistent = @standing_profile.directions(preferences: standing, types: PREFERENCE_TYPES, lifetime: :profile)
           limit = Legion::Settings[:gaia][:learning][:context][:max_directives]
@@ -237,7 +239,7 @@ module Legion
           { recorded: true, changed: result[:changed], outcome: kind }
         end
 
-        def priority_direction(profile, decision, suggestion:)
+        def priority_direction(profile, decision, suggestion:, turn: nil)
           focus = decision[:focus]
           label = Legion::Extensions::Agentic::Language::PartnerSignals::FOCI[focus]
           return unless label
@@ -249,6 +251,8 @@ module Legion
           return if suggestion && focus == 'verification' && decision[:reason] == :current_request && !goal && !method
 
           prepared = Legion::Gaia::Mind::Preparation.verified_item(context: profile.context, decision: decision)
+          return if turn && Legion::Gaia::Mind::Preparation.repeats_request?(turn:, decision:, prepared:)
+
           pieces = ["Prioritize #{label} for this task."]
           pieces << prepared[:question] if prepared
           pieces << (prepared ? prepared[:first_check] : Legion::Gaia::Mind::Preparation::STEPS.fetch(focus))

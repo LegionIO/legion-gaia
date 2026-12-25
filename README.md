@@ -328,6 +328,12 @@ question, GAIA omits the extra procedure suggested by the question alone.
 A standing priority, a direct instruction or a method supported by earlier
 results still applies. An inferred interest alone cannot suppress guidance.
 
+If the person gives a complete task heading followed by the exact
+suggested check, GAIA omits the duplicate priority from the turn and
+its delivery record. The saved choice stays available. A different check,
+a prepared question, a method supported by outcomes or a learned priority
+eligible for feedback can still guide the reply.
+
 The schema's `maxLength` counts Unicode code points. It takes the smaller
 of `max_clause_bytes` and `max_evidence_bytes` as a character limit for
 each proposed check (384 by default). GAIA rechecks the complete
@@ -432,8 +438,11 @@ for an earlier answer.
 
 A direct correction of a style or priority can affect the current reply
 when the reviewer confirms the new choice for the same task and scope.
-A separate preference, a refusal and an unrelated project keep their
-own meaning.
+When review declines a complete replacement of a task priority, GAIA
+holds back the conflicting earlier choice for that turn. Neither choice
+earns evidence from the disputed statement. An existing priority remains
+available on later requests. Independent preferences and direct refusals
+still count in their own scope.
 
 If an interpretation is already running, a neutral follow-up can finish
 first. GAIA can still record the original explicit need when it can verify
@@ -442,6 +451,12 @@ finished without changing evidence. Missing history, a pending interpretation,
 a correction or lost authority keeps the older result from taking effect.
 Any retained need belongs to the original contact. It cannot change the
 later reply or add another observation.
+
+For an explicit task priority, the delayed review must confirm a single
+choice for the original task and scope. Each later reading must also be
+empty and unambiguous. A quick acknowledgment can then leave the earlier
+priority intact. Only the priority changes. GAIA does not replay the
+conversation, issue another forecast or rewrite the later answer.
 
 If a provider fails before interpretation, the latest contact records
 `offline` and the reported reason. A failed independent review records
@@ -1145,7 +1160,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.25
+### Minimum companion versions for 0.13.26
 
 | Provider | Supported behavior |
 |----------|--------------------|
@@ -1493,6 +1508,16 @@ without a stored deadline use the original hour. The same section’s `max_episo
 can further reduce the evaluation batch. Changing either setting preserves older grades.
 When the current observations no longer support an inquiry, GAIA withholds it and
 its preparation from active decisions until the evidence qualifies again.
+
+For a paused forecast, `legion gaia mind --json` reports
+`anticipations[].calibration.warning` as `recovery_exceeds_history` when
+`extensions.mind_growth.forecast_calibration.recovery_hits` exceeds the
+effective `history_limit`. This limit is the smallest of the `max_episodes`
+settings under `gaia.learning.follow_up`, `extensions.agentic.learning.forecast`
+and `extensions.agentic.inference.forecast_evaluation`. The persistence reserve
+does not enlarge the working window. Even an exact fit leaves no room for a
+later live prediction alongside the full recovery streak.
+
 Method scores cite only the trials that Self scored. Coldstart uses the observation
 window configured under `extensions.coldstart`.
 
@@ -1578,6 +1603,19 @@ Pending hypotheses are marked unconfirmed. A review can ask what would
 disprove one without adding a human observation. Verified work can point
 to the kind of tool evidence used and a question that remains open. The
 review never copies raw tool responses or source IDs into narration input.
+
+When the selected checklist awaits feedback, the narrator can revisit
+the person's questions alongside a count from the verified draft's Synapse
+report. A failed text review can explain why the plan changed. The count
+describes earlier operations and leaves the next result open.
+
+Other needs or ready products can coexist when their evidence and
+questions are distinct. The selected questions precede any earlier
+method feedback checks, provided the full set fits. An active task or
+release agenda keeps its place. Shared evidence or questions, a withdrawn
+source, a mismatched receipt or an incomplete prompt leave the added
+checks out. This adds no request, vote or work order.
+
 Memory applies the current project, generation and event IDs before
 limiting candidates for the active goal.
 

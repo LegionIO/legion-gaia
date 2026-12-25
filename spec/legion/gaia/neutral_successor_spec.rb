@@ -63,8 +63,8 @@ RSpec.describe Legion::Gaia, 'a need confirmed after newer contacts' do
     end
   end
 
-  def contact(id:, text: weather, room: 'release', **)
-    described_class.observe_turn(identity: person, conversation_id: room, exchange_id: id,
+  def contact(id:, text: weather, room: 'release', project: nil, user: person, **)
+    described_class.observe_turn(identity: user, conversation_id: room, exchange_id: id, project:,
                                  event_key: Digest::SHA256.hexdigest(id), content: text)
   end
 
@@ -197,5 +197,195 @@ RSpec.describe Legion::Gaia, 'a need confirmed after newer contacts' do
     expect(registry.role(identity: person)).to eq(:colleague)
     restart
     expect(report).to include(observations: 2, concepts: [], understanding: include(interpreted: 1, fallback: 1))
+  end
+
+  context 'with one independently checked planning priority' do
+    let(:original) { "Plan this project. #{statement}" }
+    let(:statement) { 'For planning, next steps have become my first priority.' }
+    let(:thanks) { 'Thanks for the update.' }
+    let(:competing) { 'For planning, I prefer alternatives.' }
+    let(:uncertain) { 'For planning, I lean toward alternatives.' }
+    let(:approved) { true }
+    let(:choice) do
+      { domain: 'planning', kind: 'preference', scope: 'standing', focus: 'next_steps',
+        alternative: '', evidence: statement }
+    end
+
+    def proposal(input:, **)
+      if input[:candidates]
+        support = input[:human] == original && approved
+        return { checks: input[:candidates].map { |item| { ref: item[:ref], supported: support } } }
+      end
+      case input[:human]
+      when original then reading.merge(domain: 'planning', signals: [choice])
+      when uncertain
+        reading.merge(domain: 'planning', signals: [choice.merge(focus: 'alternatives', evidence: uncertain)])
+      when 'It depends.' then reading.merge(signals: [choice])
+      else super
+      end
+    end
+
+    def decision(**)
+      described_class.decide(identity: person, task: 'planning', **)
+    end
+
+    [nil, 'blue'].product(%i[interpretation review]).each do |project, stage|
+      it "keeps a #{project || 'global'} priority interrupted during #{stage} on the original event only" do
+        modes = []
+        allow(described_class.mind).to receive(:record_interpretation!).and_wrap_original do |write, **args|
+          modes << args[:mode]
+          expect(args[:profile].partnership).not_to receive(:learn) if args[:mode] == :priority
+          write.call(**args)
+        end
+        job = enqueue(id: 'source', text: original, project:)
+        during << nil if stage == :review
+        during << lambda do
+          expect(finish(id: 'reply', text: thanks, project:)).to include(status: :interpreted)
+          expect(finish(id: 'another', project:)).to include(status: :interpreted)
+          expect(decision(project:)).to include(status: :abstained)
+        end
+        expect(job.call(current: -> { true })).to include(success: true, status: :learned)
+        expect(modes.last).to eq(:priority)
+        expect(job.call(current: -> { true })).to include(status: :stale)
+        expect(calls.count(original)).to eq(2)
+        expect(contact(id: 'source', text: original, project:)).to include(observed: false, reason: :duplicate)
+        restart
+        event = Digest::SHA256.hexdigest(Legion::JSON.dump(%w[input release source]))
+        expect(decision(project:)).to include(focus: 'next_steps', evidence_ids: ["#{event}.0"])
+        expect(decision(project: 'red')).to include(status: :abstained)
+        expect(report(project:)).to include(observations: 3, understanding: include(interpreted: 3, fallback: 0))
+      end
+    end
+
+    it 'never starts an unstarted job after even a confirmed neutral successor' do
+      job = enqueue(id: 'source', text: original)
+      expect(finish(id: 'reply', text: thanks)).to include(status: :interpreted)
+      expect(job.call(current: -> { true })).to include(status: :stale)
+      expect(calls).to eq([thanks])
+    end
+
+    it 'does not decide whether a pending reply is neutral' do
+      during << -> { enqueue(id: 'reply', text: thanks) }
+      expect(finish(id: 'source', text: original)).to include(status: :stale)
+      expect(calls).to eq([original])
+      expect(jobs['reply'].call(current: -> { true })).to include(status: :interpreted)
+      expect(decision).to include(status: :abstained)
+    end
+
+    it 'leaves a newer explicit choice in control even if the old review succeeds' do
+      during << nil << -> { finish(id: 'later', text: competing) }
+      expect(finish(id: 'source', text: original)).to include(status: :stale)
+      expect(decision).to include(focus: 'alternatives')
+    end
+
+    it 'cannot revive a vetoed check' do
+      during << nil << -> { finish(id: 'later', text: 'For planning, stop checking next steps.') }
+      expect(finish(id: 'source', text: original)).to include(status: :stale)
+      expect(report[:vetoes]).to include(include(domain: 'planning', focus: 'next_steps'))
+      expect(decision).to include(status: :abstained)
+    end
+
+    %i[uncertain replacement interruption].each do |source|
+      it "does not cross a later #{source} reading" do
+        during << -> { finish(id: 'reply', text: public_send(source)) }
+        expect(finish(id: 'source', text: original)).to include(status: :stale)
+        expect(calls.count(original)).to eq(1)
+        expect(decision).to include(status: :abstained)
+      end
+    end
+
+    it 'distinguishes a discarded nomination from an empty reading' do
+      during << -> { finish(id: 'reply', text: 'It depends.') }
+      expect(finish(id: 'source', text: original)).to include(status: :stale)
+      expect(calls.count(original)).to eq(1)
+    end
+
+    ['Review this patch. Plan this project.', 'Writing and planning are on my mind.'].each do |text|
+      it "does not accept an empty model result for unresolved tasks in #{text}" do
+        during << -> { finish(id: 'reply', text:) }
+        expect(finish(id: 'source', text: original)).to include(status: :stale)
+        expect(calls.count(original)).to eq(1)
+      end
+    end
+
+    it 'cannot use the missing part of an evicted interval' do
+      Legion::Settings.with_overlay(gaia: { tick: { signal_capacity: 1 } }) do
+        during << -> { finish(id: 'reply', text: thanks) }
+        expect(finish(id: 'source', text: original)).to include(status: :stale)
+        expect(calls.count(original)).to eq(1)
+      end
+    end
+
+    it 'cannot skip an intervening contact from another project' do
+      during << lambda do
+        finish(id: 'other', text: thanks, project: 'green')
+        finish(id: 'reply', text: thanks, project: 'blue')
+      end
+      expect(finish(id: 'source', text: original, project: 'blue')).to include(status: :stale)
+      expect(decision(project: 'blue')).to include(status: :abstained)
+      expect(decision(project: 'green')).to include(status: :abstained)
+    end
+
+    it 'does not mix evidence or authority across owners' do
+      during << lambda do
+        finish(id: 'other', text: competing, user: 'other-person')
+        finish(id: 'reply', text: thanks)
+      end
+      expect(finish(id: 'source', text: original)).to include(status: :learned)
+      expect(decision).to include(focus: 'next_steps')
+      expect(described_class.decide(identity: 'other-person', task: 'planning')).to include(focus: 'alternatives')
+    end
+
+    it 'rolls back a staged priority if the worker is cancelled' do
+      active = true
+      during << -> { finish(id: 'reply', text: thanks) }
+      allow(described_class.mind).to receive(:record_interpretation!).and_wrap_original do |write, **args|
+        write.call(**args).tap { active = false if args[:mode] == :priority }
+      end
+      job = enqueue(id: 'source', text: original)
+      expect(job.call(current: -> { active })).to include(status: :stale)
+      expect(active).to be(false)
+      restart
+      expect(decision).to include(status: :abstained)
+      expect(report[:understanding]).to include(interpreted: 1, fallback: 1)
+    end
+
+    it 'cannot recreate a removed owner during review' do
+      during << nil << lambda do
+        finish(id: 'reply', text: thanks)
+        described_class.mind.erase!(identity: person)
+      end
+      expect(finish(id: 'source', text: original)).to include(status: :stale)
+      expect(report[:available]).to be(false)
+    end
+
+    it 'rolls back a staged priority when the original relationship changes' do
+      registry.register(identity: person, bond: :partner, strength: 0.9)
+      during << -> { finish(id: 'reply', text: thanks) }
+      allow(described_class.mind).to receive(:record_interpretation!).and_wrap_original do |write, **args|
+        result = write.call(**args)
+        if args[:mode] == :priority
+          registry.erase_partner!(identity: person)
+          registry.register(identity: person, bond: :colleague, strength: 0.9)
+        end
+        result
+      end
+      expect(finish(id: 'source', text: original)).to include(status: :stale)
+      expect(registry.role(identity: person)).to eq(:colleague)
+      restart
+      expect(decision).to include(status: :abstained)
+      expect(report[:understanding]).to include(interpreted: 1, fallback: 1)
+    end
+
+    context 'when the independent vote is negative' do
+      let(:approved) { false }
+
+      it 'cannot infer the priority from its nomination' do
+        during << -> { finish(id: 'reply', text: thanks) }
+        expect(finish(id: 'source', text: original)).to include(status: :stale)
+        expect(calls.count(original)).to eq(2)
+        expect(decision).to include(status: :abstained)
+      end
+    end
   end
 end

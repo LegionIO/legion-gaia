@@ -17,7 +17,7 @@ module Legion
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::NeutralSuccessors
 
-        def interpretation_current?(identity:, input:, **, &)
+        def interpretation_current?(identity:, input:, priority: nil, **, &)
           unless interpretation_authorized?(identity:, input:, &)
             log.warn('[gaia] action=check_interpretation status=rejected reason=authority')
             return false
@@ -29,6 +29,7 @@ module Legion
 
           state = @store.read(identity: identity)
           _, mode = interpretation_profile(state: state, input: input)
+          mode ||= :priority if priority && delayed_profile(identity:, state:, input:, priority:)
           log.debug do
             "[gaia] action=check_interpretation scope=#{input[:scope]} event_id=#{input[:event_id]} " \
               "status=#{mode || :stale}"
@@ -68,7 +69,7 @@ module Legion
           if result[:recorded]
             discard_turns(identity:, context_key: scope, through: input[:observations]) if result[:history_changed]
             details = result.delete(:reviewed_prose)
-            details ||= { confirmed_neutral: true } if neutral_result?(input:, interpretation:, result:)
+            details ||= neutral_reading(input:, interpretation:, result:)
             cache_reviewed_prose(identity:, conversation_id:, exchange_id:, input:, details:)
             log.info do
               "[gaia] #{context} status=recorded execution=deferred " \
@@ -239,7 +240,11 @@ module Legion
             profile.apply_choices(turn: turn, token: token, offset: key[:signals].size,
                                   forecast: (forecast unless forecast&.dig(:delimited)))
           end
-          profile.partnership.learn(turn:, conversation: key[:conversation], token:, imprint: profile.imprint)
+          # A late priority can update the agenda only. Never replay a newer
+          # contact's memory, forecast or reply through the original input.
+          unless mode == :priority
+            profile.partnership.learn(turn:, conversation: key[:conversation], token:, imprint: profile.imprint)
+          end
           if mode == :independent && !retained_evidence?(prior: prior, current: context[:knowledge],
                                                          additions: insights[:concepts].size)
             return { recorded: false, reason: :stale_interpretation }

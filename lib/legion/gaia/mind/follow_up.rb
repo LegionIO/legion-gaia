@@ -218,12 +218,13 @@ module Legion
                    limits[:max_episodes], learning[:max_episodes]].min
           # Keep the issuance policy in storage only. Inference accepts a
           # bounded batch of observations with its own fixed field list.
-          @episodes.select { |row| row[:task] == task }.last(count).map { |row| row.except(:horizon_seconds) }
+          rows = @episodes.select { |row| row[:task] == task }.last(count)
+          [rows.map { |row| row.except(:horizon_seconds) }, count]
         end
 
         def forecast(task)
-          evaluation = Legion::Extensions::Agentic::Inference.evaluate_forecasts(task: task,
-                                                                                 episodes: forecast_history(task))
+          episodes, history_limit = forecast_history(task)
+          evaluation = Legion::Extensions::Agentic::Inference.evaluate_forecasts(task: task, episodes: episodes)
           grades = evaluation.fetch(:grades)
           # The predictor and comparator share the evaluator's independent
           # sample set. A rejected episode cannot contribute an extra vote.
@@ -241,6 +242,9 @@ module Legion
           calibration = Legion::Extensions::MindGrowth::Runners::Analyzer.calibrate_forecast(
             focus: focus, grades: grades
           )
+          if calibration[:success] && calibration[:mode] == :shadow && calibration[:recovery_hits] > history_limit
+            calibration = calibration.merge(warning: :recovery_exceeds_history, history_limit: history_limit)
+          end
           result[:calibration] = calibration
           return result unless result[:candidate] && calibration[:mode] == :shadow
 

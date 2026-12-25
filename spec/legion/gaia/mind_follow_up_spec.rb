@@ -282,6 +282,41 @@ RSpec.describe Legion::Gaia::Mind::FollowUp do
     expect(learner.report.first[:evaluation]).to include(samples: 1, evaluated: 0)
   end
 
+  it 'keeps a healthy short history eligible when the recovery threshold exceeds capacity' do
+    policy = { extensions: { mind_growth: { forecast_calibration: { recovery_hits: 7 } } } }
+    Legion::Settings.with_overlay(policy) do
+      3.times { |index| pair(index: index, focus: 'sources') }
+      before = store.read(identity: owner)
+      with_forecast(max_episodes: 6) do
+        expect(report).to include(status: :predicted, focus: 'sources',
+                                  calibration: hash_including(success: true, mode: :eligible))
+        expect(report[:calibration]).not_to have_key(:warning)
+        expect(brain.decide(identity: owner, task: task)).to include(status: :chosen, focus: 'sources')
+      end
+      expect(store.read(identity: owner)).to eq(before)
+    end
+  end
+
+  it 'identifies an unreachable recovery streak without using the history reserve or changing the pause' do
+    policy = { extensions: { mind_growth: { forecast_calibration: { recovery_hits: 7 } } } }
+    Legion::Settings.with_overlay(policy) do
+      history = %w[sources sources sources risks sources sources risks sources sources] + (['sources'] * 6)
+      history.each_with_index { |focus, index| pair(index: index, focus: focus) }
+      before = store.read(identity: owner)
+      warning = { mode: :shadow, recovery_hits: 7, hits_needed: 1, history_limit: 6,
+                  warning: :recovery_exceeds_history }
+      with_learning(max_episodes: 6) { expect(report[:calibration]).to include(warning) }
+      with_forecast(max_episodes: 6) { expect(report[:calibration]).to include(warning) }
+      Legion::Settings.with_overlay(gaia: { learning: { follow_up: { max_episodes: 6 } } }) do
+        expect(report).to include(reason: :recalibrating, calibration: hash_including(warning))
+        expect(brain.decide(identity: owner, task: task)).to include(status: :abstained)
+      end
+      with_forecast(max_episodes: 7) { expect(report[:calibration]).not_to have_key(:warning) }
+      expect(report[:calibration]).not_to have_key(:warning)
+      expect(store.read(identity: owner)).to eq(before)
+    end
+  end
+
   it 'uses the same validated opportunities for training and evaluation without reconstructing older forecasts' do
     3.times { |index| pair(index: index, focus: 'sources') }
     context = store.read(identity: owner)[:contexts].first

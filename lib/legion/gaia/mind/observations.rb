@@ -137,7 +137,7 @@ module Legion
           preferences = profile.preferences.map { |domain, row| "#{domain} preference is #{row[:value]}" }
           evidence[:preferences] = preferences unless preferences.empty?
           feedback = add_dream_feedback!(identity: identity, state: state, profile: profile, evidence: evidence)
-          access = dream_research_access(profile: profile, report: report, pursuit: pursuit, evidence: evidence)
+          access = dream_research_access(profile:, report:, pursuit:, evidence:, feedback:)
           [evidence, feedback, access]
         end
 

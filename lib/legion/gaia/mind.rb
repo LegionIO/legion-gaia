@@ -89,6 +89,7 @@ module Legion
                                       metadata: metadata)
         @measurement_wake.make_true if result[:recorded] || result[:reason] == :duplicate
         if result[:recorded]
+          Legion::Gaia::Mind::Preparation.note_supplied_step!(content:, turn:)
           cache_turn(identity: identity, key: key, turn: turn, result: result, previous: previous, digest: retry_digest)
           log.info do
             "[gaia] action=observe status=recorded event_id=#{result[:event_id]} scope=#{result[:scope]} " \

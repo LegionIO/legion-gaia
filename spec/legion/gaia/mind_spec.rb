@@ -256,6 +256,20 @@ RSpec.describe Legion::Gaia::Mind do
     end
   end
 
+  it 'keeps a prepared question and a measured method when the request already supplies the step' do
+    submit(text: 'For releases, always check rollback first.')
+    request = "Review this release. #{Legion::Gaia::Mind::Preparation::STEPS.fetch('rollback')}"
+    submit(text: request, id: 'bare')
+    expect(directives(id: 'bare')).to be_empty
+    IndividualityDemo.idle_tick
+    question = report[:preparations].first.fetch(:question)
+    submit(text: request, id: 'prepared')
+    expect(directives(id: 'prepared').join).to include(question)
+    2.times { |i| method_event(id: "trial-#{i}") }
+    submit(text: request, id: 'measured')
+    expect(directives(id: 'measured').join).to include('compare the contracts')
+  end
+
   it 'revises a prepared check when new verified evidence affects the method' do
     submit(text: 'For releases, always check rollback first.')
     IndividualityDemo.idle_tick
