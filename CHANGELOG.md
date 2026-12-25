@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.28] - 2026-12-24
+
+### Fixed
+- Preserve an established preference when retrying a delivered restatement after restart. Keep earlier turn guidance eligible across unchanged settings, while a correction or withdrawal still retires it. A retry earns no additional credit.
+
 ## [0.13.27] - 2026-12-24
 
 ### Fixed

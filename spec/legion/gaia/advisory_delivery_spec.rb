@@ -257,6 +257,34 @@ applied: receipt)).to include(recorded: true, durable: true)
     expect(offer(context_key: key, same_turn: true)).to be_empty
   end
 
+  { 'detailed' => true, 'short' => false }.each do |style, repeated|
+    it "rebuilds only the original standing choices after a signed retry of a #{style} style setting" do
+      Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
+      submit(text: 'I prefer detailed answers.', id: 'usual')
+      submit(text: 'I prefer markdown.', id: 'format')
+      request = turn.merge(project: nil, content: "I prefer #{style} answers.")
+      scope = described_class.observe_turn(**request).fetch(:context_key)
+      first = offer(context_key: scope)
+      profile = first.fetch(:system_prompt)
+      expect(profile).to include('markdown')
+      expect(profile.include?('detailed')).to be(repeated)
+      expect(profile).not_to include('brief')
+      expect(deliver(first)).to include(recorded: true, durable: true)
+
+      restart
+      expect(described_class.observe_turn(**request)).to include(observed: false, same_turn: true)
+      retry_offer = offer(context_key: scope, same_turn: true)
+      expect(retry_offer.fetch(:system_prompt)).to eq(profile)
+      expect(retry_offer.fetch(:selected)).to include(delivered: true, sources: [])
+      expect(retry_offer).not_to have_key(:partner_directives)
+      proof = request.slice(:identity, :conversation_id, :exchange_id).merge(context_key: scope, delivered: true)
+      expect(described_class.advisory_current?(**proof, advisory_id: retry_offer[:advisory_id])).to be(true)
+      expect(deliver(retry_offer)).to include(recorded: false)
+      expect(ledger.status_for(identity: person)).to include(pending: 1)
+      expect(report.fetch(:observations)).to eq(3)
+    end
+  end
+
   it 'links a named correction to only the applied habit in that domain' do
     Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
     tone = synapses.crystallize(identity: person, domain: 'tone', directive: 'Be direct', origin: 'explicit')

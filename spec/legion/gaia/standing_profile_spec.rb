@@ -289,6 +289,32 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
     expect(profiles.uniq).to eq([profiles.first])
   end
 
+  it 'keeps the earlier turn eligible across restatements but never revives it after a real change' do
+    style = 'I prefer detailed answers.'
+    format = 'I prefer markdown.'
+    submit(text: style, id: 'style')
+    submit(text: format, id: 'format')
+    submit(text: 'This time, keep it brief.', id: 'override')
+    original = advice(id: 'override')
+    reference = turn_reference(offer: original, exchange_id: 'override')
+    expect(acknowledge(reference:)).to include(recorded: true, durable: true)
+    expect(advisory.turn_context_current?(**reference)).to be(true)
+
+    [style, format, style].each_with_index do |text, index|
+      id = "restatement-#{index}"
+      submit(text:, id:)
+      current = advice(id:)
+      expect(current.fetch(:system_prompt)).to eq(original.fetch(:system_prompt))
+      expect(advisory.turn_context_current?(**reference, current_advisory_id: current[:advisory_id])).to be(true)
+      expect(advisory.turn_context_current?(**reference)).to be(true)
+    end
+
+    submit(text: 'I prefer short answers.', id: 'correction')
+    expect(advisory.turn_context_current?(**reference)).to be(false)
+    submit(text: style, id: 'restore')
+    expect(advisory.turn_context_current?(**reference)).to be(false)
+  end
+
   it 'keeps one standing exposure and one active exception when only one directive fits' do
     rules = Legion::Extensions::Mesh::Helpers::PreferenceProfile::INSTRUCTION_MAP.fetch(:verbosity)
     policy = { show_milestones: false, context: { max_directives: 1 } }

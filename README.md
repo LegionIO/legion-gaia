@@ -302,6 +302,12 @@ The next request keeps the original preference. Current guidance can also
 include a relevant verified result or one open clarification. GAIA excludes
 current claims from prior context and omits facts already in the profile.
 
+Repeating an established preference keeps earlier guidance on its original
+turn while the supporting conversation remains available. After restart,
+an exact retry can reuse a preference that the original delivery receipt
+identifies in the system profile. GAIA rechecks the current preference
+and grants no additional delivery credit.
+
 An ordinary follow-up can bring back the original concern. A model-proposed
 draft has a separate role. Language must identify a request for that
 specific work in the current human message. Only then can GAIA select

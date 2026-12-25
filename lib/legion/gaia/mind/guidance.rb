@@ -38,7 +38,7 @@ module Legion
           end
         end
 
-        def projection(identity:, conversation_id:, exchange_id:, context_key: nil, **)
+        def projection(identity:, conversation_id:, exchange_id:, context_key: nil, same_turn: false, **)
           turn = @turns.get[turn_key(identity, conversation_id, exchange_id)]
           state = @store.read(identity: identity, empty: true)
           return { preferences: [], directives: [] } unless state
@@ -47,8 +47,7 @@ module Legion
           key = projection_key(state: state, turn: turn, context_key: context_key)
           return unless key
 
-          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: key,
-                                                       references: method(:references_for))
+          profile = Legion::Gaia::Mind::Experience.new(store: @store, state:, key:, references: method(:references_for))
           seeds = mesh_preferences(identity)
           partner = profile.partnership
           conversation, task, deferred = turn&.values_at(:conversation, :domain, :interpretation_revision)
@@ -67,7 +66,8 @@ module Legion
           end
           items << prompt if prompt
           baseline = @standing_profile.project(store: @store, state:, profile:, conversation_id:, exchange_id:, turn:,
-                                               seeds:, artifacts: evidence[:artifacts])
+                                               seeds:, artifacts: evidence[:artifacts],
+                                               retry_scope: { identity:, context_key:, same_turn: })
           { **baseline, scope: key, dialogue_scope: dialogue, revision: partner.revision(conversation:),
                         deferred:, task:, preferences: as_slots(preferences, identity), items:,
                         standing: as_slots(baseline[:standing], identity),

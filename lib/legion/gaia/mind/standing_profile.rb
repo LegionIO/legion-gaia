@@ -13,6 +13,10 @@ module Legion
       class StandingProfile
         include Legion::Logging::Helper
 
+        def initialize(turns: nil, **)
+          @turns = turns
+        end
+
         # An interpretation that finishes after dispatch can add a fact or
         # suggest a check. Revalidate only an already selected profile and
         # preserve every original fact ID. A visible greeting still needs
@@ -85,7 +89,8 @@ module Legion
           partner = standing_partner(store: store, state: state)
           return { facts: [], choices: {} } unless partner
 
-          choices = permanent_choices(partner: partner).to_h { |entry| [entry[:domain], entry[:value]] }
+          entries = replay_preferences(state:, entries: permanent_choices(partner:))
+          choices = entries.to_h { |entry| [entry[:domain], entry] }
           { facts: partner.standing_facts.map { |entry| entry[:id] }, choices: choices }
         end
 
@@ -128,7 +133,8 @@ module Legion
             replayable: false, temporary: true }
         end
 
-        def project(store:, state:, profile:, conversation_id:, exchange_id:, turn:, seeds:, artifacts:, **)
+        def project(store:, state:, profile:, conversation_id:, exchange_id:, turn:, seeds:, artifacts:,
+                    retry_scope: nil, **)
           partner = standing_partner(store: store, state: state)
           inputs = permanent_choices(partner: partner)
           mesh = Legion::Extensions::Mesh::Helpers::PreferenceProfile
@@ -136,7 +142,13 @@ module Legion
           event = turn&.dig(:input_id)
           event ||= store.digest(parts: ['input', conversation_id, exchange_id]) if conversation_id && exchange_id
           snapshot = turn&.dig(:bond)
-          approved = approved_choices(standing:, snapshot:, event:)
+          if !turn && retry_scope&.dig(:same_turn) == true
+            delivered = Legion::Gaia::ResponseAttribution.delivered_preferences(
+              **retry_scope.slice(:identity, :context_key), conversation_id:, exchange_id:,
+                                                            dialogue_scope: state[:history_epoch] || state[:generation]
+            )
+          end
+          approved = approved_choices(standing:, snapshot:, event:, delivered:)
           facts = partner ? partner.standing_facts : []
           available = facts.select do |row|
             snapshot ? snapshot[:facts].include?(row[:id]) : !row[:evidence_ids].include?(event)
@@ -153,9 +165,12 @@ module Legion
         def replay_evidence(store:, state:, profile:, facts:, standing:, artifacts:, **)
           context = profile.context
           dialogue = state[:history_epoch] || state[:generation]
-          choices = standing.transform_values { |row| row.slice(:value, :source) }
+          choices = standing.sort.to_h.transform_values { |row| row.slice(:value, :source) }
           identity = [store.agent_id, dialogue, context[:key], context[:work_epoch], choices]
           history = context.values_at(:preferences, :pending_removals, :suspended_removals)
+          if context[:key] == Legion::Gaia::Mind::Experience::GLOBAL
+            history[0] = replay_preferences(state:, entries: history.first)
+          end
           revision = store.digest(parts: [*identity, *history, context.dig(:agenda, :vetoes)])
           active = artifacts.filter_map do |goal|
             next unless goal[:status] == 'ready' && goal[:verified] && goal[:artifact]
@@ -196,16 +211,39 @@ module Legion
           end
         end
 
-        def approved_choices(standing:, snapshot:, event:)
+        def approved_choices(standing:, snapshot:, event:, delivered:)
           # Repeating a preference moves its receipt to the end of the
           # journal. Keep equal-ranked profile slots in Mesh's domain order.
           domains = Legion::Extensions::Mesh::Helpers::PreferenceProfile::VALID_VALUES.keys
           standing.slice(*domains).select do |domain, entry|
             next false if entry[:scope] && entry[:scope] != 'standing'
-            next snapshot[:choices][domain] == entry[:value] if snapshot && entry[:scope] == 'standing'
+            next snapshot[:choices].dig(domain, :value) == entry[:value] if snapshot && entry[:scope] == 'standing'
 
-            !event || entry[:id] != event
+            !event || entry[:id] != event || delivered&.include?([domain, event])
           end
+        end
+
+        # Restating a choice moves its receipt to the end of the journal.
+        # Carry the earlier ID only in the bounded turn cache, only while the
+        # exact choice and its fact link match. A change back starts a new ID.
+        def replay_preferences(state:, entries:)
+          return entries unless @turns && entries.any?
+
+          prior = entries.to_h { |entry| [entry[:id], nil] }
+          dialogue = state[:history_epoch] || state[:generation]
+          @turns.get.each do |(owner, _), turn|
+            next unless prior.key?(turn[:input_id])
+            next unless owner == state[:owner] && turn[:generation] == state[:generation]
+            next unless turn[:key] == Legion::Gaia::Mind::Experience::GLOBAL
+            next unless turn[:dialogue_scope] == dialogue
+
+            prior[turn[:input_id]] = turn.dig(:bond, :choices)
+          end
+          choices = entries.map do |entry|
+            earlier = prior.dig(entry[:id], entry[:domain])
+            earlier && earlier.except(:id) == entry.except(:id) ? earlier : entry
+          end
+          choices.sort_by { |entry| [entry[:domain], entry[:task].to_s] }
         end
 
         def standing_partner(store:, state:)

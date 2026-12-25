@@ -8,6 +8,7 @@ require 'legion/gaia/bond_registry'
 require 'legion/gaia/tracker_persistence'
 require 'legion/gaia/response_attribution/journal'
 require 'legion/gaia/response_attribution/receipts'
+require 'legion/gaia/response_attribution/profiles'
 require 'legion/gaia/response_attribution/artifacts'
 require 'legion/gaia/response_attribution/claims'
 require 'legion/gaia/response_attribution/exposures'
@@ -22,6 +23,7 @@ module Legion
       extend Legion::Logging::Helper
       extend Legion::Gaia::ResponseAttribution::Journal
       extend Legion::Gaia::ResponseAttribution::Receipts
+      extend Legion::Gaia::ResponseAttribution::Profiles
       extend Legion::Gaia::ResponseAttribution::Artifacts
       extend Legion::Gaia::ResponseAttribution::Claims
       extend Legion::Gaia::ResponseAttribution::Exposures

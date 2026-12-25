@@ -54,7 +54,7 @@ module Legion
         @agent_id = store.agent_id
         @installation = installation
         @turns = Concurrent::AtomicReference.new({}.freeze)
-        @standing_profile = Legion::Gaia::Mind::StandingProfile.new
+        @standing_profile = Legion::Gaia::Mind::StandingProfile.new(turns: @turns)
         @references = Concurrent::AtomicReference.new({}.freeze)
       end
 

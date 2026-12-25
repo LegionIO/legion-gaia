@@ -82,7 +82,7 @@ module Legion
 
       def build_advisory(identity:, conversation_id:, exchange_id:, context_key: nil, revision_only: false,
                          same_turn: false, previous: nil, **)
-        context = Legion::Gaia.mind&.projection(identity:, conversation_id:, exchange_id:, context_key:)
+        context = Legion::Gaia.mind&.projection(identity:, conversation_id:, exchange_id:, context_key:, same_turn:)
         return {} unless context && (!context_key || context[:scope] == context_key)
 
         tick = scoped_tick(identity:, conversation_id:, exchange_id:, context_key: context.fetch(:scope, 'global'))
