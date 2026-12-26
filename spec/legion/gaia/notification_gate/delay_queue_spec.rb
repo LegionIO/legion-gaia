@@ -36,7 +36,7 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
       snapshot.filter_map { |entry| queue.take(entry: entry) }
     end
     expect(taken.flatten.map { |row| row[:frame] }).to match_array(first)
-    expect(queue.flush.map { |row| row[:frame] }).to match_array(later)
+    expect(queue.flush!.map { |row| row[:frame] }).to match_array(later)
     expect(queue.pending).to be_empty
   end
 
@@ -82,10 +82,10 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
     end
     writer = Thread.new { queue.enqueue(frame: reply) }
     expect(entered.pop(timeout: 5)).to be(true)
-    queue.clear(retire: true)
+    queue.clear!(retire: true)
     proceed << true
     expect(writer.value).to include(reason: :retired)
-    queue.clear
+    queue.clear!
     expect(queue).to be_retired
     expect(queue.pending).to be_empty
     expect(queue.reserve(frame: reply)).to be(false)
@@ -144,6 +144,14 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
     let(:alice) { frame.with(in_reply_to: 'first', metadata: { identity: 'alice' }) }
     let(:bob) { frame.with(in_reply_to: 'first', metadata: { identity: 'bob' }) }
     subject(:queue) { described_class.new(max_pending_per_owner: 1, max_size: 2) }
+
+    it 'inherits a live per-owner limit rather than the factory default' do
+      Legion::Settings.with_overlay(gaia: { notifications: { max_pending_per_owner: 1 } }) do
+        bounded = described_class.new(max_pending_per_owner: nil)
+        expect(bounded.enqueue(frame: alice)).to be_nil
+        expect(bounded.enqueue(frame: alice.with(in_reply_to: 'second'))).to include(reason: :owner_limit)
+      end
+    end
 
     it 'declines duplicate and excess replies without evicting the other owner' do
       expect(queue.enqueue(frame: alice)).to be_nil
@@ -226,34 +234,34 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
     end
   end
 
-  describe '#flush' do
+  describe '#flush!' do
     it 'returns all entries' do
       3.times { queue.enqueue(frame: frame) }
-      all = queue.flush
+      all = queue.flush!
       expect(all.size).to eq(3)
     end
 
     it 'clears the queue after flush' do
       3.times { queue.enqueue(frame: frame) }
-      queue.flush
+      queue.flush!
       expect(queue.size).to eq(0)
     end
 
     it 'returns empty array when queue is empty' do
-      expect(queue.flush).to eq([])
+      expect(queue.flush!).to eq([])
     end
   end
 
-  describe '#clear' do
+  describe '#clear!' do
     it 'discards all entries' do
       3.times { queue.enqueue(frame: frame) }
-      queue.clear
+      queue.clear!
       expect(queue.size).to eq(0)
     end
 
     it 'returns empty array after clear' do
       3.times { queue.enqueue(frame: frame) }
-      queue.clear
+      queue.clear!
       expect(queue.pending).to be_empty
     end
   end

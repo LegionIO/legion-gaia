@@ -44,7 +44,7 @@ module Legion
 
         # Resolve live state only after Runner admits the task. Count it with
         # active heartbeats so shutdown cannot close the store during inference.
-        def with_goal_context(tick:, started_at:, operation_id: nil, prepare_only: false, task_id: nil, research: nil,
+        def with_goal_context(tick:, started_at:, operation_id:, prepare_only: false, task_id: nil, research: nil,
                               **)
           return unless begin_heartbeat
 

@@ -64,8 +64,6 @@ module Legion
       }.freeze
 
       OPTIONAL_PHASES = %i[global_workspace metacognition].freeze
-      NO_PHASE_INPUT = Object.new.freeze
-      private_constant :NO_PHASE_INPUT
 
       MEMORY_METADATA_TAGS = %w[general correction episodic semantic partner_interaction prediction gaia dream_cycle
                                 promoted].freeze
@@ -201,7 +199,7 @@ module Legion
       class ReflectionHistory
         include Legion::Logging::Helper
 
-        def initialize
+        def initialize(**)
           @entries = Concurrent::AtomicReference.new({}.freeze)
         end
 
@@ -246,7 +244,7 @@ module Legion
           summary || {}
         end
 
-        def clear
+        def clear!(**)
           @entries.set({}.freeze)
         end
 
@@ -453,7 +451,7 @@ module Legion
         observations.first[:generation] if observations.one?
       end
 
-      def build_cognitive_state(results = nil, prior_results: results, previous_reflection: nil, signals: [], **)
+      def build_cognitive_state(prior_results:, previous_reflection: nil, signals: [], **)
         raise ArgumentError, 'prior_results is required' if prior_results.nil?
 
         state = {
@@ -559,7 +557,7 @@ module Legion
 
       # Discovery accepts operator-installed runners, including domains which
       # may be added or removed between calls to Registry#rediscover.
-      def resolve_runner_class(extension = nil, runner = nil, ext_sym: extension, runner_sym: runner, **)
+      def resolve_runner_class(ext_sym:, runner_sym:, **)
         raise ArgumentError, 'extension and runner are required' if ext_sym.nil? || runner_sym.nil?
 
         # Check core library namespace first (e.g., Legion::Apollo)
@@ -623,23 +621,11 @@ module Legion
         nil
       end
 
-      # A legacy single-Hash call can supply its fields as keywords. Preserve
-      # explicit inputs, including nil, independently of any extra metadata.
-      def phase_input(value:, fields:)
-        return value unless value.equal?(NO_PHASE_INPUT)
-        raise ArgumentError, 'phase input is required' if fields.empty?
-
-        fields
-      end
-      private_class_method :phase_input
-
-      def mappings_for(mapping = NO_PHASE_INPUT, value: mapping, **fields)
-        value = phase_input(value:, fields:)
+      def mappings_for(value:, **)
         value.is_a?(Array) ? value : [value]
       end
 
-      def normalize_phase_result(payload = NO_PHASE_INPUT, value: payload, **fields)
-        value = phase_input(value:, fields:)
+      def normalize_phase_result(value:, **)
         return value unless value.is_a?(Array)
 
         members = value.map { |item| item.is_a?(Hash) ? item : { value: item } }
@@ -665,15 +651,13 @@ module Legion
         :skipped
       end
 
-      def normalize_prior_results(payload = NO_PHASE_INPUT, results: payload, **fields)
-        results = phase_input(value: results, fields:)
+      def normalize_prior_results(results:, **)
         return {} unless results.is_a?(Hash)
 
         results.transform_values { |value| normalize_phase_result(value: value) }
       end
 
-      def build_phase_handlers(runners = nil, runner_instances: runners, identity: nil,
-                               phase_state: { signals: {} }, **)
+      def build_phase_handlers(runner_instances:, identity: nil, phase_state: { signals: {} }, **)
         raise ArgumentError, 'runner_instances is required' if runner_instances.nil?
 
         phase_state[:reflections] ||= Legion::Gaia::PhaseWiring::ReflectionHistory.new
@@ -832,8 +816,7 @@ module Legion
         payload
       end
 
-      def phase_status(payload = NO_PHASE_INPUT, result: payload, **fields)
-        result = phase_input(value: result, fields:)
+      def phase_status(result:, **)
         return :skipped unless result.is_a?(Hash) && !result.empty?
         return :failed if result[:error] || %i[error failed failure timeout].include?(result[:status])
         return :deferred if result[:deferred]
@@ -858,8 +841,7 @@ module Legion
         end
       end
 
-      def meaningful_result?(payload = NO_PHASE_INPUT, result: payload, **fields)
-        result = phase_input(value: result, fields:)
+      def meaningful_result?(result:, **)
         result.is_a?(Hash) && phase_status(result: result) == :completed && result[:meaningful] != false
       end
 
@@ -1342,8 +1324,7 @@ module Legion
         { traces: ranked, candidate_count: ids.size }
       end
 
-      def association_args(payload = NO_PHASE_INPUT, context: payload, **fields)
-        context = phase_input(value: context, fields:)
+      def association_args(context:, **)
         if context[:dream] && context.dig(:prior_results, :memory_audit, :related)
           return { skip: true, reason: :existing_evidence }
         end

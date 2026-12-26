@@ -87,8 +87,7 @@ RSpec.describe Legion::Gaia, 'recovering delivered feedback' do
 
     before do
       deliver_habit
-      allow(described_class).to receive(:learning_hosted?).and_return(true)
-      allow(described_class).to receive(:learning_job_available?).and_return(true)
+      allow(scheduler).to receive_messages(hosted?: true, available?: true)
       allow(described_class).to receive(:scheduled_principal).and_return(principal)
       allow(scheduler).to receive(:submit) do |**job|
         jobs << job
@@ -124,10 +123,10 @@ RSpec.describe Legion::Gaia, 'recovering delivered feedback' do
     end
 
     it 'leaves an unavailable or rejected submission pending without falling back to direct grading' do
-      allow(described_class).to receive(:learning_job_available?).and_return(false)
+      allow(scheduler).to receive(:available?).and_return(false)
       expect(react).to include(observed: true)
       expect(jobs).to be_empty
-      allow(described_class).to receive(:learning_job_available?).and_return(true)
+      allow(scheduler).to receive(:available?).and_return(true)
       admission.replace(success: false, status: :rejected)
       recover
       expect(jobs.size).to eq(1)

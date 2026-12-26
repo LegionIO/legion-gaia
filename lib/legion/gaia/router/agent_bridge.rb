@@ -24,7 +24,7 @@ module Legion
           @store = store
         end
 
-        def publish_output(frame = nil, output_frame: frame, advisory_id: nil, applied: nil, **)
+        def publish_output(output_frame:, advisory_id: nil, applied: nil, **)
           attachment = active_attachment
           return unpublished(:not_started) unless attachment
           return unpublished(:invalid_frame) unless output_frame.is_a?(Legion::Gaia::OutputFrame)
@@ -57,7 +57,7 @@ module Legion
           end
         end
 
-        def ingest_from_payload(message = nil, payload: message, session: nil, **)
+        def ingest_from_payload(payload:, session: nil, **)
           return rejected(:gaia_not_started) unless Legion::Gaia.started?
 
           attachment = active_attachment(session)

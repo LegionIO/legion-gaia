@@ -16,6 +16,7 @@ RSpec.describe Legion::Gaia::Mind::IdleSchedule, 'the first deferred observation
     @now = admitted
     allow(Time).to receive(:now) { @now }
     worker = Legion::Extensions::Agentic::Learning::TurnJobs
+    install_worker_principal
     allow(worker).to receive_messages(hosted?: true, available?: true)
     allow(worker).to receive(:submit) do |operation:, **|
       jobs << operation

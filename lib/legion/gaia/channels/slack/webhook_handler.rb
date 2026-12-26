@@ -13,6 +13,7 @@ module Legion
         # messages. Only a direct human message to this bot is a teaching turn.
         class WebhookHandler
           include Legion::Logging::Helper
+          extend Legion::Logging::Helper
 
           NON_ORIGINAL = %i[subtype bot_id bot_profile bot_user_id app_id edited deleted_ts message previous_message
                             file files attachments forwarded_message thread_broadcast metadata user_profile].freeze

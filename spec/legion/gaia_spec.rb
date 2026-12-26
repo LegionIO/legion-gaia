@@ -72,7 +72,8 @@ RSpec.describe Legion::Gaia do
       described_class.boot
       frame = Legion::Gaia::InputFrame.new(content: 'hello', channel_id: :api, principal_id: 'reader',
                                            metadata: { source_type: :human_direct, exchange_id: 'one' })
-      expect(described_class.ingest(frame)).to include(ingested: false, learned: false, reason: :storage_unavailable)
+      expect(described_class.ingest(input_frame: frame)).to include(ingested: false, learned: false,
+                                                                    reason: :storage_unavailable)
       expect(described_class.sensory_buffer).to be_empty
       expect(described_class.partner_observations).to be_empty
       expect(Legion::Gaia::BondRegistry.entry(identity: 'reader')).to be_nil
@@ -384,9 +385,9 @@ RSpec.describe Legion::Gaia do
                                    metadata: { source_type: :human_direct, exchange_id: exchange_id }.merge(metadata))
     end
 
-    it 'accepts the positional Legion LLM input callback and deduplicates it across both call forms' do
+    it 'accepts the named Legion LLM input callback and deduplicates it across repeated calls' do
       frame = human_frame(identity: 'reader', exchange_id: 'turn-1')
-      expect(described_class.ingest(frame)).to include(ingested: true)
+      expect(described_class.ingest(input_frame: frame)).to include(ingested: true)
       expect(described_class.ingest(input_frame: frame)).to include(ingested: false, reason: :duplicate)
       expect(described_class.sensory_buffer.size).to eq(1)
     end

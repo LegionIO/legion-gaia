@@ -61,8 +61,7 @@ module Legion
             if context_key && !turn
               retry_turn = partner.retry_prompt_context(conversation_id: conversation_id, exchange_id: exchange_id)
             end
-            prompt = optional_prompt(profile: profile, turn: turn || retry_turn, identity: identity,
-                                     conversation_id: conversation_id, dialogue: dialogue)
+            prompt = optional_prompt(profile:, state:, turn: turn || retry_turn, identity:, conversation_id:, dialogue:)
           end
           items << prompt if prompt
           baseline = @standing_profile.project(store: @store, state:, profile:, conversation_id:, exchange_id:, turn:,
@@ -161,7 +160,7 @@ module Legion
             recommendations: persistent.first(limit).to_h { |row| [row[:domain], row[:text]] } }
         end
 
-        def optional_prompt(profile:, turn:, identity:, conversation_id:, dialogue:)
+        def optional_prompt(profile:, state:, turn:, identity:, conversation_id:, dialogue:)
           return unless turn
           if turn[:hold_capacity]
             return { kind: 'withdrawal',
@@ -176,7 +175,8 @@ module Legion
           transition = partner.milestone(input_id: turn[:input_id])
           return transition if transition&.dig(:kind) == 'graduation'
 
-          question = partner.clarification(turn: turn, conversation: turn[:conversation], imprint: profile.imprint)
+          imprint = Legion::Gaia::Mind::Experience.imprint_for(state:)
+          question = partner.clarification(turn:, conversation: turn[:conversation], imprint:)
           return question if question
           return transition if transition
           return if turn[:clarification]

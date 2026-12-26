@@ -29,6 +29,7 @@ RSpec.describe Legion::Gaia, 'a need confirmed after newer contacts' do
   end
 
   before do
+    install_worker_principal
     allow(worker).to receive_messages(hosted?: true, available?: true)
     allow(worker).to receive(:submit) do |operation:, exchange_id:, **|
       jobs[exchange_id] = operation

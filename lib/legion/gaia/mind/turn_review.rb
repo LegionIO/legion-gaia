@@ -10,7 +10,7 @@ module Legion
       # Distinguish a completed empty reading from a rejected proposal. Only
       # a queued interpretation can continue an interrupted priority review.
       module TurnReview
-        include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         EMPTY = ::Ractor.make_shareable(
           { domain: 'general', topic: '', cues: [], preferences: [], concepts: [], signals: [], relevant_ids: [] }
@@ -47,6 +47,7 @@ module Legion
         # dialogue is passed to the deferred writer as part of this proof.
         class Priority
           include Legion::Logging::Helper
+          extend Legion::Logging::Helper
 
           def self.candidate(raw:, review:, **)
             choices = review.dig(:input, :candidates)

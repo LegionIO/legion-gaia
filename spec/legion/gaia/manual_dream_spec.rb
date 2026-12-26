@@ -153,10 +153,10 @@ RSpec.describe Legion::Gaia, 'owner-requested dream review' do
     end
     registered = timer.operation
     begin
-      timer.operation = -> { raise 'replacement' }
+      timer.bind!(operation: -> { raise 'replacement' })
       expect(request).to include(requested: false, status: :unavailable, reason: :scheduler_unavailable)
     ensure
-      timer.operation = registered
+      timer.bind!(operation: registered)
     end
     expect(host.idle_clock).to eq(before)
     expect(jobs).to be_empty

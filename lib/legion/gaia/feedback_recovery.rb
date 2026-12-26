@@ -2,6 +2,7 @@
 
 require 'concurrent/map'
 require 'digest/sha2'
+require 'legion/extensions/agentic/learning/turn_jobs'
 require 'legion/json'
 require 'legion/logging/helper'
 require 'legion/gaia/response_attribution'
@@ -10,18 +11,20 @@ require 'legion/gaia/visible_growth'
 
 module Legion
   module Gaia
+    @feedback_jobs = Concurrent::Map.new
+    @active_feedback_plans = Concurrent::Map.new
+
     # A queued task is only a wake-up. The journal owns the verified claim,
     # its sequence, and the exact stages left to apply after a restart.
     module FeedbackJobs
       include Legion::Logging::Helper
 
-      JOBS = Concurrent::Map.new
-      private_constant :JOBS
-
       private
 
       def dispatch_claimed_feedback(receipt:, store:)
-        return apply_claimed_feedback(receipt: receipt, store: store) unless learning_hosted?
+        unless Legion::Extensions::Agentic::Learning::TurnJobs.hosted?
+          return apply_claimed_feedback(receipt: receipt, store: store)
+        end
 
         queue_feedback(identity: receipt.fetch(:identity))
       end
@@ -33,20 +36,20 @@ module Legion
         return if pending.empty?
 
         log.debug("Pending feedback receipts=#{pending.size}", count: pending.size)
-        return resume_feedback(pending: pending) unless learning_hosted?
+        return resume_feedback(pending: pending) unless Legion::Extensions::Agentic::Learning::TurnJobs.hosted?
 
         pending.map { |receipt| receipt[:identity] }.uniq.each { |owner| queue_feedback(identity: owner) }
       end
 
       def queue_feedback(identity:)
-        unless learning_job_available?
+        unless Legion::Extensions::Agentic::Learning::TurnJobs.available?
           log.warn('Feedback deferred because the learning worker is unavailable')
           return { success: false, status: :deferred }
         end
 
         key = [@snapshot_generation, identity.dup.freeze].freeze
         ticket = { id: Object.new.freeze }.freeze
-        active = JOBS.compute(key) do |prior|
+        active = @feedback_jobs.compute(key) do |prior|
           next ticket unless prior
 
           prior[:running] ? prior.merge(again: true).freeze : prior
@@ -56,7 +59,7 @@ module Legion
           return { success: true, status: :queued }
         end
 
-        cleanup = -> { JOBS.delete_pair(key, ticket) }
+        cleanup = -> { @feedback_jobs.delete_pair(key, ticket) }
         operation = -> { perform_feedback_job(key: key, ticket: ticket) }
         result = Legion::Extensions::Agentic::Learning::TurnJobs.submit(
           principal: scheduled_principal, operation: operation, cleanup: cleanup
@@ -75,7 +78,7 @@ module Legion
 
       def perform_feedback_job(key:, ticket:)
         stale = { success: false, status: :stale }
-        running = JOBS.replace_pair(key, ticket, ticket.merge(running: true).freeze)
+        running = @feedback_jobs.replace_pair(key, ticket, ticket.merge(running: true).freeze)
         return stale unless running
 
         started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
@@ -121,11 +124,13 @@ module Legion
       def finish_feedback_job(key:, result:)
         # Release before checking for another batch. A new arrival either
         # signalled this worker or can now submit its own wake-up.
-        job = JOBS.delete(key)
+        job = @feedback_jobs.delete(key)
         return unless job[:again] || result&.dig(:success)
 
         boot, identity = key
-        return unless @snapshot_generation.equal?(boot) && started? && learning_hosted?
+        unless @snapshot_generation.equal?(boot) && started? && Legion::Extensions::Agentic::Learning::TurnJobs.hosted?
+          return
+        end
         return if Legion::Gaia::ResponseAttribution.pending_feedback(identity: identity).empty?
 
         queue_feedback(identity: identity)
@@ -162,11 +167,6 @@ module Legion
     module FeedbackRecovery
       include Legion::Logging::Helper
       include Legion::Gaia::FeedbackJobs
-
-      # The caller that admitted the plan and the recovery pass can observe
-      # the same durable row. Only the first should invoke its destination.
-      ACTIVE_PLANS = Concurrent::Map.new
-      private_constant :ACTIVE_PLANS
 
       private
 
@@ -211,10 +211,11 @@ module Legion
         @mind_store.observed?(identity: owner, event: ['input', receipt[:conversation_id], plan[:exchange]])
       end
 
+      # Only the first observer of a durable plan should invoke its destination.
       def apply_claimed_feedback(receipt:, store:)
         plan = receipt.fetch(:effects)
         id = plan.fetch(:id)
-        return { graded: false, reason: :feedback_pending } if ACTIVE_PLANS.put_if_absent(id, plan)
+        return { graded: false, reason: :feedback_pending } if @active_feedback_plans.put_if_absent(id, plan)
 
         begin
           return { graded: false, reason: :stale_feedback } unless feedback_current?(receipt: receipt, plan: plan)
@@ -227,7 +228,7 @@ module Legion
                    "feedback_id=#{receipt[:feedback_id]}", advisory_id: receipt[:advisory_id], status: status)
           result
         ensure
-          ACTIVE_PLANS.delete(id)
+          @active_feedback_plans.delete(id)
         end
       end
 

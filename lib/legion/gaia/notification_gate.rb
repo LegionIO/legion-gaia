@@ -39,8 +39,8 @@ module Legion
         @scopes = Concurrent::AtomicReference.new({}.freeze)
       end
 
-      def evaluate(output = nil, frame: output, **)
-        return :retired if retired?
+      def evaluate(frame:, **)
+        return :retired if @delay_queue.retired?
 
         identity = frame.metadata[:identity]
         return :discard if identity && Legion::Gaia::BondRegistry.blocked?(identity: identity)
@@ -74,8 +74,8 @@ module Legion
         evaluator.update(availability: availability, activity: activity)
       end
 
-      def enqueue(output = nil, frame: output, **)
-        return :retired if retired?
+      def enqueue(frame:, **)
+        return :retired if @delay_queue.retired?
 
         snapshot = frame.with(
           id: detached(frame.id), in_reply_to: detached(frame.in_reply_to), content: detached(frame.content),
@@ -102,15 +102,11 @@ module Legion
         @delay_queue.erase_identity!(identity: owner)
       end
 
-      alias erase_identity erase_identity!
-
-      def clear(**)
-        @delay_queue.clear(retire: true)
+      def clear!(**)
+        @delay_queue.clear!(retire: true)
         @scopes.set(nil)
         {}
       end
-
-      def retired?(**) = @delay_queue.retired?
 
       # Leave every blocked item in place with its original deadline. The
       # router claims a single eligible item immediately before delivery.
@@ -130,10 +126,10 @@ module Legion
         end
       end
 
-      def flush(**)
-        @delay_queue.flush.filter_map do |entry|
+      def flush!(**)
+        @delay_queue.flush!.filter_map do |entry|
           frame = entry[:frame]
-          next if retired? || @delay_queue.expired?(entry: entry)
+          next if @delay_queue.retired? || @delay_queue.expired?(entry: entry)
           next if %i[discard paused withheld].include?(evaluate(frame: frame))
 
           frame

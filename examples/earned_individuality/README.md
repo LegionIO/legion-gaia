@@ -92,7 +92,7 @@ system. An idle heartbeat allows one work step. On a host with an eligible
 MCP session, Executive can [ask for evidence](../../README.md#how-gaia-asks-legionio-for-evidence)
 across several structured turns during drafting. This offline example uses
 only the local evidence. Tick submits due work to
-`Executive::Runners::Goals.advance` through LegionIO. The job rechecks the agent start
+`Legion::Extensions::Agentic::Executive::Runners::Goals.advance` through LegionIO. The job rechecks the agent start
 time, tick and input buffer before reserving a step through Memory. A reservation lasts
 120 seconds, with up to six per five-minute window for a partnership context.
 The first transaction reserves the step. Inference happens outside the write lock.

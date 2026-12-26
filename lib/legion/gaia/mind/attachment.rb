@@ -14,6 +14,7 @@ module Legion
       # Every read reconstructs the model from that same scoped snapshot.
       module Attachment
         include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         def self.scope(state:, context:, **)
           Digest::SHA256.hexdigest(

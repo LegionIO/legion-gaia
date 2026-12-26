@@ -17,6 +17,7 @@ module Legion
       # remain authoritative across a process restart.
       module GoalJobs
         include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         def self.revision(store:, state:, context:, **)
           evidence = context.slice(:pending, :pending_release_check, :agenda, :pursuit, :work_due, :work_epoch,
@@ -29,7 +30,7 @@ module Legion
           return unless rejected && context.dig(:goal_operation, :status) == 'rejected'
           return unless rejected == revision(store: store, state: state, context: context)
 
-          policy = Legion::Extensions::Agentic::Executive.settings[:goal_management]
+          policy = Legion::Settings[:extensions][:agentic][:executive][:goal_management]
           Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::GoalValidation.validate!(values: policy)
           due = context[:goal_operation][:at] + policy[:retry_seconds]
           due if due > now
@@ -55,11 +56,11 @@ module Legion
 
               receipt = submit.call(**delivery) { settle_handoff(job: job, released_at: Time.now.to_i) }
               queued = receipt.is_a?(Hash) && receipt[:success] == true && receipt[:status] == :queued
-              settle_handoff(job: job, queued: queued)
+              settle_handoff(job:, queued:)
               receipt
             end
           end
-          Legion::Extensions::Tick::Helpers::Heartbeat.operation = @scheduled_heartbeat
+          Legion::Extensions::Tick::Helpers::Heartbeat.bind!(operation: @scheduled_heartbeat)
         end
 
         # The optional host RBAC service resolves roles from its assignments.
@@ -90,10 +91,8 @@ module Legion
         def unbind_goal_operations
           Legion::Extensions::Tick::Helpers::Heartbeat.unbind!(operation: @scheduled_heartbeat)
           Legion::Extensions::Agentic::Executive::Helpers::GoalRoutes.unbind!(context: @goal_context)
-          @scheduled_heartbeat = nil
-          @goal_context = nil
-          @goal_slot = nil
-          @goal_cursor = nil
+          @scheduled_heartbeat = @goal_context = nil
+          @goal_slot = @goal_cursor = nil
         end
 
         def goal_job(result:, signals:)

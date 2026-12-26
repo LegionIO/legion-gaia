@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.29] - 2026-12-26
+
+### Changed
+- Require named inputs for GAIA ingestion, channel adapters, identity and session tracking, phase wiring, routing and delivery. Supply complete payloads under `event:`, `signal:` or `result:`. Goal admission and delivery lookup now require `operation_id:` and `dialogue_scope:` respectively.
+- Use `clear!` and `flush!` for destructive notification operations, `record_bond_state!` for lifecycle changes and `session(session_id:)` for session lookups.
+- Bind the scheduler with Tick 0.1.23’s `Heartbeat.bind!(operation:)` and record completion with `acknowledge_dream!`.
+- Require `legion-llm` 0.16.109 or newer for the named `partner?(identity:)` and `process_event(event:)` callbacks.
+
+### Fixed
+- Keep malformed owner and Teams JSON out of asynchronous logging. Report inline interpretation outcomes and distinguish a changed route from a full pending table.
+- Preserve the Teams activity ID for both Mesh confirmation and reply quota accounting without returning the private body. Refuse delivery through an adapter replaced or stopped during translation.
+- Interpret eligible API turns inline when Learning is hosted without RBAC. Read current Agentic and notification policies and keep feedback reservations in runtime state.
+
 ## [0.13.28] - 2026-12-24
 
 ### Fixed

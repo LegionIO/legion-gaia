@@ -72,9 +72,8 @@ RSpec.describe Legion::Gaia::ChannelRegistry do
       def adapter.translate_outbound(frame) = frame.content.upcase
       def adapter.deliver(value) = { delivered: true, received: value }
 
-      registry.register(adapter)
+      registry.register(adapter: adapter)
       scoped = frame.with(metadata: { conversation_id: 'thread' })
-      expect(registry.deliver(scoped)).to include(delivered: true, received: 'HELLO')
       expect(registry.deliver(output_frame: scoped)).to include(delivered: true, received: 'HELLO')
     end
 
@@ -104,9 +103,9 @@ RSpec.describe Legion::Gaia::ChannelRegistry do
         raise ArgumentError, "send failed for #{rendered_content}"
       end
 
-      registry.register(adapter)
+      registry.register(adapter: adapter)
       scoped = frame.with(metadata: { conversation_id: 'not-supported' })
-      expect { registry.deliver(scoped) }.to raise_error(ArgumentError, 'send failed for hello')
+      expect { registry.deliver(output_frame: scoped) }.to raise_error(ArgumentError, 'send failed for hello')
       expect(adapter.calls).to eq(1)
     end
 
@@ -121,9 +120,9 @@ RSpec.describe Legion::Gaia::ChannelRegistry do
         { delivered: true }
       end
 
-      registry.register(adapter)
+      registry.register(adapter: adapter)
       targeted = frame.with(metadata: { proactive: true, target_user: 'person' })
-      expect(registry.deliver(targeted)).to include(delivered: true)
+      expect(registry.deliver(output_frame: targeted)).to include(delivered: true)
       allow(Legion::Gaia).to receive(:channel_registry).and_return(registry)
       args = { channel_id: :cli, user_id: 'person', content: 'message' }
       expect(Legion::Gaia::Proactive.send_to_user(**args)).to include(sent: true)
@@ -153,6 +152,25 @@ RSpec.describe Legion::Gaia::ChannelRegistry do
       result = registry.deliver(output_frame: frame)
       expect(result[:delivered]).to be false
       expect(result[:reason]).to eq(:adapter_stopped)
+    end
+
+    %i[stop replace].each do |change|
+      it "refuses to deliver after a translation callback changes the binding (#{change})" do
+        cli_adapter.start
+        registry.register(adapter: cli_adapter)
+        allow(cli_adapter).to receive(:translate_outbound) do
+          if change == :stop
+            cli_adapter.stop
+          else
+            registry.register(adapter: Legion::Gaia::Channels::CliAdapter.new)
+          end
+          'private'
+        end
+        expect(cli_adapter).not_to receive(:deliver)
+        reason = change == :stop ? :adapter_stopped : :binding_changed
+        expect(registry.deliver(output_frame: frame, expected_adapter: cli_adapter))
+          .to include(delivered: false, reason: reason)
+      end
     end
 
     it 'propagates adapter delivery failures' do
@@ -196,9 +214,10 @@ RSpec.describe Legion::Gaia::ChannelRegistry do
       reply = Legion::Gaia::OutputFrame.new(content: 'reply', channel_id: :teams,
                                             metadata: { tenant_id: 'tenant', conversation_id: 'conversation' })
       [401, 500, '302', '200invalid', nil, 200, '201', 204].each do |status|
-        allow(client).to receive(:send_text).and_return(status: status, result: { text: 'private' })
+        allow(client).to receive(:send_text).and_return(status: status, result: { id: 'activity', text: 'private' })
         result = registry.deliver(output_frame: reply)
-        expect(result[:delivered]).to eq([200, '201', 204].include?(status))
+        expect(result[:delivered]).to eq([200, '201'].include?(status))
+        expect(result[:response_id]).to eq('activity') if result[:delivered]
         expect(result).not_to have_key(:result)
       end
       allow(client).to receive(:send_text).and_return(status: 500, delivered: true, success: true)

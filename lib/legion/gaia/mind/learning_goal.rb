@@ -15,6 +15,7 @@ module Legion
       # experiment, never corroboration or permission to start a pursuit.
       module LearningGoal
         include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         # A delivered question has its own lifetime. Until the person answers,
         # only the line linked to this delivery can outlive its narration.
@@ -117,7 +118,7 @@ module Legion
           return :awaiting_reply if @context[:question]
           return :pending_work if @context[:pending] || @context[:work_due] || @context[:pending_release_check]
 
-          policy = Legion::Extensions::Agentic::Language.settings[:narrator]
+          policy = Legion::Settings[:extensions][:agentic][:language][:narrator]
           limits = policy.values_at(:max_journal_size, :dream_history_limit, :dream_inquiry_bytes)
           :disabled unless limits.all?(&:positive?)
         end
@@ -144,7 +145,7 @@ module Legion
 
           return open_statement?(row: row) if row[:source] == 'explicit'
 
-          policy = Legion::Extensions::Agentic::Memory.settings[:partner_knowledge]
+          policy = Legion::Settings[:extensions][:agentic][:memory][:partner_knowledge]
           row[:source] == 'inferred' && row[:confidence] >= policy[:support_threshold]
         end
 
@@ -152,7 +153,7 @@ module Legion
         # The separate support threshold counts independent inferences only.
         # Social still requires a relevant turn and checks all cooldowns then.
         def open_statement?(row:, **)
-          policy = Legion::Extensions::Agentic::Social.settings[:initiative]
+          policy = Legion::Settings[:extensions][:agentic][:social][:initiative]
           Legion::Extensions::Agentic::Social::Helpers::SettingsValidation.initiative!(policy: policy)
           row[:evidence_ids].size >= policy[:min_evidence] &&
             row[:confidence] >= policy[:min_confidence] && row[:confidence] < policy[:settled_confidence]
@@ -176,8 +177,8 @@ module Legion
           return unless item.is_a?(Hash) && item[:fact_id] == row[:id]
           return unless valid_inquiry?(inquiry: item[:body], row: row)
 
-          settings = Legion::Extensions::Agentic::Language.settings[:narrator]
-          limit = [settings[:dream_history_limit], settings[:max_journal_size]].min
+          settings = Legion::Settings[:extensions][:agentic][:language][:narrator]
+          limit = settings.values_at(:dream_history_limit, :max_journal_size).min
           reviews = @context.fetch(:dream_reviews, [])
           return if limit.zero?
 

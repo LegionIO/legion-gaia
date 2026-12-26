@@ -1030,6 +1030,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
       it 'applies the linked work correction before dispatch even when ordinary learning is queued' do
         jobs = []
         runner = Legion::Extensions::Agentic::Learning::TurnJobs
+        install_worker_principal
         allow(runner).to receive_messages(hosted?: true, available?: true)
         allow(runner).to receive(:submit) do |operation:, **|
           jobs << operation

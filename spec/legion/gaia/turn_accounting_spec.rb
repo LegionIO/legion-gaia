@@ -28,6 +28,11 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
     end
   end
 
+  def owner_receipt(result:)
+    receipt = Legion::Gaia::Routes.ingest_receipt(result:, frame_id: 'question')
+    Legion::Gaia::Routes.ingest_data(receipt:, local_result: result)
+  end
+
   it 'does not enable thinking just because a budget is configured' do
     expect(Legion::LLM).to receive(:structured).once do |thinking:, **|
       expect(thinking).to eq(enabled: false)
@@ -50,7 +55,9 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
   it 'separates the host setting, the last submission, its returned bytes and its measured cache counters' do
     raw = Legion::JSON.dump(empty)
     expect(Legion::LLM).to receive(:structured).once.and_return(valid: true, data: empty, raw:, metadata:)
-    expect(observe).to include(observed: true, learned: false, interpreted: true, interpretation_status: :interpreted)
+    result = observe
+    expect(result).to include(observed: true, learned: false, interpreted: true, interpretation_status: :interpreted)
+    expect(owner_receipt(result:)).to include(interpretation_status: :interpreted)
     expect(events.size).to eq(2)
     expect(events.first).to include("configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]}")
     expect(events.last).to include('requested_max_tokens=32768', 'effective_max_tokens=4096', 'cache_read_tokens=120',
@@ -63,7 +70,9 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
   it 'keeps absent limits and counters distinct from a reported zero on a truncated interpretation' do
     reply = { valid: false, metadata: { stop: { reason: :max_tokens } } }
     expect(Legion::LLM).to receive(:structured).once.and_return(reply)
-    expect(observe).to include(observed: true, interpreted: false, interpretation_status: :offline)
+    result = observe
+    expect(result).to include(observed: true, interpreted: false, interpretation_status: :offline)
+    expect(owner_receipt(result:)).to include(interpretation_status: :offline)
     expect(events.last).to include('stop_reason=max_tokens', 'requested_max_tokens=unreported',
                                    'effective_max_tokens=unreported', 'cache_read_tokens=unreported',
                                    'cache_write_tokens=unreported', 'output_bytes=unreported')
@@ -78,7 +87,9 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
       expect(Legion::LLM).to receive(:structured).twice.and_return(
         { valid: true, data: empty.merge(preferences: [preference]) }, { valid: false }
       )
-      expect(observe).to include(observed: true, interpreted: false, interpretation_status: :partial)
+      result = observe
+      expect(result).to include(observed: true, interpreted: false, interpretation_status: :partial)
+      expect(owner_receipt(result:)).to include(interpretation_status: :partial)
     end
   end
 
@@ -113,7 +124,9 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
 
   it 'reports disabled interpretation without claiming an attempted model call' do
     expect(Legion::LLM).not_to receive(:structured)
-    expect(observe(understand: false)).to include(interpreted: false, interpretation_status: :disabled)
+    result = observe(understand: false)
+    expect(result).to include(interpreted: false, interpretation_status: :disabled)
+    expect(owner_receipt(result:)).to include(interpretation_status: :disabled)
     expect(events).to be_empty
   end
 end

@@ -89,13 +89,12 @@ module Legion
             return {} unless Legion::Gaia.private_capability?(capability: :mesh, additional: [:pursue])
 
             registry = Legion::Extensions::Mesh::Helpers::Registry.instance
-            lookup = { requester: requester, capability: capability }
-            transition = registry.goal_departure(**lookup)
+            transition = registry.goal_departure(requester:, capability:)
             return {} unless transition
 
             digest = Legion::Extensions::Apollo::Helpers::ReferenceEvidence.topic_digest(topic: topic)
             risk = Legion::Extensions::Apollo::Runners::Expertise.departure_risk(
-              transition: transition, topic_digest: digest, **lookup, &registry.method(:goal_departure)
+              transition: transition, topic_digest: digest, requester:, capability:, &registry.method(:goal_departure)
             )
             return {} unless risk == { transition_id: transition.fetch(:transition_id), action: :verify_alternative }
 
@@ -212,9 +211,9 @@ module Legion
         def selection_history(history:, **)
           return history if history.empty?
 
-          limits = Legion::Extensions::Agentic::Learning.settings[:initiative_attempts]
+          limits = Legion::Settings[:extensions][:agentic][:learning][:initiative_attempts]
           input = limits.values_at(:input_limit, :report_limit).max
-          limit = [Legion::Extensions::Agentic::Self.settings[:initiative][:max_history], input].min
+          limit = [Legion::Settings[:extensions][:agentic][:self][:initiative][:max_history], input].min
           return history if history.size <= limit
 
           window = Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::Pursuit.bounded_history(

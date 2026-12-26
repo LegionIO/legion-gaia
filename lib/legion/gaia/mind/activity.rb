@@ -147,8 +147,8 @@ module Legion
           candidates = report.fetch(:hypotheses)
           return %i[inactive no_work] if candidates.empty?
 
-          memory = Legion::Extensions::Agentic::Memory.settings[:partner_knowledge]
-          goals = Legion::Extensions::Agentic::Executive.settings[:goal_management]
+          memory = Legion::Settings[:extensions][:agentic][:memory][:partner_knowledge]
+          goals = Legion::Settings[:extensions][:agentic][:executive][:goal_management]
           minimum = [memory[:direct_threshold], goals[:min_explicit_confidence]].max
           conflict = candidates.any? do |row|
             row[:kind] == 'need' && row[:reason] == 'conflicting_values' && row[:source] == 'explicit' &&

@@ -142,7 +142,7 @@ module Legion
 
         # Never consult a document service for unrelated conversation.
         def work_for_turn(turn:)
-          records = initiative.goals.reject { |goal| paused?(goal) || replaced_draft?(turn:, goal:) }
+          records = initiative.goals.reject { |goal| initiative.paused?(goal:) || replaced_draft?(turn:, goal:) }
           requested = [turn[:requested_goal_id], turn.dig(:direction, :ref)].compact
           selected = turn[:requested_goal_id]
           delivery = selected if selected && !turn[:withdrawal] && Array(turn[:relevant_ids]).include?(selected)

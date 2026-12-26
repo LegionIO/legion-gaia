@@ -67,9 +67,9 @@ RSpec.describe Legion::Gaia::DeathProtocol do
     expect(bonds.partner?(identity: 'a')).to be true
   end
 
-  it 'preserves the original public operation and its explicit confirmation gate' do
-    expect(described_class.method(:terminate_bond)).to eq(described_class.method(:terminate_bond!))
-    expect { described_class.terminate_bond(identity: 'a', confirm: false, store: store) }.to raise_error(ArgumentError)
+  it 'only exposes the explicit destructive command and requires the confirmation keyword' do
+    expect(described_class).not_to respond_to(:terminate_bond)
+    expect { described_class.terminate_bond!(identity: 'a', store: store) }.to raise_error(ArgumentError, /confirm/)
     expect(bonds.partner?(identity: 'a')).to be true
   end
 

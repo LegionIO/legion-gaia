@@ -71,7 +71,8 @@ module Legion
         # An additional directive or source always needs the full selection digest.
         def onboarding_only?(identity:, advisory_id:, revision:, **)
           current = @journal.get
-          return false if current.loading || !revision.is_a?(String) || !Journal::DIGEST.match?(revision)
+          return false if current.loading || !revision.is_a?(String)
+          return false unless Legion::Gaia::ResponseAttribution::Journal::DIGEST.match?(revision)
 
           proposal = current.owners.dig(identity.to_s, :proposals, advisory_id.to_s)
           return false unless proposal&.dig(:selection, :revision) == revision

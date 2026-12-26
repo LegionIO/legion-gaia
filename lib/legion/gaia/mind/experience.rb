@@ -182,13 +182,10 @@ module Legion
             goals: plan[:goals], selected_goal: plan[:selected],
             decision: decision&.except(:goal),
             vetoes: plan[:vetoes], preparations: active_preparations(plan),
-            capability: @agenda.capabilities, imprint: imprint, anticipations: follow_up.report,
+            capability: @agenda.capabilities, imprint: self.class.imprint_for(state: @state),
+            anticipations: follow_up.report,
             fingerprint: identity.slice(:observation_count, :maturity, :model),
             personality: session.personality_profile }
-        end
-
-        def imprint(**)
-          self.class.imprint_for(state: @state)
         end
 
         class << self

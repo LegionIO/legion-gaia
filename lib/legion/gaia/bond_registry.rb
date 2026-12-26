@@ -50,7 +50,7 @@ module Legion
 
       module_function
 
-      def register(caller_identity = nil, identity: caller_identity, bond: nil, role: nil, **attributes)
+      def register(identity:, bond: nil, role: nil, **attributes)
         identity = identity.to_s.dup.freeze
         raise ArgumentError, 'identity is required' if identity.strip.empty?
 
@@ -86,25 +86,24 @@ module Legion
         recover_familiarity(identity: identity, store: store)
       end
 
-      def bond(caller_identity = nil, identity: caller_identity, **)
+      def bond(identity:, **)
         return :unknown if blocked?(identity: identity)
 
         entry(identity: identity)&.dig(:bond) || :unknown
       end
 
-      def role(caller_identity = nil, identity: caller_identity, **)
+      def role(identity:, **)
         bond(identity: identity)
       end
 
-      def channel_identity(caller_identity = nil, identity: caller_identity, **)
+      def channel_identity(identity:, **)
         return nil if blocked?(identity: identity)
 
         value = entry(identity: identity)
         value && (value[:channel_identity] || value[:identity])
       end
 
-      # Legion LLM's advisory step passes the caller identity positionally.
-      def partner?(caller_identity = nil, identity: caller_identity, recover: true, **)
+      def partner?(identity:, recover: true, **)
         return false if identity.nil? || blocked?(identity: identity)
 
         value = entry(identity:, recover:)
@@ -127,7 +126,7 @@ module Legion
         end
       end
 
-      def record_channel(caller_identity = nil, channel_id:, identity: caller_identity, channel_identity: nil, **)
+      def record_channel(channel_id:, identity:, channel_identity: nil, **)
         channel_id = channel_id&.to_sym
         channel_identity = channel_identity&.to_s&.dup
         change_bond(identity: identity.to_s) do |value|
@@ -153,8 +152,7 @@ module Legion
         end || partners.first
       end
 
-      def reinforce(caller_identity = nil, identity: caller_identity, direct_address: false, new_channel: false,
-                    multiplier: 1.0, **)
+      def reinforce(identity:, direct_address: false, new_channel: false, multiplier: 1.0, **)
         partner = Legion::Settings[:gaia][:partner]
         rate = partner[:r_amount] * multiplier
         rate *= partner[:direct_address_weight] if direct_address

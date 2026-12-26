@@ -16,7 +16,7 @@ module Legion
 
         ASSISTANT_SPAN_FORMAT = 1
 
-        def delivered_goals(identity:, conversation_id:, context_key:, dialogue_scope: nil, comment: nil,
+        def delivered_goals(identity:, conversation_id:, context_key:, dialogue_scope:, comment: nil,
                             require_spans: false, **links)
           return [] unless identifier(value: conversation_id)
 

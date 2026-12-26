@@ -135,7 +135,7 @@ RSpec.describe Legion::Gaia::Registry do
       expect(history.previous(**key, exchange_id: 'first')).to be_empty
       expect(history.previous(**key, exchange_id: 'next')).to include(health: 0.5, pending_adaptations: index)
     end
-    history.clear
+    history.clear!
     expect(history.previous(**scopes.first, exchange_id: 'next')).to be_empty
   end
 end

@@ -27,6 +27,7 @@ RSpec.describe Legion::Gaia, 'a previously interpreted question during queued le
   let(:during_review) { [] }
 
   before do
+    install_worker_principal
     allow(worker).to receive_messages(hosted?: true, available?: true)
     allow(worker).to receive(:submit) do |operation:, exchange_id:, **|
       expect(jobs).not_to have_key(exchange_id)

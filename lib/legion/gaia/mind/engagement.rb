@@ -231,13 +231,9 @@ module Legion
           end
         end
 
-        def paused?(goal)
-          initiative.paused?(goal: goal)
-        end
-
         def mark_pending(rows)
           rows.map do |row|
-            row = row.except(:artifact).merge(paused: true) if row[:need_id] && paused?(row)
+            row = row.except(:artifact).merge(paused: true) if row[:need_id] && initiative.paused?(goal: row)
             next row.merge(hold_capacity: true, paused: true) if suspended?(row[:id])
 
             held?(row[:id]) ? row.merge(forget_pending: true) : row

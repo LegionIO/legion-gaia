@@ -74,6 +74,10 @@ RSpec.shared_context 'a verified GAIA partnership' do
     Legion::Gaia::ResponseAttribution.reset!
   end
 
+  def install_worker_principal
+    stub_const('Legion::Rbac::Principal', Struct.new(:id, :type, keyword_init: true))
+  end
+
   def restart(id: agent, **)
     Legion::Gaia.shutdown
     Legion::Gaia.boot(agent_id: id)

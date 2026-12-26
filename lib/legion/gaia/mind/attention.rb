@@ -8,6 +8,7 @@ module Legion
     class Mind
       module Attention
         include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         TASKS = (Legion::Extensions::Agentic::Language::PartnerSignals::DOMAINS - ['general']).map(&:to_sym).freeze
         Evidence = ::Data.define(:generation, :event_id, :context_key, :domain, :domain_count, :wonders, :outcomes)

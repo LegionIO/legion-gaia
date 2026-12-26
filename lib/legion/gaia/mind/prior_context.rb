@@ -138,7 +138,7 @@ module Legion
         # Do not bring the title or body into generic topic ranking. Only
         # check documentary access for a single, directly requested draft.
         def requested_rows(goal:, facts:, max_bytes:)
-          return [] if paused?(goal)
+          return [] if initiative.paused?(goal:)
 
           source = facts.find { |fact| fact[:id] == goal[:need_id] }
           return [] unless source && !held?(source[:id]) && !source[:reason]
@@ -194,7 +194,7 @@ module Legion
 
         def related_goals(nearby:, max_bytes:, goals:)
           goals.reverse.filter_map do |goal|
-            next unless %w[active ready].include?(goal[:status]) && !paused?(goal)
+            next unless %w[active ready].include?(goal[:status]) && !initiative.paused?(goal:)
 
             need = nearby.find { |row| row[:id] == goal[:need_id] }
             prior_goal(need:, goal:, max_bytes:) if need

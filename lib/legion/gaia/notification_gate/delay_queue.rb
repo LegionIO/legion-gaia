@@ -23,7 +23,8 @@ module Legion
                        max_pending_per_owner: Legion::Settings[:gaia][:notifications][:max_pending_per_owner], **)
           @max_size = max_size
           @max_delay = max_delay
-          @owner_limit = max_pending_per_owner || Legion::Gaia::Settings.default_notifications[:max_pending_per_owner]
+          @owner_limit = max_pending_per_owner
+          @owner_limit = Legion::Settings[:gaia][:notifications][:max_pending_per_owner] if @owner_limit.nil?
           @state = Concurrent::AtomicReference.new(EMPTY)
         end
 
@@ -55,12 +56,11 @@ module Legion
 
         # A rejected or evicted entry is reported to its caller. The
         # original queue time follows a retry, including at the expiry edge.
-        def enqueue(output = nil, frame: output, **)
+        def enqueue(frame:, **)
           append(frame: frame, queued_at: Time.now.utc, retry_count: 0)
         end
 
-        def requeue(entry = nil, frame: entry&.fetch(:frame), queued_at: entry&.fetch(:queued_at),
-                    retry_count: entry&.fetch(:retry_count, 0), **)
+        def requeue(frame:, queued_at:, retry_count: 0, **)
           append(frame: frame, queued_at: queued_at, retry_count: retry_count.to_i + 1)
         end
 
@@ -109,8 +109,6 @@ module Legion
           removed
         end
 
-        alias erase_identity erase_identity!
-
         def drain_expired(**)
           cutoff = Time.now.utc - @max_delay
           expired = []
@@ -125,7 +123,7 @@ module Legion
           expired
         end
 
-        def flush(**)
+        def flush!(**)
           entries = []
           @state.update do |state|
             return [] if !state || state.entries.empty?
@@ -136,7 +134,7 @@ module Legion
           entries.dup
         end
 
-        def clear(retire: false, **)
+        def clear!(retire: false, **)
           @state.update { |state| EMPTY if state && !retire }
           {}
         end

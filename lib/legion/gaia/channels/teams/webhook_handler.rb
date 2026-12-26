@@ -14,7 +14,7 @@ module Legion
 
           attr_reader :adapter
 
-          def initialize(plugin = nil, adapter: plugin, **)
+          def initialize(adapter:, **)
             @adapter = adapter
           end
 
@@ -97,7 +97,10 @@ module Legion
             activity = Legion::JSON.load(body)
             activity if activity.is_a?(Hash)
           rescue Legion::JSON::ParseError => e
-            handle_exception(e, level: :warn, operation: 'gaia.channels.teams.webhook_handler.parse_activity')
+            # ParseError retains the complete input and parser cause. Neither may cross
+            # the async logging boundary, even if the sink redacts messages.
+            failure = e.class.new('Invalid Teams activity').tap { |error| error.set_backtrace(e.backtrace) }
+            handle_exception(failure, level: :warn, operation: 'gaia.channels.teams.webhook_handler.parse_activity')
             nil
           end
 

@@ -17,6 +17,7 @@ module Legion
       # order, in the same thread. If there is no question, there is no grade.
       class FollowUp
         include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         def initialize(context:, agenda:, **)
           @agenda = agenda

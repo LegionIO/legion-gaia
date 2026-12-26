@@ -21,7 +21,7 @@ module Legion
 
         attr_reader :conversation_store, :app_id, :last_presence_status
 
-        def self.from_settings(options = nil, settings: options, **)
+        def self.from_settings(settings:, **)
           channel = settings[:channels][:teams]
           return nil unless channel[:enabled]
 
@@ -44,7 +44,7 @@ module Legion
           log.info("TeamsAdapter presence updated status=#{status}")
         end
 
-        def translate_inbound(input = nil, raw_input: input, auth_context: {}, **)
+        def translate_inbound(raw_input:, auth_context: {}, **)
           return nil unless raw_input.is_a?(Hash)
 
           activity = raw_input
@@ -85,7 +85,7 @@ module Legion
           )
         end
 
-        def translate_outbound(frame = nil, output_frame: frame, **)
+        def translate_outbound(output_frame:, **)
           content = output_frame.content.to_s
           if output_frame.content_type == :adaptive_card
             { type: 'adaptive_card', card: output_frame.content }
@@ -94,7 +94,7 @@ module Legion
           end
         end
 
-        def deliver(rendered = nil, rendered_content: rendered, conversation_id: nil, tenant_id: nil,
+        def deliver(rendered_content:, conversation_id: nil, tenant_id: nil,
                     expected_reference: nil, **)
           resolved_id = conversation_id || @default_conversation_id
           ref = resolved_id && conversation_store.conversation(conversation_id: resolved_id, tenant_id: tenant_id)
@@ -119,7 +119,7 @@ module Legion
           current.to_h.except(:updated_at, :last_activity_id) == reference.to_h.except(:updated_at, :last_activity_id)
         end
 
-        def deliver_proactive(frame = nil, output_frame: frame, **)
+        def deliver_proactive(output_frame:, **)
           user_id = output_frame.metadata[:target_user]
           return { error: :no_target_user } unless user_id
 
@@ -164,7 +164,7 @@ module Legion
           { error: :create_conversation_failed, message: 'Teams conversation unavailable' }
         end
 
-        def validate_inbound(bearer = nil, token: bearer, allow_emulator: false, **)
+        def validate_inbound(token:, allow_emulator: false, **)
           return { valid: false, error: :no_app_id } if app_id.to_s.strip.empty?
 
           Legion::Gaia::Channels::Teams::BotFrameworkAuth.validate_token(

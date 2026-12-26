@@ -22,7 +22,7 @@ module Legion
 
         attr_reader :signing_secret, :bot_token
 
-        def self.from_settings(options = nil, settings: options, **)
+        def self.from_settings(settings:, **)
           channel = settings[:channels][:slack]
           return nil unless channel[:enabled] == true
 
@@ -40,7 +40,7 @@ module Legion
           @default_webhook = default_webhook
         end
 
-        def translate_inbound(input = nil, raw_input: input, auth_context: {}, event_id: nil, **)
+        def translate_inbound(raw_input:, auth_context: {}, event_id: nil, **)
           return nil unless raw_input.is_a?(Hash)
 
           event = raw_input['event'] || raw_input[:event] || raw_input
@@ -66,7 +66,7 @@ module Legion
           )
         end
 
-        def translate_outbound(frame = nil, output_frame: frame, **)
+        def translate_outbound(output_frame:, **)
           content = output_frame.content.to_s
           thread_ts = output_frame.metadata[:slack_thread_ts]
           channel = output_frame.metadata[:slack_channel]
@@ -78,7 +78,7 @@ module Legion
           result
         end
 
-        def deliver(rendered = nil, rendered_content: rendered, webhook: nil, **)
+        def deliver(rendered_content:, webhook: nil, **)
           if rendered_content.is_a?(Hash) && rendered_content.key?(:channel)
             destination = rendered_content[:channel]
             return { error: :no_target_channel } unless destination.is_a?(String) && !destination.strip.empty?
@@ -96,7 +96,7 @@ module Legion
           deliver_via_webhook(rendered_content, target_webhook)
         end
 
-        def deliver_proactive(frame = nil, output_frame: frame, **)
+        def deliver_proactive(output_frame:, **)
           user_id = output_frame.metadata[:target_user]
           return { error: :no_target_user } unless user_id
 

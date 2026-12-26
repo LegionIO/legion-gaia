@@ -127,13 +127,13 @@ RSpec.describe Legion::Gaia::NotificationGate do
     end
   end
 
-  describe '#flush' do
+  describe '#flush!' do
     subject(:gate) { described_class.new }
 
     it 'returns all enqueued frames and clears the queue' do
       gate.enqueue(frame: frame_normal)
       gate.enqueue(frame: frame_urgent)
-      result = gate.flush
+      result = gate.flush!
       expect(result).to contain_exactly(frame_normal, frame_urgent)
       expect(gate.pending_count).to eq(0)
     end
@@ -154,7 +154,7 @@ RSpec.describe Legion::Gaia::NotificationGate do
       gate.enqueue(frame: bob)
       gate.enqueue(frame: frame_normal)
       expect(gate.erase_identity!(identity: 'Alice')).to eq(1)
-      expect(gate.flush).to contain_exactly(bob, frame_normal)
+      expect(gate.flush!).to contain_exactly(bob, frame_normal)
     end
 
     it 'retains the original owner even if the caller edits the metadata or its strings' do
@@ -215,7 +215,7 @@ RSpec.describe Legion::Gaia::NotificationGate do
       end
       writer = Thread.new { gate.enqueue(frame: alice) }
       expect(entered.pop(timeout: 5)).to be(true)
-      retirement = Thread.new { gate.clear }
+      retirement = Thread.new { gate.clear! }
       expect(retirement.join(5)).to be(retirement)
       proceed << true
       expect(writer.value).to eq(:retired)
@@ -307,7 +307,7 @@ RSpec.describe Legion::Gaia::NotificationGate do
         urgent = alice.with(metadata: alice.metadata.merge(priority: :critical))
         expect(gate.evaluate(frame: urgent)).to eq(:paused)
       end
-      gate.clear
+      gate.clear!
       expect(gate.enqueue(frame: alice)).to eq(:retired)
       expect(gate.evaluate(frame: alice)).to eq(:retired)
       expect(gate.pending_count).to eq(0)

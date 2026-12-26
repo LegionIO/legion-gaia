@@ -38,7 +38,7 @@ module Legion
         def dream_review_enabled?
           return false unless Legion::Settings[:extensions][:tick][:enabled] == true
 
-          capacity = Legion::Extensions::Agentic::Language.settings[:narrator][:max_journal_size]
+          capacity = Legion::Settings[:extensions][:agentic][:language][:narrator][:max_journal_size]
           capacity.is_a?(Integer) && capacity.positive?
         end
 

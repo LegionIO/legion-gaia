@@ -213,13 +213,13 @@ module Legion
                                                                   revision: view[:policy])
         end
 
-        def learn_conversation(profile, turn, token, thread, result, delivered)
+        def learn_conversation(profile, turn, token, thread, result, delivered, imprint:)
           partner = profile.partnership
           partner.note_turn(conversation: thread, token: token, result: result)
           if %i[interpreted partial].include?(result&.dig(:status))
-            partner.learn(turn:, conversation: thread, token:, imprint: profile.imprint, delivered:)
+            partner.learn(turn:, conversation: thread, token:, imprint:, delivered:)
           elsif turn[:preferences].any?
-            partner.refresh(imprint: profile.imprint)
+            partner.refresh(imprint:)
           end
         end
 

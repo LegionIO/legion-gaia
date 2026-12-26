@@ -158,10 +158,10 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
     with_sources(reference, check) do
       teach
       host = described_class.registry.tick_host_for(identity: person)
-      allow(host).to receive(:acknowledge_dream).and_return(success: false, reason: :stale_dream)
+      allow(host).to receive(:acknowledge_dream!).and_return(success: false, reason: :stale_dream)
       expect(review).to include(success: false)
       expect_no_credit
-      allow(host).to receive(:acknowledge_dream).and_call_original
+      allow(host).to receive(:acknowledge_dream!).and_call_original
       expect(review.dig(:results, :dream_narration)).to include(success: true)
       expect(prompts.last[:previous_narrations]).to be_empty
     end

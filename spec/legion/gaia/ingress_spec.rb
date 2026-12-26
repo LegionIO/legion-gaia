@@ -77,7 +77,7 @@ RSpec.describe Legion::Gaia, 'input receipts' do
       observation = described_class.observe_turn(**turn, **nested)
       expect(observation).to include(ingested: false, learned: false, observed: false)
       frame = human.with(metadata: human.metadata.merge(nested))
-      expect(described_class.ingest(frame)).to include(ingested: false, learned: false, reason: :excluded)
+      expect(described_class.ingest(input_frame: frame)).to include(ingested: false, learned: false, reason: :excluded)
     end
     expect(described_class.sensory_buffer).to be_empty
     expect(described_class.partner_observations).to be_empty
@@ -89,7 +89,8 @@ RSpec.describe Legion::Gaia, 'input receipts' do
     active = described_class.mind
     allow(active).to receive(:observe).and_return(nil, {}, { recorded: false }, { recorded: 'yes' })
     4.times do
-      expect(described_class.ingest(human)).to include(ingested: false, learned: false, reason: :not_recorded)
+      expect(described_class.ingest(input_frame: human)).to include(ingested: false, learned: false,
+                                                                    reason: :not_recorded)
     end
     allow(active).to receive(:observe).and_raise(Sequel::Error, 'offline')
     expect(described_class.observe_turn(**turn))
@@ -98,7 +99,8 @@ RSpec.describe Legion::Gaia, 'input receipts' do
     expect(described_class.partner_observations).to be_empty
     expect(described_class.sensory_buffer).to be_empty
     allow(active).to receive(:observe).and_call_original
-    expect(described_class.ingest(human)).to include(ingested: true, observed: true, learned: false, buffer_depth: 1)
+    expect(described_class.ingest(input_frame: human)).to include(ingested: true, observed: true, learned: false,
+                                                                  buffer_depth: 1)
   end
 
   it 'accepts ambient and non-text signals without personal reinforcement or human credit' do
@@ -114,10 +116,10 @@ RSpec.describe Legion::Gaia, 'input receipts' do
   end
 
   it 'keeps a non-text signal from claiming an earlier text observation with the same exchange ID' do
-    expect(described_class.ingest(human)).to include(observed: true, learned: false)
+    expect(described_class.ingest(input_frame: human)).to include(observed: true, learned: false)
     described_class.sensory_buffer.drain
     attachment = human.with(id: 'attachment', content_type: :file, content: 'notes.txt')
-    expect(described_class.ingest(attachment)).to include(status: :signal_only, learned: false)
+    expect(described_class.ingest(input_frame: attachment)).to include(status: :signal_only, learned: false)
     signals = described_class.sensory_buffer.drain
     expect(described_class.identity_check(identity: person, signals: signals, prior_results: {}))
       .to include(status: :skipped, reason: :no_observations)
@@ -126,10 +128,10 @@ RSpec.describe Legion::Gaia, 'input receipts' do
 
   it 'does not bypass human admission when a serialized frame carries string labels' do
     inbound = human.with(content_type: 'text', metadata: human.metadata.merge(source_type: 'human_direct'))
-    expect(described_class.ingest(inbound.with(principal_id: nil)))
+    expect(described_class.ingest(input_frame: inbound.with(principal_id: nil)))
       .to include(ingested: false, learned: false, reason: :unattributed_identity)
-    expect(described_class.ingest(inbound)).to include(ingested: true, observed: true, learned: false)
-    expect(described_class.ingest(human)).to include(ingested: false, learned: false, reason: :duplicate)
+    expect(described_class.ingest(input_frame: inbound)).to include(ingested: true, observed: true, learned: false)
+    expect(described_class.ingest(input_frame: human)).to include(ingested: false, learned: false, reason: :duplicate)
     expect(described_class.sensory_buffer.drain).to contain_exactly(include(source_type: :human_direct))
   end
 
@@ -142,9 +144,9 @@ RSpec.describe Legion::Gaia, 'input receipts' do
       raw_input: { team_id: 'team', event: { channel: 'room', user: 'reader', ts: 'event', text: 'Hello' } }
     )
     { 'teams:team:reader' => teams, 'slack:team:reader' => slack }.each do |owner, frame|
-      expect(described_class.ingest(frame)).to include(ingested: true, observed: true, learned: false,
-                                                       evidence_changes: [])
-      expect(described_class.ingest(frame)).to include(ingested: false, learned: false, reason: :duplicate)
+      expect(described_class.ingest(input_frame: frame)).to include(ingested: true, observed: true, learned: false,
+                                                                    evidence_changes: [])
+      expect(described_class.ingest(input_frame: frame)).to include(ingested: false, learned: false, reason: :duplicate)
       expect(report(user: owner)).to include(observations: 1)
     end
     expect(described_class.sensory_buffer.size).to eq(2)

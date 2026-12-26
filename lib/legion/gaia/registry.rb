@@ -195,8 +195,8 @@ module Legion
       end
 
       def reset!(**)
-        @scopes&.each_value { |scope| scope.dig(:phase_state, :reflections)&.clear }
-        @phase_state&.dig(:reflections)&.clear
+        @scopes&.each_value { |scope| scope.dig(:phase_state, :reflections)&.clear! }
+        @phase_state&.dig(:reflections)&.clear!
         @runner_instances = {}
         @phase_handlers = {}
         @phase_state = { signals: {} }
@@ -307,11 +307,10 @@ module Legion
         results = Legion::Gaia::PhaseWiring.normalize_prior_results(results: result[:results])
         now = Time.now.utc
         snapshot = ::Marshal.load(::Marshal.dump(result))
-        subject = { identity: identity, conversation_id: conversation_id, generation: generation }
         @mutex.synchronize do
-          remember_snapshot!(snapshot: snapshot, context_key: context_key, **subject)
-          remember_reflection!(result: result, reflection: results[:post_tick_reflection],
-                               exchange_id: exchange_id, context_key: context_key, **subject)
+          remember_snapshot!(snapshot:, context_key:, identity:, conversation_id:, generation:)
+          remember_reflection!(result:, reflection: results[:post_tick_reflection], exchange_id:, context_key:,
+                               identity:, conversation_id:, generation:)
           if result.dig(:individuality, :recorded)
             remember_idle_context!(identity: identity, context_key: context_key, host: host)
           end
@@ -330,8 +329,7 @@ module Legion
               capabilities[phase][:metacognition] = assessment.dup if capabilities[phase]
             end
           end
-          remember_outcomes(results: results, exchange_id: exchange_id,
-                            submitted_exchange_id: submitted_exchange_id, **subject)
+          remember_outcomes(results:, exchange_id:, submitted_exchange_id:, identity:, conversation_id:, generation:)
         end
       end
 
@@ -339,7 +337,7 @@ module Legion
         runner = @mutex.synchronize { @scopes.dig(identity, :runners, :Prediction_Prediction) }
         prediction = erase_predictions!(identity: identity, runner: runner)
         @mutex.synchronize do
-          @scopes.delete(identity)&.dig(:phase_state, :reflections)&.clear
+          @scopes.delete(identity)&.dig(:phase_state, :reflections)&.clear!
           @idle_contexts.delete(identity)
           @capabilities.delete(identity)
           @pending_outcomes.delete(identity)
@@ -348,8 +346,6 @@ module Legion
         { erased: prediction[:erased] == true || prediction[:not_applicable] == true, identity: identity,
           prediction: prediction }
       end
-
-      alias erase_identity erase_identity!
 
       def loaded_count(**)
         @discovery.count { |_, value| value[:loaded] }

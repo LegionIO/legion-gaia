@@ -34,7 +34,7 @@ module Legion
       end
 
       # In-memory barrier only. Privacy operations must call persist_lifecycle.
-      def record_bond_state!(caller_identity = nil, barrier = nil, identity: caller_identity, state: barrier, **)
+      def record_bond_state!(identity:, state:, **)
         identity = identity.to_s.dup.freeze
         state = lifecycle_barrier(state: state)
 
@@ -45,9 +45,8 @@ module Legion
         end
         state
       end
-      alias set_bond_state record_bond_state!
 
-      def bond_state(caller_identity = nil, identity: caller_identity, **) = @ledger.get.state_for(identity: identity)
+      def bond_state(identity:, **) = @ledger.get.state_for(identity: identity)
 
       def blocked?(identity:, **) = @ledger.get.blocked?(identity: identity)
 
@@ -57,13 +56,11 @@ module Legion
         @ledger.update { |current| current.with(ready: false, hydration: nil) }.ready
       end
 
-      def terminating?(caller_identity = nil, identity: caller_identity,
-                       **)
+      def terminating?(identity:, **)
         @ledger.get.barriers[identity.to_s] == :terminating
       end
 
-      def terminated?(caller_identity = nil, identity: caller_identity,
-                      **)
+      def terminated?(identity:, **)
         @ledger.get.barriers[identity.to_s] == :terminated
       end
 

@@ -42,7 +42,7 @@ module Legion
         @started = false
       end
 
-      def self.from_settings(_settings = nil, **)
+      def self.from_settings(**)
         nil
       end
 
@@ -58,15 +58,15 @@ module Legion
         @started
       end
 
-      def translate_inbound(input = nil, raw_input: input, **)
+      def translate_inbound(raw_input:, **)
         raise NotImplementedError, "#{self.class}#translate_inbound must be implemented"
       end
 
-      def translate_outbound(frame = nil, output_frame: frame, **)
+      def translate_outbound(output_frame:, **)
         raise NotImplementedError, "#{self.class}#translate_outbound must be implemented"
       end
 
-      def deliver(rendered = nil, rendered_content: rendered, **)
+      def deliver(rendered_content:, **)
         raise NotImplementedError, "#{self.class}#deliver must be implemented"
       end
 

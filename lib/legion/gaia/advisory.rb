@@ -122,22 +122,23 @@ module Legion
 
       def delivered_advice(identity:, conversation_id:, exchange_id:, context_key:, context:, prompt:, revision_only:,
                            **)
-        scope = { identity:, conversation_id:, exchange_id:, context_key:, dialogue_scope: context[:dialogue_scope] }
-        advisory_id = Legion::Gaia::ResponseAttribution.delivered_profile(**scope, prompt:)
+        ledger = Legion::Gaia::ResponseAttribution
+        dialogue_scope = context[:dialogue_scope]
+        advisory_id = ledger.delivered_profile(identity:, conversation_id:, exchange_id:, context_key:,
+                                               dialogue_scope:, prompt:)
         return advisory_id if revision_only
 
         unless advisory_id
-          if context[:deferred] && !Legion::Gaia::ResponseAttribution.original_offer?(**scope, revision: yield)
+          if context[:deferred] && !ledger.original_offer?(identity:, conversation_id:, exchange_id:, context_key:,
+                                                           dialogue_scope:, revision: yield)
             context[:directives].reject! { |item| item[:field] == 'turn_direction' }
           end
           return
         end
 
         profile = { system_prompt: prompt }
-        selected = selected_provenance(
-          identity:, conversation_id:, advisory_id:, slots: [], advisory: profile,
-          origins: { system_prompt: { source: :partner_context } }
-        )
+        selected = selected_provenance(identity:, conversation_id:, advisory_id:, slots: [], advisory: profile,
+                                       origins: { system_prompt: { source: :partner_context } })
         profile.merge(advisory_id: advisory_id, selected: selected.merge(delivered: true, context_key: context_key))
       end
       private_class_method :delivered_advice

@@ -18,7 +18,7 @@ module Legion
 
       module_function
 
-      def classify(input = nil, content: input, **)
+      def classify(content:, **)
         text = content.to_s.strip
         return :casual if text.empty?
 
@@ -31,11 +31,11 @@ module Legion
         :casual
       end
 
-      def direct_engage?(input = nil, content: input, **)
+      def direct_engage?(content:, **)
         content.to_s.match?(DIRECT_ADDRESS_PATTERN)
       end
 
-      def classify_with_engagement(input = nil, content: input, **)
+      def classify_with_engagement(content:, **)
         { intent: classify(content: content), direct_engage: direct_engage?(content: content) }
       end
     end

@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
-require 'concurrent'
+require 'concurrent/atomic/atomic_boolean'
+require 'concurrent/atomic/atomic_reference'
+require 'concurrent/atomic/event'
+require 'concurrent/map'
 require 'legion/json'
 require 'legion/logging'
 require 'legion/logging/helper'
@@ -62,7 +65,7 @@ module Legion
   module Gaia # rubocop:disable Metrics/ModuleLength
     Operations = ::Data.define(:phase, :active, :drained)
     private_constant :Operations
-    @operations = Concurrent::AtomicReference.new(Operations.new(:stopped, 0, nil))
+    @operations = Concurrent::AtomicReference.new(Operations.new(phase: :stopped, active: 0, drained: nil))
     @tick_active = Concurrent::AtomicBoolean.new(false)
 
     class << self # rubocop:disable Metrics/ClassLength
@@ -113,7 +116,7 @@ module Legion
           boot_agent
         end
 
-        @operations.set(Operations.new(:running, 0, nil))
+        @operations.set(Operations.new(phase: :running, active: 0, drained: nil))
         @started = true
         Legion::Settings[:gaia][:connected] = true
         refresh_bootstrap unless router_mode?
@@ -205,8 +208,8 @@ module Legion
         end
       end
 
-      # Legion LLM's HTTP routes pass the frame positionally.
-      def ingest(frame = nil, input_frame: frame, previous_response: nil, mesh_session: nil, **, &history)
+      # In-repo callers pass the frame as input_frame:.
+      def ingest(input_frame:, previous_response: nil, mesh_session: nil, **, &history)
         raise ArgumentError, 'input_frame is required' unless input_frame
 
         return { ingested: false, learned: false, reason: :not_started } unless started?
@@ -701,11 +704,12 @@ module Legion
           true
         end
         quotes = nil
-        options = { worker_id: @agent_id, authorized_owner:, sources: }
         valid = if spans
-                  provider.call(**options, spans:) { |passages| quotes = passages }
+                  provider.call(worker_id: @agent_id, authorized_owner:, sources:, spans:) do |passages|
+                    quotes = passages
+                  end
                 else
-                  provider.call(**options)
+                  provider.call(worker_id: @agent_id, authorized_owner:, sources:)
                 end
         return unless confirmed && authorized_owner.call(identity: confirmed)
         return valid unless spans
@@ -733,7 +737,9 @@ module Legion
         return false unless Legion::Settings[:extensions][:knowledge][:enabled]
 
         executive = Legion::Extensions::Agentic::Executive
-        return false unless executive.settings.dig(:goal_management, :research, :stages, :work)
+        unless Legion::Settings[:extensions][:agentic][:executive][:goal_management][:research][:stages][:work]
+          return false
+        end
         return false unless executive::GoalManagement::Research.available_tools.include?(executive::KNOWLEDGE_RETRIEVE)
 
         !ready || ready.call
@@ -930,8 +936,8 @@ module Legion
         end
         @router_bridge&.stop
         @agent_bridge&.stop
-        @notification_gate&.clear
-        @proactive_dispatcher&.clear
+        @notification_gate&.clear!
+        @proactive_dispatcher&.clear!
         @channel_registry&.stop_all
         @registry&.reset!
         reset_runtime_trackers
@@ -942,7 +948,7 @@ module Legion
       ensure
         # The final heartbeat can own this step after the shutdown caller has
         # returned. Keep boot blocked until the owner actually finishes.
-        @operations.set(Operations.new(complete ? :stopped : :retryable, 0, nil))
+        @operations.set(Operations.new(phase: complete ? :stopped : :retryable, active: 0, drained: nil))
       end
 
       def clear_runtime_state
@@ -1109,7 +1115,7 @@ module Legion
         dream[:record]&.call do |entry|
           next false unless entry[:success] && entry[:scope] == [context[:identity], dream[:scope]]
 
-          accepted = host.acknowledge_dream(tick_number: tick) do |clock|
+          accepted = host.acknowledge_dream!(tick_number: tick) do |clock|
             saved = save_dream(context: context, clock: clock, entry: entry)
             disposition = saved[:reason] == :storage_unavailable ? :failed : :stale
             saved[:recorded] == true

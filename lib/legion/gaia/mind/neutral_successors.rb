@@ -13,6 +13,7 @@ module Legion
       # The ordinary preflight still requires the latest input in its conversation.
       module NeutralSuccessors
         include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         def self.relationship(identity:, **)
           registry = Legion::Gaia::BondRegistry
@@ -89,7 +90,7 @@ module Legion
         def stage_review!(identity:, state:, profile:, input:, interpretation:, mode:, **)
           token, key = input.values_at(:event_id, :interpretation_key)
           condition = interpretation[:condition]
-          return record_interpretation!(profile:, token:, key:, result: interpretation, mode:) unless condition
+          return record_interpretation!(state:, profile:, token:, key:, result: interpretation, mode:) unless condition
 
           return unless block_given? && mode == :current && state[:observations] == input[:observations]
           return unless plain_interpretation?(interpretation:)
@@ -97,7 +98,7 @@ module Legion
           return unless condition.active?(profile:, key:, turn: interpretation[:turn])
 
           epoch = state[:history_epoch]
-          applied = record_interpretation!(profile:, token:, key:, result: interpretation, mode:)
+          applied = record_interpretation!(state:, profile:, token:, key:, result: interpretation, mode:)
           return unless applied[:recorded] && epoch != state[:history_epoch]
           return unless supported_needs?(profile:, token:, interpretation:)
 

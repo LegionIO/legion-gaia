@@ -17,7 +17,7 @@ module Legion
         @mutex.synchronize { @pending_buffer.map { |entry| entry[:intent] } }
       end
 
-      def queue_intent(proposal = nil, intent: proposal, **)
+      def queue_intent(intent:, **)
         entry = pending_entry(intent: intent)
         log.debug("Proactive request bound=#{!intent[:in_reply_to].nil?} channel=#{intent[:channel_id]}",
                   conv_id: intent[:conversation_id], exchange_id: intent[:exchange_id])
@@ -66,7 +66,7 @@ module Legion
         end
       end
 
-      def clear(**)
+      def clear!(**)
         @mutex.synchronize do
           @retired = true
           @pending_buffer.clear
@@ -229,7 +229,7 @@ module Legion
         end
       end
 
-      def dispatch_with_gate(proposal = nil, intent: proposal, **)
+      def dispatch_with_gate(intent:, **)
         entry = pending_entry(intent: intent)
         return withheld(:duplicate, entry: entry) unless claim(entry: entry, queued: false)
 
@@ -259,13 +259,12 @@ module Legion
         return withheld(:stale_reply, entry: entry) unless router&.bound_reply?(output_frame: frame)
         return withheld(:expired, entry: entry) if expired?(entry: entry)
 
-        budget = { identity: intent[:identity], channel_id: frame.channel_id }
         decision = router.notification_gate.evaluate(frame: frame)
         log.debug("Proactive reply channel=#{frame.channel_id} gate=#{decision} compose=#{compose} enqueue=#{enqueue}",
                   conv_id: intent[:conversation_id], exchange_id: intent[:exchange_id])
         return withheld(decision, entry: entry) unless %i[deliver delay].include?(decision)
 
-        unless can_dispatch?(**budget)
+        unless can_dispatch?(identity: intent[:identity], channel_id: frame.channel_id)
           return withheld(:rate_limited, entry: entry) unless frame.content
 
           return postpone(entry: entry, reason: :rate_limited)
@@ -280,7 +279,7 @@ module Legion
           entry[:frame] = frame.with(content: content.dup.freeze)
         end
 
-        submit(entry: entry, router: router, budget: budget, enqueue: enqueue)
+        submit(entry:, router:, enqueue:, intent:)
       rescue IOError, SystemCallError, Timeout::Error => e
         handle_exception(e, level: :warn, operation: 'gaia.proactive_dispatcher.dispatch_with_gate')
         withheld(:delivery_failed, entry: entry)
@@ -288,11 +287,14 @@ module Legion
         @mutex.synchronize { @active.delete(entry[:owner]) }
       end
 
-      def submit(entry:, router:, budget:, enqueue:)
+      def submit(entry:, router:, enqueue:, intent:)
         frame = entry.fetch(:frame)
+        identity = intent[:identity]
+        channel_id = frame.channel_id
         return withheld(:expired, entry: entry) if expired?(entry: entry)
         return withheld(:stale_reply, entry: entry) unless router.bound_reply?(output_frame: frame)
-        return postpone(entry: entry, reason: :rate_limited) unless can_dispatch?(**budget)
+
+        return postpone(entry:, reason: :rate_limited) unless can_dispatch?(identity:, channel_id:)
 
         return retain(entry: entry) if enqueue
 
@@ -302,14 +304,14 @@ module Legion
           return withheld(result[:reason] || :delivery_failed, entry: entry)
         end
 
-        id = result[:message_id] || result[:ts] || result[:id]
-        return withheld(:unconfirmed_delivery, entry: entry) unless record_dispatch!(**budget, delivery_id: id)
+        id = result[:response_id] || result[:message_id] || result[:ts] || result[:id]
+        return withheld(:unconfirmed_delivery, entry:) unless record_dispatch!(identity:, channel_id:, delivery_id: id)
 
         duration = (Time.now.utc - entry[:at]) * 1000
-        log.info("Proactive reply delivered channel=#{frame.channel_id} age_ms=#{duration.round(2)}",
-                 conv_id: entry[:intent][:conversation_id], exchange_id: entry[:intent][:exchange_id])
-        { dispatched: true, delivered: true, delivery_id: id, channel_id: frame.channel_id,
-          user_id: frame.metadata[:identity], result: result, content: frame.content }
+        log.info("Proactive reply delivered channel=#{channel_id} age_ms=#{duration.round(2)}",
+                 conv_id: intent[:conversation_id], exchange_id: intent[:exchange_id])
+        { dispatched: true, delivered: true, delivery_id: id, channel_id:, user_id: identity, result:,
+          content: frame.content }
       end
 
       def reply_frame(intent:)

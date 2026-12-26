@@ -19,9 +19,9 @@ RSpec.describe Legion::Gaia::AuditObserver do
       routing: { provider: provider, model: 'model' }, tools_used: [{ name: tool }], timestamp: Time.now.utc }
   end
 
-  it 'accepts the positional Legion LLM callback without attributing service work to the human' do
-    observer.process_event(audit_event(identity: 'reader', tool: 'lookup'))
-    observer.process_event(audit_event(identity: 'reader', type: :service, provider: :openai, tool: 'review'))
+  it 'accepts the named Legion LLM callback without attributing service work to the human' do
+    observer.process_event(event: audit_event(identity: 'reader', tool: 'lookup'))
+    observer.process_event(event: audit_event(identity: 'reader', type: :service, provider: :openai, tool: 'review'))
 
     expect(observer.user_preferences(identity: 'reader')).to include(count: 1,
                                                                      routing: hash_including(provider: :anthropic))
@@ -111,10 +111,10 @@ RSpec.describe Legion::Gaia::AuditObserver do
 
   it 'never attributes a missing or malformed caller to the previous human' do
     event = audit_event(identity: 'owner', tool: 'lookup')
-    observer.process_event(event)
-    observer.process_event(event.except(:caller))
-    observer.process_event(event.merge(caller: 'owner'))
-    observer.process_event(event.merge(caller: { requested_by: 'owner' }))
+    observer.process_event(event: event)
+    observer.process_event(event: event.except(:caller))
+    observer.process_event(event: event.merge(caller: 'owner'))
+    observer.process_event(event: event.merge(caller: { requested_by: 'owner' }))
     expect(observer.user_preferences(identity: 'owner')).to include(count: 1)
     expect(observer.tool_patterns_for(identity: 'owner')['lookup']).to include(count: 1)
     expect(observer.tool_patterns['lookup']).to include(count: 3)

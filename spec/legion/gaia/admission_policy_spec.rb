@@ -124,7 +124,7 @@ RSpec.describe Legion::Gaia, 'live personal access' do
                                          auth_context: { type: :service }, metadata: { source_type: :human_direct })
     allow(Legion::LLM).to receive(:started?).and_return(true)
     expect(Legion::LLM).not_to receive(:structured)
-    expect(described_class.ingest(frame)).to include(ingested: false, reason: :unattributed_identity)
+    expect(described_class.ingest(input_frame: frame)).to include(ingested: false, reason: :unattributed_identity)
     expect(report).to include(available: false)
   end
 

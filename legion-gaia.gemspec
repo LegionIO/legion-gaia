@@ -31,13 +31,13 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'base64'
   spec.add_dependency 'concurrent-ruby', '>= 1.2'
   spec.add_dependency 'legion-json', '>= 1.2.0'
-  spec.add_dependency 'legion-llm', '>= 0.16.92'
+  spec.add_dependency 'legion-llm', '>= 0.16.109'
   spec.add_dependency 'legion-logging', '>= 1.5.6'
   spec.add_dependency 'legion-settings', '>= 1.4.5'
   spec.add_dependency 'openssl'
 
   # Tick orchestrator — GAIA is inoperable without this
-  spec.add_dependency 'lex-tick', '>= 0.1.22'
+  spec.add_dependency 'lex-tick', '>= 0.1.23'
 
   # Privacy enforcement — safety layer for the cognitive stack
   spec.add_dependency 'lex-privatecore', '>= 0.2.2'

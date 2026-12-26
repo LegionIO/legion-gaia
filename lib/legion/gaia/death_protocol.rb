@@ -74,11 +74,6 @@ module Legion
       end
       private_class_method :terminate_registered
 
-      # Retain the previously published entry point for existing hosts.
-      class << self
-        alias terminate_bond terminate_bond!
-      end
-
       def resume_pending(store:, **)
         pending = Legion::Gaia::BondRegistry.lifecycle_identities.reject do |identity|
           Legion::Gaia::BondRegistry.bond_state(identity: identity) == :revoked

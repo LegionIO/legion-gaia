@@ -63,7 +63,7 @@ module Legion
         end
 
         def reset!(**)
-          @journal.update { |current| Snapshot.empty(revision: current.revision + 1) }
+          @journal.update { |current| current.class.empty(revision: current.revision + 1) }
         end
 
         private

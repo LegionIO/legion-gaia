@@ -17,6 +17,7 @@ RSpec.describe Legion::Gaia, 'reviewed human prose' do
 
   before do
     runner = Legion::Extensions::Agentic::Learning::TurnJobs
+    install_worker_principal
     allow(runner).to receive_messages(hosted?: pending, available?: true)
     allow(runner).to receive(:submit) do |operation:, **|
       jobs << operation

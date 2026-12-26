@@ -45,7 +45,7 @@ module Legion
             next { recorded: false } unless partner.revision == original.revision && reconsideration_allowed?(identity)
             next { recorded: false } unless partner.eligibility_revision == revision
 
-            partner.refresh(imprint: profile.imprint)
+            partner.refresh(imprint: Legion::Gaia::Mind::Experience.imprint_for(state: current))
             { recorded: reconsideration_allowed?(identity) && original.eligibility_revision == revision }
           end
         end

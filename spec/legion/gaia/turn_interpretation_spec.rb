@@ -23,6 +23,7 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
   end
 
   before do
+    install_worker_principal
     allow(turn_jobs).to receive_messages(hosted?: true, available?: true)
     allow(turn_jobs).to receive(:submit) do |operation:, **|
       jobs << operation

@@ -188,6 +188,26 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
       expect(dispatcher.dispatches_today).to eq(1)
     end
 
+    it 'charges a native Teams activity once without retaining the response body' do
+      receipt = { status: 201, result: { 'id' => 'native-2', 'text' => 'private' } }
+      allow(adapter).to receive(:deliver).and_return(receipt)
+      result = dispatcher.dispatch_with_gate(intent: intent.merge(content: 'reply'))
+      expect(result).to include(dispatched: true, delivery_id: 'native-2')
+      expect(result[:result]).to eq(delivered: true, status: 201, channel_id: :teams, response_id: 'native-2')
+      expect(dispatcher.record_dispatch!(identity: 'owner', channel_id: :teams, delivery_id: 'native-2')).to be(false)
+      expect(dispatcher.dispatches_today(identity: 'owner', channel_id: :teams)).to eq(1)
+    end
+
+    [{ status: 200, result: {} }, { status: 201, result: { id: 'one', 'id' => 'two' } },
+     { status: 201, result: { id: 'one' }, message_id: 'other' },
+     { status: 500, result: { id: 'one' } }].each do |receipt|
+      it "does not charge an unconfirmed Teams receipt: #{receipt}" do
+        allow(adapter).to receive(:deliver).and_return(receipt)
+        expect(dispatcher.dispatch_with_gate(intent: intent.merge(content: 'reply'))).to include(dispatched: false)
+        expect(dispatcher.dispatches_today).to eq(0)
+      end
+    end
+
     it 'keeps completed message text unchanged and skips generation' do
       expect(dispatcher.log).not_to receive(:unknown)
       text = "  The requested check finished.\n"

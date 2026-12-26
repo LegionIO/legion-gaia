@@ -166,7 +166,7 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
   it 'withholds the journal and completion clock when preparation stops at acknowledgment' do
     id = schedule
     release << true
-    allow(host).to receive(:acknowledge_dream).and_wrap_original do |acknowledge, **args, &save|
+    allow(host).to receive(:acknowledge_dream!).and_wrap_original do |acknowledge, **args, &save|
       acknowledge.call(**args) do |clock|
         Legion::Settings.with_overlay(gaia: { learning: { prepare_on_idle: false } }) { save.call(clock) }
       end

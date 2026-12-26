@@ -12,6 +12,7 @@ module Legion
       # Rebuild it from the authoritative standing records on each read.
       class StandingProfile
         include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         def initialize(turns: nil, **)
           @turns = turns

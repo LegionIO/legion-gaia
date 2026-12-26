@@ -11,6 +11,7 @@ module Legion
     class Mind
       module TurnPreparation
         include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         def self.host_context(metadata:, channel_id:, previous_response:, **)
           context = metadata.slice(:advisory_id, :response_exchange_id, :domain, :corrected_constraint, :event_key)
@@ -79,8 +80,8 @@ module Legion
           clarification = linked_question(identity:, profile:, thread:, conversation:, state:, params:)
           prior = [clarification.delete(:prior)] if clarification
           prior ||= partner.prior(conversation: thread, content:)
-          recent, copied, anchor = review_dialogue(frame:, identity:, state:, thread:, language:, partner:,
-                                                   clarification:, &)
+          recent, echo, anchor = review_dialogue(frame:, identity:, state:, thread:, language:, partner:,
+                                                 clarification:, &)
           match = Legion::Gaia::Mind::DeferredCondition.restatement(frame:, prior:, profile:, language:, state:,
                                                                     store: @store, &method(:human_proof))
           reader = Legion::Extensions::Agentic::Language::PartnerInsights.new(
@@ -95,8 +96,7 @@ module Legion
             view[:question_need] = partner.question_need(frame:, prior:, anchor:)
           end
           view[:dialogue_anchor] = anchor if recent&.any?
-          view[:assistant_echo] =
-            copied.nil? ? reply_echo(params:, recent:, previous_response:, comment: content) : copied
+          view[:assistant_echo] = echo.nil? ? reply_echo(params:, recent:, previous_response:, comment: content) : echo
           view[:work_revision] = prior.last[:work_revision] if prior.last&.key?(:work_revision)
           view
         end
@@ -242,7 +242,7 @@ module Legion
           return :duplicate if @store.observed?(identity: identity, event: ['input', conversation, exchange],
                                                 replay_key: params[:event_key])
 
-          prior = legacy_input(identity: identity, conversation: conversation, project: params[:project],
+          prior = legacy_input(identity:, conversation:, project: params[:project],
                                submitted: params[:submitted_exchange_id])
           prior&.fetch(:reason)
         end

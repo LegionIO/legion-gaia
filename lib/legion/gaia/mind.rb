@@ -74,7 +74,7 @@ module Legion
         event = ['input', conversation_id, exchange_id]
         origin = { identity: identity, conversation: conversation_id, project: project,
                    submitted: metadata[:submitted_exchange_id] }
-        prior = legacy_input(**origin)
+        prior = legacy_input(identity:, conversation: conversation_id, project:, submitted: origin[:submitted])
         return prior if prior
 
         recover_exposures(identity: identity)
@@ -148,10 +148,6 @@ module Legion
             "goals=#{summary[:goals].size} concepts=#{summary[:concepts].size} references=#{count}"
         end
         summary.merge(activity: activity_for(identity:, state:, profile:, report: summary, runtime:, selection_wait:))
-      end
-
-      def partner_scope(identity:, **)
-        @store.partner_scope(identity: identity)
       end
 
       def decide(identity:, task:, project: nil, options: nil, methods: nil, **)

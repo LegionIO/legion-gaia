@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
-require 'concurrent'
+require 'concurrent/atomic/atomic_reference'
+require 'concurrent/map'
 require 'digest'
 require 'time'
 require 'timeout'
@@ -160,7 +161,7 @@ module Legion
 
       module_function
 
-      def register_tracker(key = nil, tracker:, tags:, name: key, **)
+      def register_tracker(tracker:, tags:, name:, **)
         @trackers[name] = { tracker: tracker, tags: tags }.freeze
       end
 

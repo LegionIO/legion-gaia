@@ -10,6 +10,7 @@ module Legion
       # and its prior, in the worker that received the verdict.
       class DeferredCondition
         include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         # The normalized topic can contain words the person never used. A
         # narrower name is safe only for the original signed statement with

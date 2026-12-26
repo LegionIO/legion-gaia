@@ -76,7 +76,9 @@ connected and the runner and function are registered.
 
 When the host enforces RBAC, private jobs run as a worker with the active
 GAIA agent ID. GAIA assigns itself no roles. Grant that worker execute
-permission for the jobs the deployment allows.
+permission for the jobs the deployment allows. If the host has no RBAC
+worker principal, GAIA interprets eligible API turns inline instead of
+submitting them to a queue that cannot admit them.
 
 | Job | Resource |
 | --- | --- |
@@ -175,10 +177,9 @@ periods before scheduling. Read completion from the Executive task or the owner'
 report. The job does not put partner data, prompts or model responses in its arguments.
 
 Integrations can call `Legion::Gaia::PhaseWiring.build_phase_handlers(runner_instances: runners)`
-and `build_cognitive_state(prior_results: results)` or pass each map positionally.
-The same compatibility applies to runner lookup, associations and phase results.
-An explicit named input takes precedence over a positional value. Each registry
-keeps its own reflection history and applies the same owner checks to both forms.
+and `build_cognitive_state(prior_results: results)`. Use named inputs for
+runner lookup, associations and phase results. Each registry keeps its own
+reflection history and checks ownership before using it.
 
 ### First contact and startup
 
@@ -1178,14 +1179,14 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.26
+### Minimum companion versions for 0.13.29
 
 | Provider | Supported behavior |
 |----------|--------------------|
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
 | `legion-apollo 0.5.15`, `lex-apollo 0.4.56`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions, passage selection and sole-expert checks |
 | `lex-agentic-memory 0.2.18`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
-| `lex-tick 0.1.22`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
+| `lex-tick 0.1.23`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.50`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
@@ -1194,7 +1195,7 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `lex-agentic-social 0.2.5`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.14`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries, changes to conversation limits and durable containment |
-| `legion-llm 0.16.92`, `lex-llm 0.8.14` | Authenticated turn ingestion, standing profiles, turn-specific guidance, confirmed artifact delivery and structured inference metadata |
+| `legion-llm 0.16.109`, `lex-llm 0.8.14` | Named partner and audit callbacks, authenticated turn ingestion, standing profiles, turn-specific guidance, confirmed artifact delivery and structured inference metadata |
 
 PR checks install published dependencies from RubyGems. CI and the dependency
 scan use the same 25 companion revisions under `.ci-dependencies`, including
@@ -1929,13 +1930,15 @@ conversation; proactive lookup matches the target user instead of borrowing anot
 the tenant. An explicit Slack destination cannot fall back to a default webhook. Received timestamps,
 owners, destinations, and correlation survive router serialization.
 
-New integrations can register an adapter with `registry.register(adapter: adapter)`
-and send a frame with `registry.deliver(output_frame: frame)`. Existing positional
-callers continue to work. An adapter implementing `translate_outbound(frame)`
-receives the original frame. An adapter implementing `deliver(rendered)`
+Register an adapter with `registry.register(adapter: adapter)` and send
+a frame with `registry.deliver(output_frame: frame)`. Built-in adapters
+require named inputs. A third-party adapter implementing `translate_outbound(frame)`
+receives the original frame. A plugin implementing `deliver(rendered)`
 receives its translated content. Use `output_frame:` and `rendered_content:`
 for the corresponding named inputs. Dispatch selects the argument form before
 invocation so a failed send cannot cause a duplicate attempt.
+Successful Teams HTTP 200/201 responses must identify a single activity.
+GAIA retains its `response_id` for confirmation and quota accounting, not the body.
 
 `Legion::Gaia::Proactive.send_message`, `send_to_user` and `start_conversation`
 use that same registry. GAIA starts enabled adapters at boot. If you register

@@ -47,7 +47,7 @@ RSpec.describe Legion::Gaia::Router::WorkerRouting do
     end
   end
 
-  describe '#size and #clear' do
+  describe '#size and #clear!' do
     it 'tracks count and clears' do
       routing.register(identity: 'a', worker_id: 'w1')
       expect(routing.size).to eq(1)

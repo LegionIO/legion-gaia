@@ -22,6 +22,7 @@ RSpec.describe Legion::Gaia, 'reviewed follow-up questions' do
 
   before do
     runner = Legion::Extensions::Agentic::Learning::TurnJobs
+    install_worker_principal
     allow(runner).to receive_messages(hosted?: deferred, available?: true)
     allow(runner).to receive(:submit) do |operation:, **|
       jobs << operation

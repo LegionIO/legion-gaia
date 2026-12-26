@@ -8,11 +8,11 @@ RSpec.describe Legion::Gaia::BondRegistry do
 
   it 'applies the same threshold and revocation to the Legion LLM advisory callback' do
     described_class.register(identity: 'new-reader', bond: :partner, strength: 0.1)
-    expect(described_class.partner?('new-reader')).to be(false)
+    expect(described_class.partner?(identity: 'new-reader')).to be(false)
     described_class.register(identity: 'reader', bond: :partner, strength: 0.8)
-    expect(described_class.partner?('reader')).to be(true)
+    expect(described_class.partner?(identity: 'reader')).to be(true)
     described_class.record_bond_state!(identity: 'reader', state: :revoked)
-    expect(described_class.partner?('reader')).to be(false)
+    expect(described_class.partner?(identity: 'reader')).to be(false)
   end
 
   it 'preserves accumulated evidence and origin on repeated channel registration' do

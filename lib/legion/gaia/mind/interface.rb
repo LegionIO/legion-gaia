@@ -81,8 +81,8 @@ module Legion
         end
 
         def partner_scope(identity:, allow_paused: false, **)
-          with_mind(identity, {}, allow_paused: allow_paused) do |active|
-            { token: active.partner_scope(identity: identity) }
+          with_mind(identity, {}, allow_paused: allow_paused) do
+            { token: @mind_store.partner_scope(identity: identity) }
           end[:token]
         end
 
@@ -133,8 +133,6 @@ module Legion
             active.revoke_reference!(identity: identity, **document)
           end
         end
-
-        alias revoke_reference revoke_reference!
 
         def reference_evidence(identity:, **query)
           with_mind(identity, { available: false, matches: [] }) do |active|

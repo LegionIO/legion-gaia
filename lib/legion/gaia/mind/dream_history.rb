@@ -207,14 +207,15 @@ module Legion
         def eligible_narration?(text:, **)
           return false unless text.is_a?(String) && text.valid_encoding? && text.match?(/\p{L}/)
 
-          bound = Legion::Extensions::Agentic::Language.settings[:narrator][:dream_narrative_bytes]
-          Legion::Extensions::Agentic::Defense::EpistemicVigilance.eligible_result?(
-            text: text, **{ max_bytes: bound }.compact
-          )
+          bound = Legion::Settings[:extensions][:agentic][:language][:narrator][:dream_narrative_bytes]
+          vigilance = Legion::Extensions::Agentic::Defense::EpistemicVigilance
+          return vigilance.eligible_result?(text:) if bound.nil?
+
+          vigilance.eligible_result?(text:, max_bytes: bound)
         end
 
         def review_limit
-          limits = Legion::Extensions::Agentic::Language.settings[:narrator]
+          limits = Legion::Settings[:extensions][:agentic][:language][:narrator]
           [limits[:dream_history_limit], limits[:max_journal_size], Legion::Gaia::Settings::MIND_RECORD_LIMIT].min
         end
 

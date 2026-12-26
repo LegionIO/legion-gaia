@@ -32,7 +32,7 @@ RSpec.describe Legion::Gaia::Mind::PendingTick do
       partner = profile.partnership
       receipt = state[:pending_ticks].find { |row| row[:context_key] == profile.context[:key] }
       partner.learn(turn: { concepts: [claim] }, conversation: partner.thread(conversation_id: 'thread'),
-                    token: receipt.fetch(:event), imprint: profile.imprint)
+                    token: receipt.fetch(:event), imprint: Legion::Gaia::Mind::Experience.imprint_for(state:))
       { recorded: true, concept: partner.report[:concepts].first.fetch(:id) }
     end.fetch(:concept)
   end

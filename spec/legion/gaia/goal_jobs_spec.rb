@@ -211,6 +211,16 @@ RSpec.describe Legion::Gaia, 'local goal admission' do
     expect(operation).not_to have_key(:task_id)
   end
 
+  it 'requires a named operation ID without admitting a supplied invalid one' do
+    prepare_for
+    queued
+    admit = Legion::Extensions::Agentic::Executive::Helpers::GoalRoutes.context
+    job = pending.fetch(0)
+    expect { admit.call(**job.except(:operation_id)) }.to raise_error(ArgumentError, /operation_id/)
+    expect(admit.call(**job, operation_id: nil) { raise 'invalid operation' }).to be_nil
+    expect(runner.advance(**job)).to include(success: true, status: :prepared)
+  end
+
   it 'preserves dropped work across boot and invalidates both the old binding and old job' do
     prepare_for
     heartbeat = binding_helper.operation

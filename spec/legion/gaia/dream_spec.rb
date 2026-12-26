@@ -52,7 +52,7 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     expect(result[:phases_scheduled]).not_to include(:procedural_check)
     host = described_class.registry.tick_host_for(identity: person)
     expect(host.tick_status).to include(last_dream_completed_at: now, last_dream_deferred_at: nil)
-    expect(host.acknowledge_dream(tick_number: result.fetch(:tick_number))).to eq(success: false, reason: :stale_dream)
+    expect(host.acknowledge_dream!(tick_number: result.fetch(:tick_number))).to eq(success: false, reason: :stale_dream)
     expect(result.dig(:results, :knowledge_promotion, :reason)).to eq(:private_promotion_unsupported)
     expect(result.dig(:results, :dream_reflection)).to include(source: :mechanical)
     expect(result.dig(:results, :dream_narration)).to include(source: :llm)

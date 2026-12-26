@@ -15,6 +15,7 @@ RSpec.describe Legion::Gaia, 'concurrent references to existing facts' do
 
   before do
     runner = Legion::Extensions::Agentic::Learning::TurnJobs
+    install_worker_principal
     allow(runner).to receive_messages(hosted?: true, available?: true)
     allow(runner).to receive(:submit) do |operation:, **|
       jobs << operation
@@ -95,5 +96,13 @@ RSpec.describe Legion::Gaia, 'concurrent references to existing facts' do
     expect(report[:observations]).to eq(2)
     expect(observe(text: current, id: 'current')).to include(observed: true)
     expect(report[:observations]).to eq(3)
+  end
+
+  it 'interprets API turns inline on a host with Learning but no RBAC service' do
+    hide_const('Legion::Rbac')
+    expect(observe(text: current, id: 'current',
+                   wait: false)).to include(observed: true, interpretation_status: :interpreted)
+    expect(jobs).to be_empty
+    expect(report.dig(:understanding, :interpreted)).to eq(2)
   end
 end

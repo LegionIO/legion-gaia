@@ -27,17 +27,18 @@ module Legion
       LOCAL_RECEIPT_FIELDS = %i[ingested observed buffer_depth session_id exchange_id cognitive_outcome learned task
                                 interpreted history_changed withdrawal interaction_trace].freeze
       EVIDENCE_FAMILIES = %i[preferences choices priorities vetoes concepts anticipations feedback].freeze
-      INTERPRETATION_STATUSES = %i[ineligible unavailable invalid cancelled full rejected queued].freeze
+      INTERPRETATION_STATUSES = %i[ineligible unavailable invalid cancelled full rejected queued
+                                   interpreted partial offline skipped disabled].freeze
       INGEST_FAILURE_CODES = {
         unauthorized: 403, unauthorized_identity: 403, unattributed_identity: 403,
         not_allowed: 403, worker_mismatch: 403,
         duplicate: 409, ambiguous_legacy_input: 409, identity_blocked: 409,
         contained: 409, learning_paused: 409, policy_changed: 409,
-        project_capacity: 409,
+        project_capacity: 409, binding_changed: 409,
         stale_interpretation: 409, invalid_frame: 422, invalid_input: 422, excluded: 422,
         invalid_scope: 422, invalid_event_key: 422,
         no_transport: 503, publish_failed: 503, untrusted_sender: 503, delivery_failed: 503, worker_not_found: 503,
-        not_started: 503, stale_session: 503,
+        pending_full: 503, not_started: 503, stale_session: 503,
         router_only: 503, storage_unavailable: 503, not_recorded: 503, unavailable: 503
       }.freeze
       DREAM_REVIEW_CODES = {
@@ -83,7 +84,8 @@ module Legion
         body if body.is_a?(Hash)
       rescue Legion::JSON::ParseError => e
         # Parser messages can include private fragments from the submitted turn.
-        handle_exception(e, level: :warn, operation: 'gaia.route_input')
+        failure = e.class.new('Invalid route JSON').tap { |error| error.set_backtrace(e.backtrace) }
+        handle_exception(failure, level: :warn, operation: 'gaia.route_input')
         nil
       end
 
@@ -217,10 +219,6 @@ module Legion
 
       # Gut may consume structured corrections. Never merge caller-supplied keys
       # into the trusted receipt, its owner, its source IDs, or its authority.
-      def correction_constraint(value:, **)
-        Legion::Gaia::Correction.constraint(value: value)
-      end
-
       def ingest_metadata(body:, **)
         return if !body[:session_continuity_id].nil? && !valid_correlation?(value: body[:session_continuity_id])
 
@@ -231,7 +229,7 @@ module Legion
         metadata.merge!(source_type: :human_direct, salience: Legion::Settings[:gaia][:learning][:route_salience])
         domain = Legion::Gaia::Correction.label(value: input[:domain])
         metadata[:domain] = domain if domain
-        correction = correction_constraint(value: input[:corrected_constraint])
+        correction = Legion::Gaia::Correction.constraint(value: input[:corrected_constraint])
         metadata[:corrected_constraint] = correction if correction
         prediction = Legion::Gaia::PhaseWiring.prediction_claim(request: input[:prediction_request])
         metadata[:prediction_request] = prediction if prediction

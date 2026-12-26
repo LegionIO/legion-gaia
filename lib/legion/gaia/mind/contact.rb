@@ -204,12 +204,12 @@ module Legion
           scope = context[:key]
           queued = queued_interpretation?(interpretation: interpretation, profile: profile, conversation: conversation)
           delivered = delivered_ratings(ratings:, identity:, metadata:, context_key: scope, dialogue:, comment: content)
-          previous = profile.imprint
+          previous = Legion::Gaia::Mind::Experience.imprint_for(state:)
           status = profile.accept(turn: turn, token: token, conversation: conversation, awaiting_review: queued,
                                   received_at: metadata[:received_at])
-          imprint = profile.imprint
+          imprint = Legion::Gaia::Mind::Experience.imprint_for(state:)
           record_contact!(identity:, state:, profile:, token:, metadata:, imprint:)
-          learn_conversation(profile, turn, token, conversation, interpretation, delivered)
+          learn_conversation(profile, turn, token, conversation, interpretation, delivered, imprint:)
           review_contact!(status: status, profile: profile, turn: turn, token: token, interpretation: interpretation)
           answered = profile.partnership.onboard!(identity:, turn:, token:, conversation:, previous:, imprint:,
                                                   reply: metadata[:in_reply_to])

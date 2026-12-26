@@ -29,7 +29,8 @@ module Legion
           return true if current&.session&.active?
           return false if current && !current.session
 
-          starting = Legion::Gaia::Router::Bridge::Attachment.new(nil, Time.now.utc, Concurrent::Map.new)
+          starting = Legion::Gaia::Router::Bridge::Attachment.new(session: nil, started_at: Time.now.utc,
+                                                                  pending: Concurrent::Map.new)
           return false unless @attachment.compare_and_set(current, starting)
 
           begin
@@ -63,7 +64,6 @@ module Legion
         def started?(**)
           @attachment.get&.session&.active? == true
         end
-        alias started started?
 
         def current_session?(session:, **)
           !active_attachment(session).nil?

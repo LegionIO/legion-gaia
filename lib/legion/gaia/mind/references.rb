@@ -33,7 +33,8 @@ module Legion
             next { recorded: false, reason: :project_capacity } unless profile
 
             { recorded: state[:contexts].size > size, success: true, scope: profile.partnership.reference_scope,
-              imprint: profile.imprint, observations: state[:observations], context_key: profile.context[:key] }
+              imprint: Legion::Gaia::Mind::Experience.imprint_for(state:), observations: state[:observations],
+              context_key: profile.context[:key] }
           end
           return { success: false, reason: result[:reason] } unless result[:success]
 

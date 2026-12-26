@@ -1285,6 +1285,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     end
 
     before do
+      install_worker_principal
       allow(turn_jobs).to receive_messages(hosted?: true, available?: true)
       allow(turn_jobs).to receive(:submit) do |operation:, conversation_id:, exchange_id:, **|
         expect(db.in_transaction?).to be(false)

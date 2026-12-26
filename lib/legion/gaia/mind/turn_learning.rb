@@ -18,9 +18,11 @@ module Legion
         class << self
           include Legion::Logging::Helper
 
+          # The host can load Learning without RBAC, but TurnJobs cannot
+          # register an operation without the installation's worker principal.
           def queueable?(frame:, immediate:, **)
             !immediate && !Legion::Settings[:gaia][:learning][:wait_for_interpretation] &&
-              frame.channel_id.to_s == 'api' && frame.metadata[:event_key] &&
+              frame.channel_id.to_s == 'api' && frame.metadata[:event_key] && defined?(Legion::Rbac::Principal) &&
               Legion::Extensions::Agentic::Learning::TurnJobs.hosted?
           end
 
@@ -100,14 +102,6 @@ module Legion
 
         private
 
-        def learning_hosted?
-          Legion::Extensions::Agentic::Learning::TurnJobs.hosted?
-        end
-
-        def learning_job_available?
-          Legion::Extensions::Agentic::Learning::TurnJobs.available?
-        end
-
         def turn_execution(frame:, view:, **)
           mode = if !view.fetch(:reader).eligible?
                    :ineligible
@@ -132,7 +126,7 @@ module Legion
             return Legion::Settings[:gaia][:learning][:understand_conversations] ? :skipped : :disabled
           end
 
-          unless learning_job_available?
+          unless Legion::Extensions::Agentic::Learning::TurnJobs.available?
             log.warn("[gaia] action=interpret_turn status=unavailable exchange_id=#{scope[:exchange_id]}")
             return :unavailable
           end
@@ -179,7 +173,9 @@ module Legion
         def finish_interpretation(active:, subject:, input:, result:, **, &current)
           stale = { success: false, status: :stale }
           with_active_operation(fallback: stale) do
-            next stale unless active.equal?(mind) && understand? && learning_job_available?
+            unless active.equal?(mind) && understand? && Legion::Extensions::Agentic::Learning::TurnJobs.available?
+              next stale
+            end
 
             applied = active.apply_interpretation(**subject, input:, interpretation: result, &current)
             if applied[:recorded] && applied[:history_changed]
@@ -200,7 +196,7 @@ module Legion
 
         def current_interpretation?(active, owner, input, priority: nil, &)
           with_active_operation(fallback: false) do
-            active.equal?(mind) && understand? && learning_job_available? &&
+            active.equal?(mind) && understand? && Legion::Extensions::Agentic::Learning::TurnJobs.available? &&
               active.interpretation_current?(identity: owner, input:, priority:, &)
           end
         end

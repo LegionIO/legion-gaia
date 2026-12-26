@@ -81,6 +81,7 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     end
 
     before do
+      install_worker_principal
       scheduler = Legion::Extensions::Agentic::Learning::TurnJobs
       allow(scheduler).to receive(:hosted?).and_return(true)
       allow(scheduler).to receive(:available?).and_return(true)
@@ -649,8 +650,11 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
         expect(feedback(advisory_id: nil, in_reply_to: 'reply', conversation_id: 'c1'))
           .to include(claimed: false, reason: :ambiguous)
         expect(feedback(advisory_id: nil, exchange_id: 'e1')).to include(claimed: false, reason: :ambiguous)
+        expect { described_class.delivered_goals(identity: 'alice', conversation_id: 'c1', context_key: 'global') }
+          .to raise_error(ArgumentError, /dialogue_scope/)
         expect(described_class.delivered_goals(identity: 'alice', conversation_id: 'c1',
-                                               context_key: 'global', response_id: 'reply')).to be_empty
+                                               context_key: 'global', dialogue_scope: nil,
+                                               response_id: 'reply')).to be_empty
       end
 
       expect(feedback(advisory_id: 'a2', in_reply_to: 'reply')).to include(claimed: true)

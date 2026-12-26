@@ -24,13 +24,19 @@ module Legion
             rows = yield(**bounds)
             next rows unless bounds[:cold_human] && params[:in_reply_to]
 
-            scope = { identity:, conversation_id: params[:conversation_id], context_key: anchor[:scope],
-                      dialogue_scope: state[:history_epoch] || state[:generation], response_id: params[:in_reply_to] }
+            conversation_id = params[:conversation_id]
+            context_key = anchor[:scope]
+            dialogue_scope = state[:history_epoch] || state[:generation]
+            response_id = params[:in_reply_to]
             case rows
             in [{ role: :assistant, content: String => reply, **nil }]
-              copied = Legion::Gaia::ResponseAttribution.replay_comparison(**scope, reply:, limit: bounds[:max_bytes],
-                                                                                    comment: frame.content)
-            in [] if language[:max_recent_messages] >= 2 && Legion::Gaia::ResponseAttribution.needs_rendered_pair?(**scope)
+              copied = Legion::Gaia::ResponseAttribution.replay_comparison(
+                identity:, conversation_id:, context_key:, dialogue_scope:, response_id:, reply:,
+                limit: bounds[:max_bytes], comment: frame.content
+              )
+            in [] if language[:max_recent_messages] >= 2 && Legion::Gaia::ResponseAttribution.needs_rendered_pair?(
+              identity:, conversation_id:, context_key:, dialogue_scope:, response_id:
+            )
               pair = yield(max_messages: 2, max_bytes: bounds[:max_bytes])
               copied = rendered_pair_echo(pair:, state:, thread:, params:, anchor:, bytes: bounds[:max_bytes],
                                           comment: frame.content)

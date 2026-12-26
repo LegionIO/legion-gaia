@@ -9,7 +9,7 @@ module Legion
       # An independently approved correction can supersede a literal
       # choice from an earlier clause. Never carry the quote into the contact.
       module ReviewedChoice
-        include Legion::Logging::Helper
+        extend Legion::Logging::Helper
 
         def self.read(view:, review:, proof:, **)
           turn = view.fetch(:reader).reviewed(result: proof, include_task_source: true)

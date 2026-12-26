@@ -13,7 +13,7 @@ module Legion
         @adapters = Concurrent::Map.new
       end
 
-      def register(plugin = nil, adapter: plugin, **)
+      def register(adapter:, **)
         channel = adapter.channel_id
         @adapters[channel] = adapter
         log.info("Channel registered channel=#{channel} adapter=#{adapter.class}")
@@ -43,7 +43,7 @@ module Legion
         @adapters.size
       end
 
-      def deliver(frame = nil, output_frame: frame, expected_adapter: nil, expected_reference: nil, **)
+      def deliver(output_frame:, expected_adapter: nil, expected_reference: nil, **)
         started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond)
         channel = output_frame.channel_id
         context = { conv_id: output_frame.metadata[:conversation_id], exchange_id: output_frame.metadata[:exchange_id] }
@@ -61,7 +61,7 @@ module Legion
 
         result = deliver_to_adapter(adapter, output_frame, expected_reference: expected_reference)
         delivery = normalize_delivery_result(result: result, channel_id: channel)
-        if expected_reference && channel.to_s == 'teams'
+        if channel.to_s == 'teams' && (expected_reference || (result.is_a?(Hash) && result.key?(:status)))
           delivery = teams_confirmation(result: result, delivery: delivery)
         end
         elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC, :float_millisecond) - started
@@ -112,9 +112,12 @@ module Legion
           target[:conversation_id] = conversation_id
         end
 
-        if expected_reference && !adapter.equal?(adapter_for(output_frame.channel_id))
-          return { delivered: false, reason: :binding_changed }
+        return { delivered: false, reason: :adapter_stopped } unless adapter.started?
+        unless adapter.equal?(adapter_for(output_frame.channel_id))
+          return { delivered: false,
+                   reason: :binding_changed }
         end
+
         if Legion::Gaia::ChannelAdapter.keyword_argument?(callable: delivery, name: :rendered_content)
           return delivery.call(rendered_content: rendered, **target)
         end
@@ -136,19 +139,23 @@ module Legion
       def teams_confirmation(result:, delivery:)
         return delivery unless delivery[:delivered]
 
-        if result.is_a?(Hash) && %w[200 201].include?(result[:status].to_s)
-          body = result[:result]
-          if body.is_a?(Hash) && !body[:error] && !body['error']
-            identifiers = body.slice(:id, 'id').values.uniq
-            id = identifiers.first
-            if identifiers.size == 1 && id.is_a?(String) && id.valid_encoding? &&
-               id.bytesize.between?(1, 256) && id.strip == id && !id.match?(/[[:cntrl:]]/)
-              return delivery.merge(response_id: id)
-            end
-          end
-        end
+        id = teams_activity_id(result:) if result.is_a?(Hash) && %w[200 201].include?(result[:status].to_s)
+        return { delivered: false, channel_id: :teams, reason: :unconfirmed_delivery } unless id
 
-        { delivered: false, channel_id: :teams, reason: :unconfirmed_delivery }
+        delivery.except(:message_id, :ts, :id).merge(response_id: id)
+      end
+
+      def teams_activity_id(result:)
+        body = result[:result]
+        return unless body.is_a?(Hash) && !body[:error] && !body['error']
+
+        id = body.fetch(:id) { body['id'] }
+        return unless id.is_a?(String) && id.valid_encoding? && id.bytesize.between?(1, 256)
+        return unless id.strip == id && !id.match?(/[[:cntrl:]]/)
+        return unless body.fetch('id', id) == id
+        return unless %i[response_id message_id ts id].all? { |key| result.fetch(key, id) == id }
+
+        id
       end
 
       # A router may consume its single-use reply only after the adapter

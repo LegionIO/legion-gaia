@@ -18,6 +18,7 @@ RSpec.describe Legion::Gaia, 'evidence shared by literal and reviewed readings' 
   end
 
   before do
+    install_worker_principal
     allow(turn_jobs).to receive_messages(hosted?: false, available?: true)
     allow(turn_jobs).to receive(:submit) do |operation:, **|
       jobs << operation

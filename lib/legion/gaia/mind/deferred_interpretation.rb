@@ -127,22 +127,22 @@ module Legion
 
           profile = Legion::Gaia::Mind::Experience.new(store: @store, state:, key: context[:key], references:)
           key = input.fetch(:interpretation_key)
-          origin = { state:, profile:, key:, token: input[:event_id], observations: input[:observations] }
+          token, observations = input.values_at(:event_id, :observations)
           # interpretation_context already checked the latest input in this
           # conversation. A neutral turn in another thread leaves the proof intact.
-          return [profile, :current] if interpretation_revision(**origin) == input[:interpretation_revision]
+          current = interpretation_revision(state:, profile:, key:, token:, observations:)
+          return [profile, :current] if current == input[:interpretation_revision]
 
           # A review prepared on an empty knowledge base can coexist with
           # independent first assertions. Everything else in both the prepared
           # and committed revisions must still match, including the dialogue.
-          return unless key[:signals] == [] && key[:preferences] == []
-          return unless concurrent_contacts?(context: context)
+          return unless key[:signals] == [] && key[:preferences] == [] && concurrent_contacts?(context:)
 
           empty = profile.partnership.revision(knowledge: nil)
           return unless empty == key[:revision]
-          return unless interpretation_revision(**origin, revision: empty) == input[:interpretation_revision]
 
-          [profile, :independent]
+          prior = interpretation_revision(state:, profile:, key:, token:, observations:, revision: empty)
+          [profile, :independent] if prior == input[:interpretation_revision]
         end
 
         def concurrent_contacts?(context:)
@@ -197,11 +197,11 @@ module Legion
         # Admission counted one fallback. Only a complete interpretation can
         # move it to the interpreted count. A late result cannot replace the
         # status of a newer contact in this project.
-        def record_interpretation!(profile:, token:, key:, result:, mode:, **)
+        def record_interpretation!(state:, profile:, token:, key:, result:, mode:, **)
           complete = result[:status] == :interpreted
           applied = { recorded: true, evidence_changes: [] }
           if complete || result.dig(:turn, :concepts)&.any?
-            applied = learn_interpretation(profile:, token:, key:, insights: result[:turn], mode:, complete:)
+            applied = learn_interpretation(state:, profile:, token:, key:, insights: result[:turn], mode:, complete:)
             return applied unless applied[:recorded]
           end
 
@@ -220,9 +220,9 @@ module Legion
           applied
         end
 
-        def learn_interpretation(profile:, token:, key:, insights:, mode:, complete:, **)
+        def learn_interpretation(state:, profile:, token:, key:, insights:, mode:, complete:, **)
           context = profile.context
-          turn = reviewed_additions(profile: profile, key: key, insights: insights, mode: mode, token: token)
+          turn = reviewed_additions(profile:, key:, insights:, mode:, token:)
           return { recorded: false, reason: :invalid_interpretation } unless turn
 
           prior = context[:knowledge]
@@ -237,15 +237,16 @@ module Legion
           evidence = profile.partner_evidence
           forecast = key[:forecast] if mode == :current && complete
           if complete
-            profile.apply_choices(turn: turn, token: token, offset: key[:signals].size,
+            profile.apply_choices(turn:, token:, offset: key[:signals].size,
                                   forecast: (forecast unless forecast&.dig(:delimited)))
           end
           # A late priority can update the agenda only. Never replay a newer
           # contact's memory, forecast or reply through the original input.
           unless mode == :priority
-            profile.partnership.learn(turn:, conversation: key[:conversation], token:, imprint: profile.imprint)
+            imprint = Legion::Gaia::Mind::Experience.imprint_for(state:)
+            profile.partnership.learn(turn:, conversation: key[:conversation], token:, imprint:)
           end
-          if mode == :independent && !retained_evidence?(prior: prior, current: context[:knowledge],
+          if mode == :independent && !retained_evidence?(prior:, current: context[:knowledge],
                                                          additions: insights[:concepts].size)
             return { recorded: false, reason: :stale_interpretation }
           end

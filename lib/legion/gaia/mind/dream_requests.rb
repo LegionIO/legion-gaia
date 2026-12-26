@@ -90,13 +90,14 @@ module Legion
           scheduler = Legion::Extensions::Tick::Helpers::Heartbeat
           return { reason: :scheduler_unavailable } unless scheduler.ready_for_dream?(operation: operation)
 
-          scope = { identity: identity, context_key: context_key }
-          @registry.restore_idle_context!(clock: clock, **scope)
-          host = @registry.tick_host_for(**scope)
+          @registry.restore_idle_context!(clock:, identity:, context_key:)
+          host = @registry.tick_host_for(identity:, context_key:)
           return { reason: :stale_dream } unless host && host.idle_clock == clock
 
           target = host.idle_transition
-          return requested_tick(scope: scope, target: target) if target[:due] && target[:mode] == :dormant_active
+          if target[:due] && target[:mode] == :dormant_active
+            return requested_tick(scope: { identity:, context_key: }, target:)
+          end
 
           { reason: :transition_pending, next_due_at: next_due_at }
         end

@@ -124,7 +124,7 @@ module Legion
         def reference_candidate(turn:)
           return unless @context[:pursuit]
 
-          goal = initiative.goals.find { |entry| entry[:status] == 'active' && !paused?(entry) }
+          goal = initiative.goals.find { |entry| entry[:status] == 'active' && !initiative.paused?(goal: entry) }
           return unless goal && goal[:need_id] != @context.dig(:reference_choice, :fact_id)
 
           # Unrelated needs do not compete for a question about an approved

@@ -30,7 +30,7 @@ module Legion
           super { @worker_routing.clear! }
         end
 
-        def route_inbound(frame = nil, input_frame: frame, **)
+        def route_inbound(input_frame:, **)
           attachment = active_attachment
           return unrouted(:not_started) unless attachment
           return unrouted(:invalid_frame) unless valid_input?(input_frame)
@@ -60,7 +60,7 @@ module Legion
 
         # Only the active Mesh attachment can return a reply. Recheck the
         # binding and use the destination captured by this router at ingress.
-        def route_outbound(message = nil, payload: message, session: nil, **)
+        def route_outbound(payload:, session: nil, **)
           return rejected(:not_started) unless started?
 
           attachment = active_attachment(session)

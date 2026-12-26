@@ -59,7 +59,7 @@ module Legion
         session
       end
 
-      def touch(id = nil, session_id: id, channel_id: nil, **)
+      def touch(session_id:, channel_id: nil, **)
         updated = @mutex.synchronize do
           session = @sessions[session_id]
           next unless session
@@ -81,13 +81,11 @@ module Legion
         updated
       end
 
-      def session(id = nil, session_id: id, **)
+      def session(session_id:, **)
         @mutex.synchronize { @sessions[session_id] }
       end
 
-      alias get session
-
-      def remove(id = nil, session_id: id, **)
+      def remove(session_id:, **)
         removed = @mutex.synchronize { remove_unlocked(session_id) }
         log.info("Session removed session_id=#{removed.id}") if removed
         removed

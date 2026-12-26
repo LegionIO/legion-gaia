@@ -133,7 +133,9 @@ module Legion
           records = screen_sources(records: records, requested: check_sources ? nil : [])
           { concepts: mark_pending(evidence[:facts]), hypotheses: mark_pending(evidence[:hypotheses]),
             pursuits: mark_pending(records), understanding: @context[:understanding],
-            selected_pursuit: records.find { |record| record[:status] == 'active' && !paused?(record) } }
+            selected_pursuit: records.find do |record|
+              record[:status] == 'active' && !initiative.paused?(goal: record)
+            end }
         end
 
         # Memory resolves competing values and applies its confidence and

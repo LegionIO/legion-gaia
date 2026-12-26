@@ -37,7 +37,7 @@ RSpec.describe Legion::Gaia, 'Mind Growth verification' do
   def demonstrate
     frame = Legion::Gaia::InputFrame.new(content: 'Worker ready', channel_id: :cli,
                                          metadata: { source_type: :ambient, salience: 1.0 })
-    expect(described_class.ingest(frame)).to include(status: :signal_only)
+    expect(described_class.ingest(input_frame: frame)).to include(status: :signal_only)
     expect(described_class.heartbeat.dig(:results, :sensory_processing)).to include(status: :completed)
   end
 

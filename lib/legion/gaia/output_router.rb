@@ -30,7 +30,7 @@ module Legion
         @channel_registry.adapter_for(output_frame.channel_id)&.started? == true
       end
 
-      def route(frame = nil, output_frame: frame, queue_delay: true, **)
+      def route(output_frame:, queue_delay: true, **)
         log.debug("Output route frame=#{output_frame.id} channel=#{output_frame.channel_id} queue_delay=#{queue_delay}",
                   conv_id: output_frame.metadata[:conversation_id], exchange_id: output_frame.metadata[:exchange_id])
         failure = refusal(frame: output_frame)
@@ -66,7 +66,7 @@ module Legion
         end
       end
 
-      def route_to(frame = nil, channel_id:, output_frame: frame, **)
+      def route_to(channel_id:, output_frame:, **)
         if output_frame.metadata[:identity] && channel_id != output_frame.channel_id
           return withheld(:channel_mismatch, frame: output_frame)
         end
@@ -121,7 +121,7 @@ module Legion
       end
 
       def refusal(frame:, entry: nil)
-        return :retired if @notification_gate&.retired?
+        return :retired if @notification_gate&.delay_queue&.retired?
         return :expired if entry && @notification_gate.delay_queue.expired?(entry: entry)
         if (entry || frame.in_reply_to) && (frame.metadata[:proactive] || frame.metadata[:target_user])
           return :no_outreach_grant
