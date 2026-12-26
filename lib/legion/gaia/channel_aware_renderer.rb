@@ -1,46 +1,47 @@
 # frozen_string_literal: true
 
+require 'legion/gaia/settings'
+require 'legion/logging/helper'
+
 module Legion
   module Gaia
     class ChannelAwareRenderer
-      DEFAULTS = {
-        cli: { max_length: nil, detail_level: :full },
-        teams_desktop: { max_length: 4000, detail_level: :moderate },
-        teams_mobile: { max_length: 500, detail_level: :concise },
-        slack: { max_length: 3000, detail_level: :moderate },
-        voice: { max_length: 200, detail_level: :terse }
-      }.freeze
+      include Legion::Logging::Helper
 
-      def initialize(settings: {})
-        @settings = settings
+      def initialize(settings: {}, **)
+        # Only explicit constructor options belong to this renderer. Resolve
+        # everything else from the active profile when the frame is delivered.
+        @overrides = settings.fetch(:output, {}).dup.freeze
       end
 
-      def render(output_frame)
-        profile = resolve_profile(output_frame)
-        max_length = profile[:max_length]
+      def render(output_frame:, **)
+        key = length_key(output_frame)
+        return output_frame unless key
 
-        return output_frame unless max_length
-
+        output = Legion::Settings[:gaia][:output]
+        max_length = @overrides.fetch(key, output.fetch(key))
         content = output_frame.content.to_s
         return output_frame if content.length <= max_length
 
-        truncate_frame(output_frame, content, max_length)
+        mobile_max = @overrides.fetch(:mobile_max_length, output[:mobile_max_length])
+        suggest = @overrides.fetch(:suggest_channel_switch, output[:suggest_channel_switch])
+        suggestion = transition_suggestion(output_frame) if suggest && content.length > mobile_max
+        truncate_frame(output_frame, content, max_length, suggestion)
       end
 
       private
 
-      def truncate_frame(output_frame, content, max_length)
-        should_suggest = suggest_switch?(output_frame, content.length)
-        suggestion = should_suggest ? transition_suggestion(output_frame) : nil
+      def truncate_frame(output_frame, content, max_length, suggestion)
+        suggestion = nil if suggestion && suggestion.length + 2 >= max_length
         suffix = suggestion ? "\n\n#{suggestion}" : ''
         truncated_content = content[0, max_length - suffix.length] + suffix
 
         hints = output_frame.channel_hints.merge(
           truncated: true, original_length: content.length,
-          suggest_channel_switch: should_suggest, transition_suggestion: suggestion
+          suggest_channel_switch: !suggestion.nil?, transition_suggestion: suggestion
         )
 
-        OutputFrame.new(
+        Legion::Gaia::OutputFrame.new(
           content: truncated_content, channel_id: output_frame.channel_id,
           id: output_frame.id, in_reply_to: output_frame.in_reply_to,
           content_type: output_frame.content_type,
@@ -50,27 +51,18 @@ module Legion
         )
       end
 
-      def resolve_profile(output_frame)
-        channel_id = output_frame.channel_id
-        device = output_frame.metadata[:device_context]
-
-        profile_key = if device == :mobile
-                        :"#{channel_id}_mobile"
-                      elsif device == :desktop
-                        :"#{channel_id}_desktop"
-                      else
-                        channel_id
-                      end
-
-        DEFAULTS[profile_key] || DEFAULTS[channel_id] || DEFAULTS[:cli]
-      end
-
-      def suggest_switch?(output_frame, original_length)
-        return false if output_frame.channel_id == :cli
-
-        mobile_max = @settings.dig(:output, :mobile_max_length) || 500
-        suggest = @settings.dig(:output, :suggest_channel_switch)
-        suggest != false && original_length > mobile_max
+      def length_key(frame)
+        case frame.channel_id
+        when :teams
+          case frame.metadata[:device_context]
+          when :mobile then :mobile_max_length
+          when :desktop then :teams_desktop_max_length
+          end
+        when :teams_mobile then :mobile_max_length
+        when :teams_desktop then :teams_desktop_max_length
+        when :slack then :slack_max_length
+        when :voice then :voice_max_length
+        end
       end
 
       def transition_suggestion(output_frame)

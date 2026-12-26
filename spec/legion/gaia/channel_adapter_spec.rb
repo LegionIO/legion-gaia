@@ -35,38 +35,38 @@ RSpec.describe Legion::Gaia::ChannelAdapter do
 
   describe 'abstract methods' do
     it 'raises NotImplementedError for translate_inbound' do
-      expect { adapter.translate_inbound('input') }.to raise_error(NotImplementedError)
+      expect { adapter.translate_inbound(raw_input: 'input') }.to raise_error(NotImplementedError)
     end
 
     it 'raises NotImplementedError for translate_outbound' do
       frame = Legion::Gaia::OutputFrame.new(content: 'x', channel_id: :test)
-      expect { adapter.translate_outbound(frame) }.to raise_error(NotImplementedError)
+      expect { adapter.translate_outbound(output_frame: frame) }.to raise_error(NotImplementedError)
     end
 
     it 'raises NotImplementedError for deliver' do
       frame = Legion::Gaia::OutputFrame.new(content: 'x', channel_id: :test)
-      expect { adapter.deliver(frame) }.to raise_error(NotImplementedError)
+      expect { adapter.deliver(rendered_content: frame) }.to raise_error(NotImplementedError)
     end
   end
 
   describe '#build_intent_metadata' do
     it 'adds interaction_intent to metadata' do
-      metadata = adapter.send(:build_intent_metadata, 'what do you think about this?')
+      metadata = adapter.send(:build_intent_metadata, content: 'what do you think about this?')
       expect(metadata[:interaction_intent]).to eq(:seeking_advice)
     end
 
     it 'adds direct_engage flag' do
-      metadata = adapter.send(:build_intent_metadata, 'gaia help me')
+      metadata = adapter.send(:build_intent_metadata, content: 'gaia help me')
       expect(metadata[:direct_engage]).to be true
     end
 
     it 'preserves direct_address for backward compat' do
-      metadata = adapter.send(:build_intent_metadata, 'hey gaia')
+      metadata = adapter.send(:build_intent_metadata, content: 'hey gaia')
       expect(metadata[:direct_address]).to be true
     end
 
     it 'handles nil content' do
-      metadata = adapter.send(:build_intent_metadata, nil)
+      metadata = adapter.send(:build_intent_metadata, content: nil)
       expect(metadata[:interaction_intent]).to eq(:casual)
     end
   end

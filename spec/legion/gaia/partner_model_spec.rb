@@ -65,6 +65,17 @@ RSpec.describe Legion::Gaia::PartnerModel do
     expect(other.map { |slot| slot[:source_id] }).to eq(['old'])
   end
 
+  it 'screens old corrections before ranking and retains only verified presentation fields' do
+    blocked = 'C' * 64
+    rows = [trace(id: 'raw', domain_tags: %w[partner:alice correction],
+                  content: { domain: 'tone', corrected_constraint: blocked }),
+            trace(id: 'mixed', domain_tags: %w[partner:alice correction],
+                  content: { domain: 'length', corrected_constraint: { max_tokens: 140, tone: { nested: blocked } } })]
+    result = described_class.build(identity: identity, traces: rows, preferences: [], synapses: [])
+    expect(result).to contain_exactly(hash_including(domain: 'length', content: { max_tokens: 140 }))
+    expect(Legion::JSON.dump(result)).not_to include(blocked)
+  end
+
   it 'does not turn generic negative feedback into an invented replacement preference' do
     correction = trace(id: 'negative', domain_tags: ['partner:alice', 'correction'],
                        content: { correction_type: 'explicit_negative_feedback', domain: 'tone' })
@@ -84,16 +95,56 @@ RSpec.describe Legion::Gaia::PartnerModel do
     end
     result = described_class.build(identity: identity, synapses: candidates)
     expect(result.map { |slot| slot[:source_id] }).to eq(%w[s9 s8 s7 s6 s5 s4 s3])
-    allow(Legion::Gaia).to receive(:settings).and_return(partner_model: { max_slots: 3 })
-    expect(described_class.build(identity: identity, synapses: candidates).map do |slot|
-      slot[:source_id]
-    end).to eq(%w[s9 s8 s7])
+    Legion::Settings.with_overlay(gaia: { partner_model: { max_slots: 3 } }) do
+      result = described_class.build(identity: identity, synapses: candidates)
+      expect(result.map { |slot| slot[:source_id] }).to eq(%w[s9 s8 s7])
+    end
+  end
+
+  it 'applies the configured preference weights to the available working-memory slots' do
+    preferences = [
+      { identity: identity, domain: 'tone', source: 'observation', content: 'friendly' },
+      { identity: identity, domain: 'format', source: 'observation', content: 'text' }
+    ]
+    policy = { max_candidates: 1, source_confidence: { observation: 0.25 } }
+    Legion::Settings.with_overlay(gaia: { partner_model: policy }) do
+      expect(described_class.preference_candidates(preferences: preferences, identity: identity))
+        .to contain_exactly(hash_including(domain: 'tone', strength: 0.25))
+    end
+  end
+
+  it 'limits each candidate source before ranking and honors zero available slots' do
+    candidates = [synapse(id: 'one', domain: 'tone'), synapse(id: 'two', domain: 'code')]
+    memories = [trace(id: 'three', domain: 'brevity'), trace(id: 'four', domain: 'detail')]
+    selected = lambda do
+      described_class.build(identity: identity, synapses: candidates, traces: memories).map { |row| row[:source_id] }
+    end
+    Legion::Settings.with_overlay(gaia: { partner_model: { max_candidates: 1 } }) do
+      expect(selected.call).to contain_exactly('one', 'three')
+      Legion::Settings.with_overlay(gaia: { partner_model: { max_slots: 0 } }) { expect(selected.call).to be_empty }
+    end
+    expect(selected.call).to contain_exactly('one', 'two', 'three', 'four')
+  end
+
+  it 'does not lose a correction veto when the ranking window is narrower than the correction index' do
+    corrections = [
+      trace(id: 'first', domain_tags: %w[partner:alice correction],
+            content: { feedback_id: 'first', domain: 'format', corrected_constraint: { format: 'text' } }),
+      trace(id: 'second', domain_tags: %w[partner:alice correction],
+            content: { feedback_id: 'second', domain: 'tone', applied_synapse_ids: ['rejected'] })
+    ]
+    allow(Legion::Gaia::ResponseAttribution).to receive(:corrections_for).and_return(corrections)
+    Legion::Settings.with_overlay(gaia: { partner_model: { max_candidates: 1 } }) do
+      result = described_class.build(identity: identity, synapses: [synapse(id: 'rejected')])
+      expect(result.map { |row| row[:source_id] }).to eq(['first'])
+    end
   end
 
   it 'does not let a setting bypass the working-memory hard bound' do
-    allow(Legion::Gaia).to receive(:settings).and_return(partner_model: { max_slots: 1000 })
     candidates = 20.times.map { |index| synapse(id: "s#{index}", domain: "d#{index}") }
-    expect(described_class.build(identity: identity, synapses: candidates).size).to eq(7)
+    Legion::Settings.with_overlay(gaia: { partner_model: { max_slots: 1000 } }) do
+      expect(described_class.build(identity: identity, synapses: candidates).size).to eq(7)
+    end
   end
 
   it 'discloses observe-only evidence without injecting it into working memory' do
@@ -111,11 +162,8 @@ RSpec.describe Legion::Gaia::PartnerModel do
     let(:calibration) { double('live alice calibration') }
 
     before do
-      constants = Module.new
-      constants.const_set(:NEUTRAL_SCORE, 0.5)
-      constants.const_set(:SUPPRESSION_THRESHOLD, 0.4)
-      stub_const('Legion::Extensions::Agentic::Social::Calibration::Helpers::Constants', constants)
-      allow(calibration).to receive(:calibration_weights).with(identity: identity) {
+      allow(Legion::Gaia).to receive(:agent_id).and_return('instance-a')
+      allow(calibration).to receive(:calibration_weights).with(identity: identity, agent_id: 'instance-a') {
         { success: true, weights: weights.dup }
       }
       allow(Legion::Gaia).to receive(:calibration_runner_for).with(identity: identity,
@@ -137,6 +185,16 @@ RSpec.describe Legion::Gaia::PartnerModel do
       expect(described_class.build(identity: 'bob', synapses: others).map do |slot|
         slot[:source_id]
       end).to eq(%w[tone brief])
+    end
+
+    it 'delegates suppression to the live Social calibration policy' do
+      candidates = [synapse(id: 'tone', confidence: 0.9)]
+      expect(described_class.build(identity: identity, synapses: candidates).size).to eq(1)
+      policy = { agentic: { social: { calibration: { suppression_threshold: 0.45 } } } }
+      Legion::Settings.with_overlay(extensions: policy) do
+        expect(described_class.build(identity: identity, synapses: candidates)).to be_empty
+      end
+      expect(described_class.build(identity: identity, synapses: candidates).size).to eq(1)
     end
 
     it 'never lets calibration suppress an explicit preference, correction, or factual memory' do

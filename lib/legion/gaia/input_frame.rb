@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require 'securerandom'
+require 'legion/apollo/helpers/gaia_state'
+require 'legion/gaia/correction'
+require 'legion/logging/helper'
 
 module Legion
   module Gaia
@@ -19,6 +22,8 @@ module Legion
       :received_at,
       :principal_id
     ) do
+      include Legion::Logging::Helper
+
       def initialize( # rubocop:disable Metrics/ParameterLists
         content:,
         channel_id:,
@@ -32,15 +37,16 @@ module Legion
         received_at: Time.now.utc,
         principal_id: nil
       )
+        metadata = Legion::Gaia::Correction.screened(payload: metadata)
         super
       end
 
       def text?
-        content_type == :text
+        [:text, 'text'].include?(content_type)
       end
 
       def human_direct?
-        metadata[:source_type] == :human_direct
+        [:human_direct, 'human_direct'].include?(metadata[:source_type])
       end
 
       def salience
@@ -51,9 +57,19 @@ module Legion
         principal_id || auth_context&.dig(:principal_id)
       end
 
-      def authenticated_identity
+      # Native channel adapters bind their user to a tenant or workspace.
+      # Elsewhere a display identity alone cannot identify the speaker.
+      def bound_human?(identity:, **)
+        return false unless identity && (resolved_principal_id || %w[teams slack].include?(channel_id.to_s))
+
+        kind = auth_context&.dig(:type) || auth_context&.dig(:principal_type)
+        kind.nil? || kind.to_s == 'human'
+      end
+
+      def authenticated_identity(**)
         context = auth_context || {}
-        explicit = resolved_principal_id || context[:identity]
+        native = %w[teams slack].include?(channel_id.to_s)
+        explicit = resolved_principal_id || (context[:identity] unless native)
         return explicit unless explicit.to_s.strip.empty?
 
         case channel_id.to_s
@@ -69,7 +85,7 @@ module Legion
         "#{channel_id}:#{scope}:#{user}"
       end
 
-      def to_signal
+      def to_signal(**)
         identity = authenticated_identity
         prediction = metadata[:prediction_request]
         signal_metadata = if prediction.is_a?(Hash) && identity
@@ -79,7 +95,8 @@ module Legion
                           end
         {
           value: content,
-          source_type: metadata[:source_type] || :ambient,
+          source_type: human_direct? ? :human_direct : metadata[:source_type] || :ambient,
+          private: private_input?,
           salience: salience,
           channel_id: channel_id,
           frame_id: id,
@@ -91,6 +108,14 @@ module Legion
           session_continuity_id: session_continuity_id,
           metadata: signal_metadata
         }
+      end
+
+      private
+
+      def private_input?
+        metadata[:private] == true || metadata[:incognito] == true ||
+          %w[team private local].include?(metadata[:access_scope].to_s.downcase) ||
+          Legion::Apollo::Helpers::GaiaState.restricted?(payload: metadata)
       end
     end
   end

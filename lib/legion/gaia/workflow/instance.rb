@@ -60,10 +60,13 @@ module Legion
         def transition(to_state, strict: false, **ctx)
           transition!(to_state, **ctx)
           true
-        rescue GuardRejected, CheckpointBlocked, UnknownState, InvalidTransition => e
-          raise if strict && (e.is_a?(UnknownState) || e.is_a?(InvalidTransition))
+        rescue Legion::Gaia::Workflow::GuardRejected, Legion::Gaia::Workflow::CheckpointBlocked,
+               Legion::Gaia::Workflow::UnknownState, Legion::Gaia::Workflow::InvalidTransition => e
+          if strict && (e.is_a?(Legion::Gaia::Workflow::UnknownState) || e.is_a?(Legion::Gaia::Workflow::InvalidTransition))
+            raise
+          end
 
-          handle_exception(e, level: :debug, operation: 'gaia.workflow.instance.transition',
+          handle_exception(e, level: :warn, operation: 'gaia.workflow.instance.transition',
                               workflow: definition.name, to_state: to_state)
           false
         end
@@ -119,7 +122,7 @@ module Legion
         private
 
         def perform_transition!(to_state, ctx)
-          raise NotInitialized unless current_state
+          raise Legion::Gaia::Workflow::NotInitialized unless current_state
 
           validate_target_state!(to_state)
           transition_entry = find_transition!(to_state)
@@ -133,12 +136,12 @@ module Legion
         end
 
         def validate_target_state!(to_state)
-          raise UnknownState, to_state unless definition.known_state?(to_state)
+          raise Legion::Gaia::Workflow::UnknownState, to_state unless definition.known_state?(to_state)
         end
 
         def find_transition!(to_state)
           entry = definition.transitions_from(current_state).find { |t| t[:to] == to_state }
-          raise InvalidTransition.new(current_state, to_state) unless entry
+          raise Legion::Gaia::Workflow::InvalidTransition.new(current_state, to_state) unless entry
 
           entry
         end
@@ -148,12 +151,14 @@ module Legion
           return unless guard
           return if guard.call(ctx)
 
-          raise GuardRejected.new(current_state, transition_entry[:to], transition_entry[:guard_name])
+          raise Legion::Gaia::Workflow::GuardRejected.new(
+            current_state, transition_entry[:to], transition_entry[:guard_name]
+          )
         end
 
         def evaluate_exit_checkpoints!(ctx)
           definition.checkpoints_for(current_state).each do |cp|
-            raise CheckpointBlocked.new(current_state, cp.name) unless cp.satisfied?(ctx)
+            raise Legion::Gaia::Workflow::CheckpointBlocked.new(current_state, cp.name) unless cp.satisfied?(ctx)
           end
         end
 

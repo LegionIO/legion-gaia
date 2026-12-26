@@ -46,14 +46,16 @@ RSpec.describe 'GAIA Teams auth nudge' do
   end
 
   describe '.teams_channel_enabled?' do
-    it 'returns false when settings are nil' do
-      allow(Legion::Gaia).to receive(:settings).and_return(nil)
-      expect(Legion::Gaia.send(:teams_channel_enabled?)).to be false
+    it 'returns false when the operator does not configure Teams' do
+      Legion::Settings.with_overlay(gaia: { channels: Legion::Gaia::Settings.default_channels }) do
+        expect(Legion::Gaia.send(:teams_channel_enabled?)).to be false
+      end
     end
 
     it 'returns true when teams channel is enabled' do
-      allow(Legion::Gaia).to receive(:settings).and_return({ channels: { teams: { enabled: true } } })
-      expect(Legion::Gaia.send(:teams_channel_enabled?)).to be true
+      Legion::Settings.with_overlay(gaia: { channels: { teams: { enabled: true } } }) do
+        expect(Legion::Gaia.send(:teams_channel_enabled?)).to be true
+      end
     end
   end
 

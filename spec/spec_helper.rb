@@ -3,7 +3,8 @@
 require 'bundler/setup'
 require 'legion/logging'
 require 'legion/settings'
-Legion::Logging.setup(log_file: '/dev/null', level: 'fatal')
+# A queued exception from one example must never hit a later example's mock.
+Legion::Logging.setup(log_file: File::NULL, level: 'fatal', async: false)
 Legion::Settings.load
 
 require 'legion/gaia'

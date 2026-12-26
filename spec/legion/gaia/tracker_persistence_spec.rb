@@ -13,19 +13,23 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
   let(:behavior) { Legion::Gaia::BehavioralSynapse }
 
   before do
+    allow(Legion::Gaia).to receive(:agent_id).and_return('agent-one')
     local_db = db
     stub_const('Legion::Data::Local', Module.new do
-      define_singleton_method(:connected?) { true }
-      define_singleton_method(:connection) { local_db }
+      define_singleton_method(:connected?) { |**| true }
+      define_singleton_method(:connection) { |**| local_db }
       define_singleton_method(:register_migrations) { |**_| nil }
     end)
-    Sequel::Migrator.run(db, store::MIGRATION_PATH)
+    Sequel::Migrator.run(db, Legion::Apollo::Local::MIGRATION_PATH)
     store.start
     described_class.reset!
     bonds.reset!
     behavior.reset!
-    described_class.register_tracker(:bond, tracker: Legion::Gaia::BondTracker, tags: bonds::TO_APOLLO_TAGS)
-    described_class.register_tracker(:behavior, tracker: behavior::Tracker.new, tags: behavior::TO_APOLLO_TAGS)
+    Legion::Gaia::ResponseAttribution.reset!
+    described_class.register_tracker(name: :bond, tracker: Legion::Gaia::BondTracker,
+                                     tags: Legion::Gaia::BondRegistry::TO_APOLLO_TAGS)
+    described_class.register_tracker(name: :behavior, tracker: Legion::Gaia::BehavioralSynapse::Tracker.new,
+                                     tags: Legion::Gaia::BehavioralSynapse::TO_APOLLO_TAGS)
   end
 
   after do
@@ -33,18 +37,206 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     described_class.reset!
     bonds.reset!
     behavior.reset!
+    Legion::Gaia::ResponseAttribution.reset!
     db.disconnect
+  end
+
+  def switch_agent(agent_id:, **)
+    allow(Legion::Gaia).to receive(:agent_id).and_return(agent_id)
+    bonds.reset!
+    behavior.reset!
+    Legion::Gaia::ResponseAttribution.reset!
+    expect(described_class.hydrate_all(store: store)).to be true
+  end
+
+  def record_state(directive:, **)
+    bonds.register(identity: 'shared', bond: :partner, strength: 0.8)
+    behavior.crystallize(identity: 'shared', domain: 'format', directive: directive, origin: 'explicit')
+    expect(described_class.flush_all(store: store)).to be true
+  end
+
+  def during_bond_write
+    entered = Queue.new
+    resume = Queue.new
+    bonds.register(identity: 'shared', bond: :partner, strength: 0.7)
+    allow(store).to receive(:write_entry).and_wrap_original do |original, **args|
+      if args[:tags].include?('bond')
+        entered << true
+        raise 'bond write was never released' unless resume.pop(timeout: 5)
+      end
+      original.call(**args)
+    end
+    writer = Thread.new { described_class.flush_tracker(tracker: Legion::Gaia::BondTracker, store: store) }
+    begin
+      expect(entered.pop(timeout: 2)).to be(true)
+      yield
+    ensure
+      resume << true
+      writer.join
+      allow(store).to receive(:write_entry).and_call_original
+    end
+    writer.value
+  end
+
+  it 'lets the same owner update and persist independent state while a bond snapshot is in flight' do
+    written = during_bond_write do
+      bonds.reinforce(identity: 'shared')
+      behavior.crystallize(identity: 'shared', domain: 'format', directive: 'plain', origin: 'explicit')
+      expect(described_class.flush_dirty(store: store)).to be(false)
+      expect(bonds.dirty?).to be(true)
+      expect(behavior.dirty?).to be(false)
+      expect(described_class.last_flush_at).to be_nil
+    end
+    expect(written).to be(true)
+    expect(bonds.dirty?).to be(true)
+    expect(described_class.flush_dirty(store: store)).to be(true)
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.entry(identity: 'shared')[:reinforcement_count]).to eq(1)
+    expect(behavior.for(identity: 'shared', domain: 'format')[:directive]).to eq('plain')
+  end
+
+  it 'defers erasure acknowledgement until a previously admitted write can no longer restore a row' do
+    written = during_bond_write do
+      expect(bonds.persist_lifecycle(identity: 'shared', state: :revoked, store: store)).to be(true)
+      expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+        .to include(erased: false, durable: false, reason: :snapshot_in_flight)
+    end
+    expect(written).to be(false)
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: true, durable: true, count: 1)
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.blocked?(identity: 'shared')).to be(true)
+    expect(described_class.entries_for(store: store, tags: bonds::TO_APOLLO_TAGS)).to be_empty
+  end
+
+  it 'keeps the same human independent on two agents in one SQLite database, including identical bond snapshots' do
+    allow(Time).to receive(:now).and_return(Time.utc(2026, 1, 1))
+    expect(store).not_to receive(:query_by_tags)
+    owner = described_class.identity_tag(identity: 'shared')
+    record_state(directive: 'plain')
+    switch_agent(agent_id: 'agent-two')
+    expect(described_class.identity_tag(identity: 'shared')).not_to eq(owner)
+    expect(bonds.partner?(identity: 'shared')).to be false
+    expect(behavior.all_for(identity: 'shared')).to be_empty
+    record_state(directive: 'markdown')
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(4)
+
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.partner?(identity: 'shared')).to be true
+    expect(behavior.all_for(identity: 'shared').map { |entry| entry[:directive] }).to eq(['plain'])
+    switch_agent(agent_id: 'agent-two')
+    expect(bonds.partner?(identity: 'shared')).to be true
+    expect(behavior.all_for(identity: 'shared').map { |entry| entry[:directive] }).to eq(['markdown'])
+  end
+
+  it 'isolates erasure and durable revocation from a different agent and unrelated JSON that names the same person' do
+    public_record = store.ingest(content: Legion::JSON.dump({ identity: 'shared', info: 'ordinary fact' }))
+    expect(public_record[:success]).to be true
+    record_state(directive: 'plain')
+    switch_agent(agent_id: 'agent-two')
+    record_state(directive: 'markdown')
+    expect(bonds.persist_lifecycle(identity: 'shared', state: :revoked, store: store)).to be true
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: true, durable: true, count: 2)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(id: public_record[:id]).count).to eq(1)
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.blocked?(identity: 'shared')).to be false
+    expect(bonds.partner?(identity: 'shared')).to be true
+    expect(behavior.all_for(identity: 'shared').first[:directive]).to eq('plain')
+    switch_agent(agent_id: 'agent-two')
+    expect(bonds.blocked?(identity: 'shared')).to be true
+    expect(behavior.all_for(identity: 'shared')).to be_empty
+  end
+
+  it 'erases only the requested owner’s Self relationship arc and preserves the lifecycle barrier' do
+    tags = %w[bond relationship_arc]
+    %w[first second].each do |person|
+      entry = described_class.snapshot_entry(identity: person, payload: { milestones: [person] }, tags: tags)
+      expect(described_class.write_entry(entry: entry, store: store)).to be(true)
+    end
+    expect(bonds.persist_lifecycle(identity: 'first', state: :revoked, store: store)).to be(true)
+    expect(described_class.erase_identity_entries(identity: 'first', store: store))
+      .to include(erased: true, durable: true, count: 1)
+    remaining = described_class.entries_for(store: store, tags: tags)
+    expect(remaining.map { |row| Legion::JSON.load(row[:content])[:identity] }).to eq(['second'])
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.blocked?(identity: 'first')).to be(true)
+  end
+
+  it 'never imports an agentless snapshot or reassigns a previously captured snapshot to a new agent' do
+    record_state(directive: 'plain')
+    stale = bonds.to_apollo_entries.fetch(0)
+    row = described_class.entries_for(store: store, tags: Legion::Gaia::BondRegistry::TO_APOLLO_TAGS).fetch(0)
+    tags = Legion::JSON.load(row[:tags]).reject { |tag| tag.start_with?('a:') }
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(id: row[:id]).update(tags: Legion::JSON.dump(tags))
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.partner?(identity: 'shared')).to be false
+    switch_agent(agent_id: 'agent-two')
+    expect { described_class.write_entry(entry: stale, store: store) }.to raise_error(IOError, /scope|agent/)
+  end
+
+  it 'respects an unscoped revocation without importing a legacy identity or replaying its erasure' do
+    key = "i:#{Digest::SHA256.hexdigest('Alice')[0, 62]}"
+    payload = Legion::JSON.dump({ identity: 'Alice', identity_key: key, state: 'terminating' })
+    result = store.write_entry(tags: ['gaia_lifecycle', key], source_channel: 'gaia', access_scope: 'private',
+                               content: payload)
+    expect(result[:success]).to be true
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).update(expires_at: '2000-01-01T00:00:00.000Z')
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.blocked?(identity: 'Alice')).to be true
+    expect(bonds.blocked?(identity: 'alice')).to be false
+    expect(bonds.lifecycle_identities).to be_empty
+    expect(Legion::Gaia::DeathProtocol.resume_pending(store: store)).to be_empty
+    switch_agent(agent_id: 'agent-two')
+    expect(bonds.blocked?(identity: 'Alice')).to be true
+    expect(bonds.entry(identity: 'Alice')).to be_nil
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).select_map(:content)).to eq([payload])
+  end
+
+  it 'refuses to hydrate a corrupt lifecycle record rather than silently dropping a revocation' do
+    expect(bonds.persist_lifecycle(identity: 'shared', state: :revoked, store: store)).to be true
+    row = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).first
+    payload = Legion::JSON.load(row[:content]).merge(identity: 'other')
+    Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).where(id: row[:id]).update(content: Legion::JSON.dump(payload))
+    bonds.reset!
+    expect(described_class.hydrate_all(store: store)).to be false
+    expect(bonds.blocked?(identity: 'shared')).to be true
+  end
+
+  it 'does not write or load private snapshots on a local store without an agent namespace' do
+    allow(Legion::Gaia).to receive(:agent_id).and_return(nil)
+    bonds.register(identity: 'alice', bond: :partner, strength: 0.8)
+    expect(described_class.flush_all(store: store)).to be false
+    expect(described_class.hydrate_all(store: store)).to be false
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(0)
+  end
+
+  it 'does not rehydrate another agents receipt or share duplicate advisory identifiers across agents' do
+    journal = Legion::Gaia::ResponseAttribution
+    described_class.register_tracker(name: :responses, tracker: journal, tags: %w[gaia response-attribution])
+    expect(journal.register_advisory(identity: 'same', conversation_id: 'same', advisory_id: 'same',
+                                     selected: { adjustment_ids: ['adj'] })[:registered]).to be true
+    receipt = journal.record_applied(advisory_id: 'same', identity: 'same', store: store,
+                                     applied: { delivery_status: 'returned', adjustment_ids: ['adj'] })
+    expect(receipt[:durable]).to be true
+    switch_agent(agent_id: 'agent-two')
+    expect(journal.status_for(identity: 'same')[:pending]).to eq(0)
+    expect(journal.register_advisory(identity: 'same', conversation_id: 'same', advisory_id: 'same',
+                                     selected: { adjustment_ids: ['adj'] })[:registered]).to be true
+    expect(described_class.flush_all(store: store)).to be true
+    switch_agent(agent_id: 'agent-one')
+    expect(journal.status_for(identity: 'same')[:pending]).to eq(1)
   end
 
   it 'persists every live identity and behavior domain without tag-key collisions' do
     %w[Alice alice a:b].each do |identity|
-      bonds.register(identity, bond: :partner, strength: 0.7, origin: :earned)
+      bonds.register(identity: identity, bond: :partner, strength: 0.7, origin: :earned)
       %w[tone brevity].each do |domain|
         behavior.crystallize(identity: identity, domain: domain, directive: "#{identity} #{domain}", origin: 'explicit')
       end
     end
     expect(described_class.flush_all(store: store)).to be true
-    bonds.reinforce('Alice')
+    bonds.reinforce(identity: 'Alice')
     behavior.record_outcome(id: behavior.for(identity: 'Alice', domain: 'tone')[:id], identity: 'Alice',
                             outcome: :failure)
     expect(described_class.flush_dirty(store: store)).to be true
@@ -63,9 +255,9 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
   end
 
   it 'retains dirty state after a failed write and still flushes later trackers' do
-    bonds.register('alice', bond: :partner, strength: 0.8)
+    bonds.register(identity: 'alice', bond: :partner, strength: 0.8)
     behavior.crystallize(identity: 'alice', domain: 'tone', directive: 'warm')
-    allow(store).to receive(:upsert).and_wrap_original do |method, **kwargs|
+    allow(store).to receive(:write_entry).and_wrap_original do |method, **kwargs|
       kwargs[:tags].include?('bond') ? { success: false } : method.call(**kwargs)
     end
     expect(described_class.flush_all(store: store)).to be false
@@ -75,19 +267,19 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     behavior.from_apollo(store: store)
     expect(behavior.for(identity: 'alice', domain: 'tone')[:directive]).to eq('warm')
     expect(described_class.last_flush_at).to be_nil
-    allow(store).to receive(:upsert).and_call_original
+    allow(store).to receive(:write_entry).and_call_original
     expect(described_class.flush_dirty(store: store)).to be true
     expect(bonds.dirty?).to be false
   end
 
   it 'preserves an update made while an older snapshot is being acknowledged' do
-    bonds.register('alice', bond: :partner, strength: 0.7)
+    bonds.register(identity: 'alice', bond: :partner, strength: 0.7)
     changed = false
-    allow(store).to receive(:upsert).and_wrap_original do |method, **kwargs|
+    allow(store).to receive(:write_entry).and_wrap_original do |method, **kwargs|
       result = method.call(**kwargs)
       unless changed
         changed = true
-        bonds.reinforce('alice')
+        bonds.reinforce(identity: 'alice')
       end
       result
     end
@@ -99,18 +291,40 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     expect(bonds.entry(identity: 'alice')[:reinforcement_count]).to eq(1)
   end
 
+  it 'reports the storage exception without acknowledging the failed write' do
+    bonds.register(identity: 'alice', bond: :partner, strength: 0.8)
+    allow(store).to receive(:write_entry).and_raise(IOError, 'private tracker payload')
+    expect(described_class).to receive(:handle_exception) do |error, level:, operation:, **|
+      expect(error).to be_a(IOError)
+      expect(error.message).to eq('private tracker payload')
+      expect(error.backtrace).not_to be_empty
+      expect(level).to eq(:warn)
+      expect(operation).to eq('gaia.tracker_persistence.flush_tracker')
+    end
+
+    expect(described_class.flush_dirty(store: store)).to be false
+    expect(bonds.dirty?).to be true
+  end
+
+  it 'propagates a tracker implementation error instead of misreporting a failed storage operation' do
+    bonds.register(identity: 'alice', bond: :partner)
+    allow(store).to receive(:write_entry).and_raise(NoMethodError, 'missing implementation')
+    expect { described_class.flush_dirty(store: store) }.to raise_error(NoMethodError, 'missing implementation')
+    expect(bonds.dirty?).to be true
+  end
+
   it 'does not treat an unknown write response as durable success' do
-    bonds.register('alice', bond: :partner)
-    allow(store).to receive(:upsert).and_return({})
+    bonds.register(identity: 'alice', bond: :partner)
+    allow(store).to receive(:write_entry).and_return({})
     expect(described_class.flush_tracker(tracker: Legion::Gaia::BondTracker, store: store)).to be false
     expect(bonds.dirty?).to be true
   end
 
   it 'never falls back to shared storage when local persistence is unavailable' do
-    bonds.register('alice', bond: :partner)
+    bonds.register(identity: 'alice', bond: :partner)
     expect(described_class.flush_all(store: nil)).to be false
     expect(bonds.dirty?).to be true
-    expect(db[:local_knowledge].count).to eq(0)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).count).to eq(0)
   end
 
   it 'fails closed without storage and immediately retries once local storage appears' do
@@ -125,11 +339,11 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
   it 'bounds retries after a real storage read failure' do
     now = Time.utc(2026, 1, 1)
     allow(Time).to receive(:now).and_return(now)
-    unavailable = double('unavailable local store', query_by_tags: { success: false })
+    unavailable = double('unavailable local store', gaia_entries: { success: false })
     expect(described_class.hydrate_all(store: unavailable)).to be false
     expect(bonds.lifecycle_ready?).to be false
     expect(described_class.hydration_due?).to be false
-    allow(Time).to receive(:now).and_return(now + described_class::FLUSH_INTERVAL)
+    allow(Time).to receive(:now).and_return(now + Legion::Settings[:gaia][:persistence][:flush_interval])
     expect(described_class.hydration_due?).to be true
   end
 end

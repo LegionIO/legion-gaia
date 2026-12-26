@@ -153,6 +153,19 @@ RSpec.describe Legion::Gaia::InputFrame do
                                   auth_context: { user_id: 'user', canonical_name: 'Alice' })
       expect(frame.authenticated_identity).to be_nil
     end
+
+    it 'never prefers a display alias over a workspace-scoped sender' do
+      frame = described_class.new(content: 'hello', channel_id: :slack,
+                                  auth_context: { identity: 'alias', user_id: 'user', team_id: 'workspace' })
+      expect(frame.authenticated_identity).to eq('slack:workspace:user')
+    end
+  end
+
+  it 'marks restricted ambient signals without copying the original metadata into the scheduler' do
+    frame = described_class.new(content: 'private', channel_id: :api, metadata: { tags: ['partner:one'] })
+    expect(frame.to_signal).to include(private: true, metadata: {})
+    expect(frame.with(metadata: { access_scope: :local }).to_signal[:private]).to be(true)
+    expect(frame.with(metadata: {}).to_signal[:private]).to be(false)
   end
 
   it 'retains authenticated ownership and real correlation in sensory signals' do

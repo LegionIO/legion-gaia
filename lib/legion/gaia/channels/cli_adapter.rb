@@ -1,13 +1,19 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+require 'legion/gaia/channel_adapter'
+require 'legion/gaia/input_frame'
+
 module Legion
   module Gaia
     module Channels
-      class CliAdapter < ChannelAdapter
+      class CliAdapter < Legion::Gaia::ChannelAdapter
+        include Legion::Logging::Helper
+
         CAPABILITIES = %i[rich_text inline_code file_attachment syntax_highlighting].freeze
 
-        def self.from_settings(settings)
-          return nil if settings&.dig(:channels, :cli, :enabled) == false
+        def self.from_settings(settings:, **)
+          return nil unless settings[:channels][:cli][:enabled]
 
           new
         end
@@ -18,10 +24,11 @@ module Legion
           @mutex = Mutex.new
         end
 
-        def translate_inbound(raw_input, auth_context: {}, principal_id: nil, session_continuity_id: nil, metadata: {})
+        def translate_inbound(raw_input:, auth_context: {}, principal_id: nil,
+                              session_continuity_id: nil, metadata: {}, **)
           text = raw_input.is_a?(String) ? raw_input : raw_input.to_s
 
-          InputFrame.new(
+          Legion::Gaia::InputFrame.new(
             content: text,
             channel_id: :cli,
             content_type: :text,
@@ -34,11 +41,11 @@ module Legion
           )
         end
 
-        def translate_outbound(output_frame)
+        def translate_outbound(output_frame:, **)
           output_frame.content.to_s
         end
 
-        def deliver(rendered_content)
+        def deliver(rendered_content:, **)
           @mutex.synchronize { @output_buffer << rendered_content }
           rendered_content
         end

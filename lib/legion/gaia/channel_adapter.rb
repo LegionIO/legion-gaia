@@ -1,8 +1,13 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+require 'legion/gaia/intent_classifier'
+
 module Legion
   module Gaia
     class ChannelAdapter
+      include Legion::Logging::Helper
+
       attr_reader :channel_id, :capabilities
 
       @adapter_classes = []
@@ -18,6 +23,17 @@ module Legion
           super
           register_adapter(subclass)
         end
+
+        # A positional plugin can accept optional metadata through **. That
+        # does not mean its frame may be passed as a keyword. Decide before
+        # invoking the plugin so a delivery error is never retried.
+        def keyword_argument?(callable:, name:, **)
+          parameters = callable.parameters
+          return true if parameters.any? { |type, key| %i[key keyreq].include?(type) && key == name }
+          return false if parameters.any? { |type, _| %i[req opt].include?(type) }
+
+          parameters.any? { |type, _| type == :keyrest }
+        end
       end
 
       def initialize(channel_id:, capabilities: [])
@@ -26,7 +42,7 @@ module Legion
         @started = false
       end
 
-      def self.from_settings(_settings)
+      def self.from_settings(**)
         nil
       end
 
@@ -42,15 +58,15 @@ module Legion
         @started
       end
 
-      def translate_inbound(raw_input)
+      def translate_inbound(raw_input:, **)
         raise NotImplementedError, "#{self.class}#translate_inbound must be implemented"
       end
 
-      def translate_outbound(output_frame)
+      def translate_outbound(output_frame:, **)
         raise NotImplementedError, "#{self.class}#translate_outbound must be implemented"
       end
 
-      def deliver(output_frame)
+      def deliver(rendered_content:, **)
         raise NotImplementedError, "#{self.class}#deliver must be implemented"
       end
 
@@ -62,9 +78,8 @@ module Legion
 
       protected
 
-      def build_intent_metadata(content)
-        require_relative 'intent_classifier' unless defined?(Legion::Gaia::IntentClassifier)
-        classification = IntentClassifier.classify_with_engagement(content)
+      def build_intent_metadata(text = nil, content: text, **)
+        classification = Legion::Gaia::IntentClassifier.classify_with_engagement(content: content)
         {
           interaction_intent: classification[:intent],
           direct_engage: classification[:direct_engage],

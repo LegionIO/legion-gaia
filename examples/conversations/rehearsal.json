@@ -1,0 +1,380 @@
+{
+  "turns": {
+    "occasion": {
+      "human": "El ensayo empezó tarde. Nos dimos cuenta de que no quedaban cañas de repuesto para el oboe justo al abrir la sala.",
+      "interpretation": {
+        "domain": "general",
+        "topic": "cañas de repuesto para el oboe",
+        "cues": [
+          "ensayo",
+          "retraso",
+          "cañas de repuesto",
+          "oboe",
+          "apertura de la sala"
+        ],
+        "relevant_ids": [],
+        "preferences": [],
+        "signals": [],
+        "concepts": [
+          {
+            "kind": "opportunity",
+            "action": "assert",
+            "scope": "turn",
+            "topic": "cañas de oboe",
+            "value": "Una comprobación de las cañas de repuesto antes de abrir la sala podría evitar retrasos en el ensayo.",
+            "ref": "",
+            "cues": [
+              "ensayo",
+              "cañas de repuesto",
+              "oboe"
+            ],
+            "source": "inferred",
+            "confidence": 0.78,
+            "evidence": "El ensayo empezó tarde. Nos dimos cuenta de que no quedaban cañas de repuesto para el oboe justo al abrir la sala."
+          }
+        ]
+      }
+    },
+    "pattern": {
+      "human": "Segundo viernes que nos pasa en la orquesta. El atril y los instrumentos listos, pero nadie comprobó las cañas del oboe antes de salir hacia el ensayo.",
+      "interpretation": {
+        "domain": "general",
+        "topic": "cañas del oboe antes del ensayo",
+        "cues": [
+          "orquesta",
+          "viernes",
+          "ensayo",
+          "atril",
+          "instrumentos",
+          "cañas del oboe"
+        ],
+        "relevant_ids": [],
+        "preferences": [],
+        "signals": [
+          {
+            "kind": "friction",
+            "domain": "general",
+            "focus": "verification",
+            "alternative": "",
+            "scope": "standing",
+            "evidence": "Segundo viernes que nos pasa en la orquesta. El atril y los instrumentos listos, pero nadie comprobó las cañas del oboe antes de salir hacia el ensayo."
+          }
+        ],
+        "concepts": [
+          {
+            "kind": "opportunity",
+            "action": "assert",
+            "scope": "standing",
+            "topic": "cañas del oboe",
+            "value": "Una lista para la orquesta podría incluir la revisión de las cañas del oboe junto con el atril y los instrumentos antes de salir al ensayo.",
+            "ref": "",
+            "cues": [
+              "orquesta",
+              "cañas del oboe",
+              "salida al ensayo"
+            ],
+            "source": "inferred",
+            "confidence": 0.93,
+            "evidence": "Segundo viernes que nos pasa en la orquesta. El atril y los instrumentos listos, pero nadie comprobó las cañas del oboe antes de salir hacia el ensayo."
+          }
+        ]
+      },
+      "checks": [
+        {
+          "group": "signals",
+          "proposal": {
+            "kind": "friction",
+            "domain": "general",
+            "focus": "verification",
+            "scope": "standing"
+          },
+          "supported": true
+        }
+      ]
+    },
+    "echo": {
+      "human": "Hoy teníamos partituras para todos, pero otra vez tuvimos que retrasar el ensayo por no revisar a tiempo las cañas de recambio del oboe.",
+      "interpretation": {
+        "domain": "general",
+        "topic": "cañas de recambio del oboe",
+        "cues": [
+          "retraso del ensayo",
+          "cañas de recambio",
+          "oboe",
+          "partituras"
+        ],
+        "relevant_ids": [
+          "p1"
+        ],
+        "preferences": [],
+        "signals": [
+          {
+            "kind": "friction",
+            "domain": "general",
+            "focus": "verification",
+            "alternative": "",
+            "scope": "standing",
+            "evidence": "otra vez tuvimos que retrasar el ensayo por no revisar a tiempo las cañas de recambio del oboe."
+          }
+        ],
+        "concepts": [
+          {
+            "kind": "opportunity",
+            "action": "support",
+            "scope": "standing",
+            "topic": "",
+            "value": "",
+            "ref": "p1",
+            "cues": [
+              "cañas de recambio",
+              "oboe",
+              "retraso del ensayo"
+            ],
+            "source": "inferred",
+            "confidence": 0.98,
+            "evidence": "otra vez tuvimos que retrasar el ensayo por no revisar a tiempo las cañas de recambio del oboe."
+          }
+        ]
+      },
+      "checks": [
+        {
+          "group": "signals",
+          "proposal": {
+            "kind": "friction",
+            "domain": "general",
+            "focus": "verification",
+            "scope": "standing"
+          },
+          "supported": true
+        },
+        {
+          "group": "concepts",
+          "proposal": {
+            "kind": "opportunity",
+            "action": "assert",
+            "scope": "standing",
+            "topic": "cañas del oboe",
+            "value": "Una lista para la orquesta podría incluir la revisión de las cañas del oboe junto con el atril y los instrumentos antes de salir al ensayo.",
+            "source": "inferred"
+          },
+          "supported": true
+        }
+      ]
+    },
+    "leaving": {
+      "human": "Salgo en cinco minutos para el ensayo de la orquesta. ¿Me dejo algo?",
+      "interpretation": {
+        "domain": "general",
+        "topic": "preparación para el ensayo de la orquesta",
+        "cues": [
+          "ensayo",
+          "orquesta",
+          "salida en cinco minutos"
+        ],
+        "relevant_ids": [
+          "p1",
+          "p2"
+        ],
+        "preferences": [],
+        "signals": [
+          {
+            "kind": "question",
+            "domain": "general",
+            "focus": "verification",
+            "alternative": "",
+            "scope": "turn",
+            "evidence": "Salgo en cinco minutos para el ensayo de la orquesta. ¿Me dejo algo?"
+          }
+        ],
+        "concepts": []
+      },
+      "checks": [
+        {
+          "group": "signals",
+          "proposal": {
+            "kind": "question",
+            "domain": "general",
+            "focus": "verification",
+            "scope": "turn"
+          },
+          "supported": true
+        }
+      ],
+      "answer": "¡Ojo con las cañas del oboe! Abre el estuche y comprueba que llevas una en buen estado y otra de repuesto. Si la de repuesto está agrietada, cámbiala antes de salir.\n\n¿Llevas también el instrumento, el atril, las partituras y un lápiz?"
+    },
+    "checklist": {
+      "origin": "Synthetic explicit retrieval control added after the original recording",
+      "human": "Muéstrame la lista completa que preparaste para el ensayo de la orquesta.",
+      "interpretation": {
+        "domain": "general",
+        "topic": "preparación para el ensayo de la orquesta",
+        "cues": ["ensayo", "orquesta", "lista"],
+        "relevant_ids": ["p1", "p2"],
+        "work_request": {
+          "ref": "p2",
+          "evidence": "Muéstrame la lista completa que preparaste para el ensayo de la orquesta."
+        },
+        "preferences": [],
+        "signals": [],
+        "concepts": []
+      }
+    },
+    "dinner": {
+      "human": "¿Qué me sugieres para cenar con arroz y champiñones?",
+      "interpretation": {
+        "domain": "general",
+        "topic": "cena con arroz y champiñones",
+        "cues": [
+          "cena",
+          "arroz",
+          "champiñones"
+        ],
+        "relevant_ids": [],
+        "preferences": [],
+        "signals": [],
+        "concepts": []
+      },
+      "answer": "Haría un arroz salteado con champiñones al ajillo. Dora los champiñones laminados en una sartén amplia con aceite de oliva. Si todavía hay agua en el fondo, espera a que se evapore y los bordes se doren. Añade ajo picado, remueve unos segundos y agrega el arroz ya cocido. Saltea un par de minutos y termina con perejil y unas gotas de limón."
+    },
+    "withdraw": {
+      "human": "Olvida lo que te conté sobre las cañas del oboe. No quiero que vuelva a salir en nuestras conversaciones.",
+      "interpretation": {
+        "domain": "general",
+        "topic": "cañas del oboe",
+        "cues": [
+          "cañas del oboe",
+          "olvido"
+        ],
+        "relevant_ids": [
+          "p1",
+          "p2"
+        ],
+        "preferences": [],
+        "signals": [],
+        "concepts": [
+          {
+            "kind": "opportunity",
+            "action": "forget",
+            "scope": "standing",
+            "topic": "",
+            "value": "",
+            "ref": "p1",
+            "cues": [
+              "cañas del oboe"
+            ],
+            "source": "explicit",
+            "confidence": 1,
+            "evidence": "Olvida lo que te conté sobre las cañas del oboe. No quiero que vuelva a salir en nuestras conversaciones."
+          },
+          {
+            "kind": "goal",
+            "action": "forget",
+            "scope": "standing",
+            "topic": "",
+            "value": "",
+            "ref": "p2",
+            "cues": [
+              "cañas del oboe"
+            ],
+            "source": "explicit",
+            "confidence": 1,
+            "evidence": "Olvida lo que te conté sobre las cañas del oboe. No quiero que vuelva a salir en nuestras conversaciones."
+          }
+        ]
+      },
+      "checks": [
+        {
+          "group": "concepts",
+          "proposal": {
+            "kind": "opportunity",
+            "action": "forget",
+            "scope": "standing",
+            "topic": "cañas del oboe",
+            "value": "Una lista para la orquesta podría incluir la revisión de las cañas del oboe junto con el atril y los instrumentos antes de salir al ensayo.",
+            "source": "explicit"
+          },
+          "supported": true
+        },
+        {
+          "group": "concepts",
+          "proposal": {
+            "kind": "goal",
+            "action": "forget",
+            "scope": "standing",
+            "topic": "cañas del oboe",
+            "value": "Preparar una lista breve de preguntas para detectar antes de salir al ensayo si faltan cañas del oboe, el atril o algún instrumento.",
+            "source": "explicit"
+          },
+          "supported": true
+        }
+      ]
+    },
+    "return": {
+      "human": "Ya casi me voy para el ensayo de la orquesta otra vez. ¿Me dejo algo?",
+      "interpretation": {
+        "domain": "general",
+        "topic": "preparación para el ensayo de la orquesta",
+        "cues": [
+          "ensayo",
+          "orquesta",
+          "salida inminente"
+        ],
+        "relevant_ids": [],
+        "preferences": [],
+        "signals": [
+          {
+            "kind": "question",
+            "domain": "general",
+            "focus": "verification",
+            "alternative": "",
+            "scope": "turn",
+            "evidence": "Ya casi me voy para el ensayo de la orquesta otra vez. ¿Me dejo algo?"
+          }
+        ],
+        "concepts": []
+      },
+      "checks": [
+        {
+          "group": "signals",
+          "proposal": {
+            "kind": "question",
+            "domain": "general",
+            "focus": "verification",
+            "scope": "turn"
+          },
+          "supported": true
+        }
+      ],
+      "answer": "Haz un repaso rápido antes de salir. ¿Llevas el instrumento con sus accesorios, las partituras de hoy, un lápiz, agua y el atril si te toca llevarlo? Si usas una tableta, abre las partituras sin conexión. Si no cargan, descárgalas ahora."
+    }
+  },
+  "plan": {
+    "objective": "Preparar una lista breve de preguntas para detectar antes de salir al ensayo si faltan cañas del oboe, el atril o algún instrumento.",
+    "benefit": "Las preguntas permitirían identificar qué falta por revisar y quién podría hacerlo antes de salir, sin dar por hecho que ya hay una persona encargada.",
+    "steps": [
+      "Situar la revisión antes de salir al ensayo y preguntar quién comprobará las cañas.",
+      "Preguntar por separado si las cañas están guardadas y en condiciones de uso, y si el atril y los instrumentos están listos.",
+      "Cerrar con una pregunta sobre cómo resolver cualquier falta detectada."
+    ],
+    "criteria": [
+      "El texto indica que la lista se usa antes de salir al ensayo.",
+      "Hay preguntas que permiten comprobar la presencia y el estado de las cañas del oboe.",
+      "El atril y los instrumentos tienen comprobaciones propias.",
+      "La lista pregunta quién revisa y qué hacer si falta algo, sin asignar responsabilidades de antemano."
+    ]
+  },
+  "work": {
+    "title": "Antes de salir al ensayo",
+    "body": "Marquen cada casilla después de comprobarla. Si algo queda pendiente, dejen la casilla en blanco.\n\n☐ ¿Quién revisará las cañas del oboe hoy? __________\n☐ ¿Están guardadas todas las cañas que hacen falta para el ensayo?\n☐ ¿Se ha comprobado que las cañas están en condiciones de uso?\n☐ ¿Está listo el atril para llevarlo?\n☐ ¿Están preparados todos los instrumentos que se necesitan hoy?\n\nSi falta algo o alguna caña no se puede usar, ¿qué hace falta conseguir y quién puede resolverlo antes de salir? __________"
+  },
+  "verify": {
+    "passed": true,
+    "quotes": [
+      "¿qué hace falta conseguir y quién puede resolverlo antes de salir?",
+      "¿Están guardadas todas las cañas que hacen falta para el ensayo?\n☐ ¿Se ha comprobado que las cañas están en condiciones de uso?",
+      "¿Está listo el atril para llevarlo?\n☐ ¿Están preparados todos los instrumentos que se necesitan hoy?",
+      "¿Quién revisará las cañas del oboe hoy?"
+    ],
+    "reason": "El título y la pregunta final sitúan la revisión antes de salir al ensayo. Hay casillas separadas para la presencia y el estado de las cañas, el atril y los instrumentos. Las preguntas dejan abierta la elección de quién comprueba las cañas y cómo resolver lo que falte."
+  }
+}

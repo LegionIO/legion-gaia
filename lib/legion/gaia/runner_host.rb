@@ -11,13 +11,15 @@ module Legion
 
       attr_reader :runner_module, :identity
 
-      def initialize(runner_module, identity: nil)
+      def initialize(runner_module:, identity: nil, **)
         @runner_module = runner_module
         @identity = identity
         extend runner_module if runner_module.is_a?(Module) && !runner_module.is_a?(Class)
         log.debug("RunnerHost initialized runner_module=#{runner_module}")
       end
 
+      # Ruby dispatches discovered runner methods through this protocol. Keep
+      # the provider's arguments intact, including blocks and keyword payloads.
       def method_missing(method_name, ...)
         return @runner_module.public_send(method_name, ...) if @runner_module.respond_to?(method_name)
 
@@ -34,19 +36,17 @@ module Legion
         super
       end
 
-      # Method#parameters on method_missing only exposes a rest argument. Inspect
-      # the actual provider so an old **context cannot pretend to support a gate.
-      def runner_method_parameters(method_name:)
-        if @runner_module.is_a?(Module) && @runner_module.method_defined?(method_name)
-          @runner_module.instance_method(method_name).parameters
-        elsif @runner_module.respond_to?(method_name)
-          @runner_module.method(method_name).parameters
-        else
-          []
-        end
+      # Follow the same dispatch order as Ruby and method_missing. A class can
+      # offer both a singleton and an instance method with different scopes.
+      def runner_method_parameters(method_name:, **)
+        return method(method_name).parameters if singleton_class.public_method_defined?(method_name)
+        return @runner_module.method(method_name).parameters if @runner_module.respond_to?(method_name)
+        return [] unless @runner_module.is_a?(Class) && @runner_module.public_method_defined?(method_name)
+
+        @runner_module.instance_method(method_name).parameters
       end
 
-      def supports_keyword?(method_name:, keyword:)
+      def supports_keyword?(method_name:, keyword:, **)
         runner_method_parameters(method_name: method_name).any? do |kind, name|
           %i[key keyreq].include?(kind) && name == keyword
         end
@@ -63,14 +63,7 @@ module Legion
       private
 
       def runner_instance
-        return @runner_instance if defined?(@runner_instance)
-        return @runner_instance = nil unless @runner_module.is_a?(Class)
-
-        @runner_instance = @runner_module.new
-      rescue StandardError => e
-        handle_exception(e, level: :debug, operation: 'gaia.runner_host.runner_instance',
-                            runner_module: @runner_module.to_s)
-        @runner_instance = nil
+        @runner_instance ||= @runner_module.new if @runner_module.is_a?(Class)
       end
     end
   end

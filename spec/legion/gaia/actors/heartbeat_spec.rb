@@ -1,95 +1,42 @@
 # frozen_string_literal: true
 
-module Legion
-  module Extensions
-    module Actors
-      class Every # rubocop:disable Lint/EmptyClass
-      end
-
-      module Singleton
-        def self.included(base)
-          base.prepend(ExecutionGuard)
-        end
-
-        def singleton_role
-          self.class.name&.gsub('::', '_')&.downcase || 'unknown'
-        end
-
-        module ExecutionGuard
-        end
-      end
-    end
-  end
-end
-
-$LOADED_FEATURES << 'legion/extensions/actors/every'
-$LOADED_FEATURES << 'legion/extensions/actors/singleton'
-
+require 'spec_helper'
 require 'legion/gaia/actors/heartbeat'
 
 RSpec.describe Legion::Gaia::Actors::Heartbeat do
-  subject(:actor) { described_class.new }
+  it 'retains the diagnostics constant without an independently startable clock' do
+    expect(described_class).to be_instance_of(Module)
+    expect(described_class).not_to respond_to(:new)
+    expect(described_class.instance_methods(false)).to be_empty
+  end
 
-  describe '#runner_class' do
-    it 'returns Legion::Gaia' do
-      expect(actor.runner_class).to eq(Legion::Gaia)
+  it 'leaves the configured Tick interval intact even with learning disabled' do
+    Legion::Settings.with_overlay(gaia: { learning: { enabled: false } },
+                                  extensions: { tick: { heartbeat_interval: 2.5 } }) do
+      Legion::Gaia.boot
+      expect(Legion::Settings[:extensions][:tick][:heartbeat_interval]).to eq(2.5)
+      expect(Legion::Gaia.mind).to be_nil
+      Legion::Gaia.shutdown
+    end
+  ensure
+    Legion::Gaia.shutdown if Legion::Gaia.started?
+  end
+
+  it 'cannot override the Tick schedule through a malformed legacy GAIA interval' do
+    [nil, 0, -1, Float::INFINITY, 'bad'].each do |interval|
+      Legion::Settings.with_overlay(gaia: { heartbeat_interval: interval }) do
+        expect(Legion::Settings[:extensions][:tick][:heartbeat_interval]).to eq(1)
+      end
     end
   end
 
-  describe '#runner_function' do
-    it 'returns heartbeat' do
-      expect(actor.runner_function).to eq('heartbeat')
-    end
-  end
-
-  describe '#time' do
-    it 'returns 1 by default' do
-      allow(Legion::Gaia).to receive(:settings).and_return({ heartbeat_interval: 1 })
-      expect(actor.time).to eq(1)
-    end
-
-    it 'reads from settings' do
-      allow(Legion::Gaia).to receive(:settings).and_return({ heartbeat_interval: 5 })
-      expect(actor.time).to eq(5)
-    end
-
-    it 'defaults to 1 when settings nil' do
-      allow(Legion::Gaia).to receive(:settings).and_return(nil)
-      expect(actor.time).to eq(1)
-    end
-  end
-
-  describe '#run_now?' do
-    it 'returns true' do
-      expect(actor.run_now?).to be true
-    end
-  end
-
-  describe '#use_runner?' do
-    it 'returns false' do
-      expect(actor.use_runner?).to be false
-    end
-  end
-
-  describe '#check_subtask?' do
-    it 'returns false' do
-      expect(actor.check_subtask?).to be false
-    end
-  end
-
-  describe '#generate_task?' do
-    it 'returns false' do
-      expect(actor.generate_task?).to be false
-    end
-  end
-
-  describe 'singleton enforcement' do
-    it 'includes Singleton mixin when available' do
-      expect(described_class.ancestors).to include(Legion::Extensions::Actors::Singleton)
-    end
-
-    it 'has a singleton_role of legion_gaia_actors_heartbeat' do
-      expect(actor.singleton_role).to eq('legion_gaia_actors_heartbeat')
-    end
+  it 'does not offer a tick or work capability from a routing process' do
+    Legion::Gaia.boot(mode: :router)
+    expect(Legion::Gaia.mind).to be_nil
+    expect(Legion::Gaia.heartbeat).to eq(error: :router_only)
+    Legion::Gaia.shutdown
+    expect(Legion::Gaia.router_mode?).to be(false)
+  ensure
+    Legion::Gaia.shutdown if Legion::Gaia.started?
   end
 end

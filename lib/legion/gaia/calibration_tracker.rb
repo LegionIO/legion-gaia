@@ -1,10 +1,9 @@
 # frozen_string_literal: true
 
-require 'json'
 require 'legion/json'
 require 'legion/logging/helper'
-require_relative 'bond_registry'
-require_relative 'tracker_persistence'
+require 'legion/gaia/bond_registry'
+require 'legion/gaia/tracker_persistence'
 
 module Legion
   module Gaia
@@ -15,74 +14,82 @@ module Legion
 
       TAGS = %w[gaia_calibration].freeze
 
-      def initialize(identity:, tracker:)
+      def initialize(identity:, tracker:, **)
         raise ArgumentError, 'identity is required' if identity.to_s.empty?
 
         @identity = identity.to_s.dup.freeze
         @tracker = tracker
-        @identity_tag = TrackerPersistence.identity_tag(identity: @identity)
+        @identity_tag = Legion::Gaia::TrackerPersistence.identity_tag(identity: @identity)
+        @agent_tag = Legion::Gaia::TrackerPersistence.agent_tag
       end
 
       # Baseline updates do not mark the revisionless provider dirty. Conservatively
       # snapshot every periodic flush rather than silently drop those live changes.
-      def dirty?
+      def dirty?(**)
         true
       end
 
-      def mark_clean!
+      # The provider does not expose a monotonic revision for acknowledgement.
+      def dirty_revision(**)
+        nil
+      end
+
+      def mark_clean!(**)
         @tracker.mark_clean!
       end
 
-      def to_apollo_entries
-        return [] if BondRegistry.blocked?(identity: @identity)
+      def to_apollo_entries(**)
+        raise IOError, 'calibration belongs to another agent' unless scope_current?
+        return [] if Legion::Gaia::BondRegistry.blocked?(identity: @identity)
 
         @tracker.to_apollo_entries.map do |entry|
           content = Legion::JSON.load(entry.fetch(:content))
           raise TypeError, 'calibration snapshot must be an object' unless content.is_a?(Hash)
 
-          entry.merge(content: Legion::JSON.dump(content.merge(identity: @identity, identity_key: @identity_tag)),
-                      tags: (Array(entry[:tags]) + TAGS + [@identity_tag]).uniq,
-                      access_scope: 'private', identity_canonical_name: nil,
-                      identity_principal_id: nil, identity_id: nil)
+          Legion::Gaia::TrackerPersistence.snapshot_entry(
+            identity: @identity, payload: content, tags: Array(entry[:tags]) + TAGS,
+            confidence: entry[:confidence], expires_at: entry[:expires_at]
+          )
         end
       end
 
-      def from_apollo(store:)
-        return false unless store && BondRegistry.lifecycle_ready?
-        return true if BondRegistry.blocked?(identity: @identity)
+      def from_apollo(store:, **)
+        return false unless scope_current? && store && Legion::Gaia::BondRegistry.lifecycle_ready?
+        return true if Legion::Gaia::BondRegistry.blocked?(identity: @identity)
 
-        TrackerPersistence::WRITE_LOCK.synchronize do
-          rows = TrackerPersistence.entries_for(store: store, tags: TAGS + [@identity_tag])
-          return true if rows.empty?
+        rows = Legion::Gaia::TrackerPersistence.entries_for(store: store, tags: TAGS + [@identity_tag])
+        return true if rows.empty?
 
-          weights, history = latest_snapshots(rows: rows)
-          return false unless weights
-          return false unless @tracker.from_apollo(store: QueryView.new(entries: [weights])) == true
+        weights, history = latest_snapshots(rows: rows)
+        return false unless weights
 
-          @tracker.history.replace(history) if @tracker.respond_to?(:history) && @tracker.history.is_a?(Hash)
-          true
-        end
-      rescue StandardError => e
+        @tracker.restore!(snapshot: weights, history: history) == true
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.calibration_tracker.from_apollo')
         false
       end
 
       private
 
+      def scope_current?
+        @agent_tag == Legion::Gaia::TrackerPersistence.agent_tag
+      end
+
       def latest_snapshots(rows:)
         weights = nil
         history = {}
-        rows.sort_by { |entry| TrackerPersistence.record_order(entry: entry) }.reverse_each do |entry|
+        ordered = rows.sort_by { |entry| Legion::Gaia::TrackerPersistence.record_order(entry: entry) }
+        ordered.reverse_each do |entry|
           content = Legion::JSON.load(entry[:content])
           next unless content.is_a?(Hash) && content[:identity] == @identity && content[:identity_key] == @identity_tag
 
           if valid_weights?(content: content)
-            weights ||= entry
+            weights ||= content
           elsif valid_history?(content: content)
             history[content[:advisory_type]] ||= content[:events].map { |event| event.transform_keys(&:to_s) }
           end
-        rescue StandardError => e
-          log.warn("CalibrationTracker skipped invalid snapshot: #{e.class}")
+        rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+          handle_exception(e, level: :warn, operation: 'gaia.calibration_tracker.restore_entry')
         end
         [weights, history]
       end
@@ -100,21 +107,6 @@ module Legion
 
         content[:baselines].is_a?(Hash) && content[:baselines].values.all? do |value|
           value.nil? || (value.is_a?(Numeric) && value.finite? && value >= 0)
-        end
-      end
-
-      # Read-only provider query view. It cannot fall through to a global query.
-      class QueryView
-        def initialize(entries:)
-          @entries = entries.map do |entry|
-            tags = entry[:tags].is_a?(String) ? Legion::JSON.load(entry[:tags]) : Array(entry[:tags])
-            entry.merge(tags: tags)
-          end
-        end
-
-        def query(tags: [], **)
-          results = @entries.select { |entry| Array(tags).all? { |tag| entry[:tags].include?(tag) } }
-          { success: true, results: results }
         end
       end
     end

@@ -1,5 +1,375 @@
 # Changelog
 
+## [0.13.29] - 2026-12-26
+
+### Changed
+- Require named inputs for GAIA ingestion, channel adapters, identity and session tracking, phase wiring, routing and delivery. Supply complete payloads under `event:`, `signal:` or `result:`. Goal admission and delivery lookup now require `operation_id:` and `dialogue_scope:` respectively.
+- Use `clear!` and `flush!` for destructive notification operations, `record_bond_state!` for lifecycle changes and `session(session_id:)` for session lookups.
+- Bind the scheduler with Tick 0.1.23’s `Heartbeat.bind!(operation:)` and record completion with `acknowledge_dream!`.
+- Require `legion-llm` 0.16.109 or newer for the named `partner?(identity:)` and `process_event(event:)` callbacks.
+
+### Fixed
+- Keep malformed owner and Teams JSON out of asynchronous logging. Report inline interpretation outcomes and distinguish a changed route from a full pending table.
+- Preserve the Teams activity ID for both Mesh confirmation and reply quota accounting without returning the private body. Refuse delivery through an adapter replaced or stopped during translation.
+- Interpret eligible API turns inline when Learning is hosted without RBAC. Read current Agentic and notification policies and keep feedback reservations in runtime state.
+
+## [0.13.28] - 2026-12-24
+
+### Fixed
+- Preserve an established preference when retrying a delivered restatement after restart. Keep earlier turn guidance eligible across unchanged settings, while a correction or withdrawal still retires it. A retry earns no additional credit.
+
+## [0.13.27] - 2026-12-24
+
+### Fixed
+- Recheck pending source-backed work when restoring the owner. Exclude an unsupported attempt from new method choices while preserving its audit history, other checks and human ratings. Missing access cannot create a failed check.
+
+## [0.13.26] - 2026-12-24
+
+### Added
+- Report when the configured recovery streak for a paused forecast exceeds the active history window. Keep the existing thresholds, retained evidence and decision unchanged.
+- Let a private dream retain the selected checklist’s approved questions and operation count alongside distinct needs and earlier method feedback when all evidence fits. Distinguish a failed draft review from an operation failure. Keep the ordinary narrator and its existing request.
+
+### Fixed
+- Retain one approved task priority when a neutral acknowledgment finishes first. Require the original permission, evidence and intervening history. A correction, revocation or unresolved turn still supersedes the late answer.
+- When review declines a conflicting task priority, withhold the disputed choice on that turn. Keep earlier evidence unchanged and preserve unrelated instructions and explicit rejections.
+- Omit a repeated priority when the request already gives the exact check after a complete task heading. Keep prepared questions, methods backed by results and separate guidance for the current answer.
+
+## [0.13.25] - 2026-12-24
+
+### Fixed
+- Retain the current signed amendment as evidence for another amount change after restart. Superseded dialogue and delivery rights stay retired.
+- Distinguish a feedback receipt that finished processing from one that changed evidence. Keep earlier changes visible when a later batch completes without a new effect. Replayed and superseded feedback earns no additional credit.
+- Apply a reviewed correction to the matching style or priority before selecting guidance. Preserve unrelated choices and literal vetoes.
+- Bind an amount-only correction to the exact earlier signed statement when a saved title contains extra words. Require the same owner, scope, active evidence and independent approval whether waiting or using the queue. Requires Language 0.1.50.
+
+## [0.13.24] - 2026-12-24
+
+### Fixed
+- Keep each declined Coldstart document associated with its original need across restart, changes to other approvals and subsequent answers.
+- Recheck a verified previous exchange before grading replies to older deliveries. Keep copied passages and uncertain judgments pending. Preserve the existing Boolean echo check for callers.
+
+### Changed
+- Require Language 0.1.48, Memory 0.2.18 and Executive 0.2.21. Keep compatible readers installed when rolling back a writer after a checklist with exact quotations has been stored.
+
+### Added
+- Display exact cited passages only for the requested verified checklist after checking the current owner and source grant. Keep activity, review and unrelated turns unchanged.
+
+## [0.13.23] - 2026-12-24
+
+### Fixed
+- Accept a current, explicitly reviewed change to a numeric limit in the queued Learning job. Invalidate advice based on the old limit. Keep late or unrelated interpretations from replacing a requirement.
+- Recheck the idle preparation setting before accepting or recording a dream. A disabled or invalid setting leaves the completion clock unchanged.
+- Derive buffer depth and emptiness from the same observation.
+- Use the current request to select a relevant preference. A mention in a status update does not establish the task. Requires Language 0.1.45.
+- Check the source passage, condition and consequences per item. Include the approved excerpts in a required challenge and preserve previously accepted layout reviews. Requires Executive 0.2.20.
+
+## [0.13.22] - 2026-12-24
+
+### Added
+- List goal IDs for the current owner and project at `GET /api/gaia/goals`. Leave drafts and source passages out of the list.
+
+### Fixed
+- Show an explicit retry on project goal detail when an authorized source has gone stale. Keep the draft withheld and suppress the hint during a hold.
+- Keep the original reply link when a reviewed correction repeats a requirement without changing the work. Actual changes, withdrawals and holds still invalidate stale replies. Requires `lex-agentic-memory` 0.2.16.
+
+## [0.13.21] - 2026-12-24
+
+### Added
+- Show the owner why a citation check blocked work and which permitted tools ran. Keep retired findings and unverified drafts private.
+
+### Fixed
+- Check ordinary replies against the same bounded delivery digests used for requested drafts. Report missing comparison evidence and leave an unsupported rating pending.
+- Verify the entire supplied rendering against its original scoped receipt before screening reformatted copies on older deliveries. Preserve direct corrections and independent reviews.
+
+## [0.13.20] - 2026-12-24
+
+### Added
+- Reuse one explicit need on a new, queued conversation when this person asked exactly the same question before and the earlier interpretation selected it. Keep corrections on the existing review path and withhold changed, ambiguous or withdrawn evidence.
+
+## [0.13.19] - 2026-12-24
+
+### Added
+- Show the method, verified result count and earlier owner ratings behind a choice in a full standing goal review. Omit the summary if the cited results cannot be confirmed.
+
+### Fixed
+- Avoid a redundant procedure when a reviewed check or a selected explicit need already answers the current question. Preserve established priorities and methods supported by earlier results.
+- Check that a proposed clarification matches its original observation before offering it, including after restart.
+- Keep a general objection to delivered work from suppressing a habit or memory used in the same reply. Preserve explicit corrections and later judgments of the work.
+
+### Changed
+- Require Executive 0.2.16 to check mathematical limits in free-form work. Show the owner why a result was withheld and whether a retry is available. Leave the requested format unset if the person specified none.
+
+## [0.13.18] - 2026-12-24
+
+### Fixed
+- Compare a linked comment with the rendered answer using Language 0.1.39's Unicode, spacing and sentence-ending rules. Preserve exact comparisons for existing draft receipts after restart. Keep answer text out of the journal.
+
+## [0.13.17] - 2026-12-24
+
+### Fixed
+- Calibrate a delivered preference only when the reply identifies its domain. Leave a receipt open after a courtesy response or a verified copy of the assistant's words. Use Social 0.2.5 to distinguish a direct usefulness judgment on one delivered habit from a general acknowledgment. Preserve explicit reviews of delivered work.
+
+## [0.13.16] - 2026-12-24
+
+### Fixed
+- Recheck a requested checklist against the owner's current cited passages before showing it or accepting a rating. Withhold unsupported operating details even on a previously verified draft. A read never starts work. The owner can explicitly retry an eligible withheld draft once.
+- Keep scope, pending withdrawals and review permissions in force. A linked reply can rate a supported checklist without storing the source text.
+
+### Changed
+- Require Executive 0.2.15 so the same evidence rules apply during verification and after restart. If a specialist is unavailable, the reviewer must quote both the condition and the proposed alternative.
+
+## [0.13.15] - 2026-12-24
+
+### Fixed
+- Accept the original positional PhaseWiring calls alongside named inputs for runner lookup, handler construction, cognitive state, associations and phase results. Extra metadata cannot replace a supplied result.
+- Check the registered adapter before direct sends and conversation starts. A stopped or replaced adapter receives no callback. Failed, pending and conflicting responses stay unconfirmed, including HTTP 202. A partial delivery preserves the successful channels.
+
+## [0.13.14] - 2026-12-24
+
+### Fixed
+- Preserve an explicit need from an interpretation already in progress when every later contact in the same owner and project has finished without changing evidence. Keep corrections, cancellation and revoked authority effective.
+
+## [0.13.13] - 2026-12-24
+
+### Fixed
+- Show when another supported request is waiting for a draft review slot or when explicit needs conflict. Reading the status does not start work, change evidence or create a due time.
+
+## [0.13.12] - 2026-12-24
+
+### Added
+- Keep a person's reviewed format and conditions on the requested work alongside its citation and challenge requirements. Show the requested format on owner goal and review records.
+
+### Fixed
+- Recheck a pending plan when the requested format or criteria change. Earlier feedback cannot replace an explicit checklist request with another format.
+- Keep turn-specific checks within the live evidence budget, including the newline between checks. A short limit on stored concepts no longer drops a longer transient check.
+
+## [0.13.11] - 2026-12-24
+
+### Fixed
+- Recognize a direct request for a verified draft by its complete title even when the plan describes it differently. Check the owner, project, current permissions and title ambiguity before offering the draft.
+
+## [0.13.10] - 2026-12-24
+
+### Added
+- Bind a person's explicit request to challenge a claim to the corresponding goal. Keep any citation requirements and apply the host’s existing Plexus permissions.
+- Show the owner which checks are required or unavailable. Report whether reviewer model IDs match only when the dispatch records identify both models.
+- Keep the confirmed assessment with the verified draft. Allow the owner to replace an invalid older assessment after the reviewer and applicable document checks pass.
+
+### Fixed
+- Withhold prior research narratives when access to a required review is withdrawn.
+- Recheck citations before accepting a direct rating of sourced work. Preserve feedback linked to an earlier confirmed delivery.
+- Keep the first confirmed deferred contact’s original review time across a later neutral turn and restart. Preserve any newer project schedule.
+
+## [0.13.9] - 2026-12-24
+
+### Added
+- Let operators request a thinking token budget for conversation interpretation and review. Leave the provider default in place when no budget is set. Report the request separately from measured token use.
+
+### Fixed
+- Keep concurrent interpretations and delivery checks valid when another conversation only mentions an existing fact. Continue to reject changed evidence or a new reference in the active conversation.
+- Keep exception logging within the test that emitted it, so an earlier failure cannot interfere with the next test.
+
+## [0.13.8] - 2026-12-24
+
+### Added
+- Retain an explicit request for evidence on the specific need, including whether each item needs a citation. Named sources narrow the search among approved references without expanding access.
+- Let the host recheck source labels, document revisions and content digests before accepting or showing work. Withhold results that depend on unavailable or replaced sources, including after a restart.
+- Let the owner request a fresh plan when an authorized source check rejects a previously verified draft. Retire its pending delivery without adding a human rating.
+- Report inline interpretation outcomes, requested and effective output limits, response size and measured cache reads and writes. Distinguish missing counters from a reported zero.
+
+### Fixed
+- Preserve an already selected standing profile when the same queued contact adds a new fact or check during a response. Recheck the original profile and reject superseded guidance.
+- Stop a deferred interpretation if Learning cancels the job or replaces the runner, including during inference or a pending commit.
+- Report a learned feedback change when a person explicitly rates a delivered draft and Executive accepts the rating.
+- Reject an exact copy of the assistant’s reply or a sentence from it as a rating of the requested draft, even after a restart. Store only bounded, delivery-specific digests. Requires `legion-llm >= 0.16.92` and `lex-agentic-language >= 0.1.31`.
+- Leave a draft open for a specific rating after a courtesy reply with no applicable feedback. Keep copied sentences out of correction records too.
+- Preserve a pending withdrawal if the same need is stated again with a different document. The owner can still confirm removal using the original ID.
+
+## [0.13.7] - 2026-12-24
+
+### Changed
+- Use an installed integration as a reason to check readiness on an existing personal goal. A matching grant or live authorized capability still takes priority. No inventory text or permission is inferred.
+- Give a related answer the relevant human evidence. Include the complete verified draft only when the person asks for that work, with no replay on later turns. Requires `lex-agentic-language >= 0.1.26`.
+- Recover one exact prior human message on a supported replay after restart. Match the current owner, project, conversation and history without storing dialogue or importing an unverified assistant answer.
+- Let ordinary follow-ups use the Learning worker with verified recent dialogue. Keep corrections, withdrawals, open clarifications and delivered work feedback on the current response path. Requires `lex-agentic-language >= 0.1.25`.
+- Build the system profile from the established bond before admitting a new contact. Keep current requests, project evidence, corrections and single-turn checks in their own scope.
+- Let a screened verification question guide the current answer without recording a personal claim, issuing a tool or repeating it in history.
+- Report reasoning purpose and supplied context before dispatch and the terminal model, token counts, finish reason and outcome afterward.
+
+### Fixed
+- Distinguish the model service request ID from the originating request in reasoning diagnostics.
+- Keep an eligible contact's original idle schedule if the process stops before the first heartbeat. Prevent delayed older signals from replacing a more recent contact.
+- On a confirmed retry of a delivered submission, recover only the current authorized profile and record no second receipt. Requires `legion-llm >= 0.16.90`.
+- Select research tools with thinking disabled so a small structured decision can return its complete action and question. Preserve conversation thinking, the ordinary goal stages and explicit output limits.
+- Keep a new or restated claim out of its own prior context. When a standing fact already appears in the profile, omit its duplicate from the turn.
+
+## [0.13.6] - 2026-12-23
+
+### Added
+- Keep established facts and standing preferences in the conversation profile. Apply temporary guidance to its own turn and recheck earlier deliveries against the current owner, project and evidence. Requires `legion-llm >= 0.16.89` for the separate prompt sections.
+- Let the owner inspect a goal's research in full or by stage. Show each permitted question, tool, result, source citation and use of the finding. Recheck the current scope and permissions on each read, including after a restart.
+- Use a matching approved reference during planning and a fresh independent check when reviewers disagree about a draft. Keep both inside the existing scheduled Executive job. Requires `lex-agentic-executive >= 0.2.10`.
+- Give personal dreams the findings used in verified work. If a disputed result was checked against the same source, flag the need for independent evidence.
+
+### Fixed
+- Let Attention use a queued interpretation that finishes before Tick processes the same contact. Keep the original exchange binding and honor any later veto.
+- Keep a reviewed task in the follow-up history when the person writes ordinary prose across lines or uses a colon. Require supporting evidence from that contact before counting it.
+- Distinguish a committed human observation from a change to partner evidence. A neutral contact can be accepted and queued for interpretation with `observed: true` and `learned: false`.
+- Open and search approved documents once per scheduled goal stage outside the SQLite writer. Recheck approval metadata during the stage and discard work when the file changes or access ends.
+
+## [0.13.5] - 2026-12-23
+
+### Added
+- Show linked human ratings by approach in scoped partner reflection. A private dream can suggest checking a different approach after an unhelpful result. Additional ratings preserve authorized prior narrations and do not change trust or bond health.
+- Link a routed personal Teams reply to the exact verified work the worker selected. Retain a bounded delivery record across worker restarts and accept a matching channel confirmation once. Publishing the reply alone earns no feedback.
+- Require an independently checkable alternative when a permitted Mesh specialist leaves and Apollo confirms sole expertise on the goal's topic. Recheck that evidence before accepting the worker's response. Requires `lex-apollo >= 0.4.56`.
+- Let a personal dream earn one learning goal from an unconfirmed observation. Retain the objective, open question and countercheck with the reviewed evidence. Offer the exact question on a later relevant turn, link the answer to an actual delivery and expose progress under `activity.learning_goal`. Acknowledgment alone cannot establish a fact.
+- Use `lex-agentic-language >= 0.1.22`, `legion-llm >= 0.16.86` and `lex-llm >= 0.8.14` for reviewed questions and linked replies.
+- Expose prior narrations and their evidence categories through `Legion::Gaia.dream_history` and the owner-bound `GET /api/gaia/dream` route without scheduling another review.
+- Retain screened dream narrations alongside their scoped review receipts so the next review can compare earlier ideas after restart. Apply the narrator's current history limits and distinguish tentative hypotheses from confirmed observations.
+- Let Executive ask follow-up questions through an owner-scoped LegionIO tool session while drafting a goal. Keep each decision in the same operation and separate the independent review. Show the kinds of evidence used when reflecting on verified work.
+- Match a measured Mind Growth question to a relevant goal and check the original task receipts again before accepting the answer.
+
+### Fixed
+- Keep earlier method ratings when a dream already has more observations than the configured limit. Preserve every visible fact and goal, then repeat a settled review only when its eligible input changes.
+- Keep one answered clarification available while it awaits independent evidence, even when the supporting narration rotates out. Recheck the current subject, evidence and settings on each use.
+- Preserve independently grounded assertions when a deferred review fails. Record partial or offline status and the actual failure reason once. Keep the failure visible on the Learning job.
+- Decline a Teams delivery confirmation when the activity ID is missing or conflicting, including a second null or false ID.
+- Keep a bounded record of earlier attempts and human ratings usable when a goal leaves Executive’s working list. Apply smaller Self and Learning limits to whole attempts. Exclude forgotten or withdrawn evidence.
+- Rerun a local release check when its approved source changes or its first worker lost access before measuring. Replace each retained result for the same observation once. A retry cannot add a vote or revive a retired result.
+- With no notification gate configured, send a permitted frame through the ordinary delivery checks exactly once without evaluating a gate decision.
+- Keep positional channel, bond, session, worker, history and delivery calls available alongside their named forms. Dispatch each plugin callback according to its declared signature so older adapters receive the actual frame and no delivery is retried after a provider error.
+- Preserve the original named-field audit and sensory payloads. Extra request metadata cannot replace an explicitly supplied event or signal.
+- Publish bounded notification state, reflection history and visible milestones through concurrent-ruby. Delayed replies and their duplicate checks now change together. A stopped queue cannot admit a late submission.
+- Use the screened question summary from a completed public Curiosity agenda when promoting a dream. Check nested domain tags before narration and promotion, and skip malformed or unsuccessful agenda entries.
+- Keep a delivered question answerable when a later review replaces its narration. Clear an expired delivery on the next accepted contact so it cannot block later questions.
+- Distinguish an intentionally repeated narration and an ineligible interpretation from model failures for tracked tasks. Direct calls retain their existing deferred status.
+- Consider tentative statements for questions about scope even when they fall below the threshold for corroborating an inference. Memory still decides when a statement is established. The existing Social policy governs clarification.
+- Reconsider a deferred initiative when the set of qualifying human observations changes, even if all prior evidence remains stored. Requires `lex-agentic-memory >= 0.2.8`.
+- Select the current project's supporting Memory traces before applying the audit limit. Unrelated recent activity can no longer displace them.
+- Preserve a due personal dream when the startup timer runs before the host discovers the narrator.
+
+## [0.13.4] - 2026-12-22
+
+### Added
+- Resolve a follow-up against recent delivered exchanges in the same conversation and project. Interpretation and review see the dialogue separately from the current human input. Only the current input earns credit.
+- Skip the history lookup when the window is disabled or no prior turn matches. Log how many earlier messages Legion LLM offered, GAIA matched and each model stage received. Show the evidence families that changed and the interpretation status on local ingest receipts when available.
+- Emit `action=gaia_llm_call` at the native unknown log level immediately before each structured and proactive model request.
+- Distinguish a recorded contact and an empty interpretation from an actual change in preferences, choices, priorities, vetoes or concepts.
+- Let operators wait for interpretation and review on eligible API turns with `gaia.learning.wait_for_interpretation`. The default remains asynchronous. Disabling conversation understanding takes precedence.
+- Run eligible API interpretations, independent reviews and recorded feedback through Learning jobs. Retain one local contact and apply reviewed evidence once. Check the existing relationship, policy and project again after inference.
+- Correlate each turn with its worker, model calls, job outcomes and delivery receipts. Log scoped cognition, references, dreams, goals, recovery and storage through the framework logger. Debug output includes the structured input.
+- Set `gaia.learning.conversation_thinking` to request optional model thinking for interpretation and review. It defaults to false and leaves the human answer and autonomous planning settings unchanged.
+- Publish revisioned tracker and advisory snapshots without holding a shared monitor over storage. Keep concurrent changes dirty until acknowledged. Preserve committed evidence during overlapping requests, shutdown and erasure.
+- Start Coldstart at boot and recheck the live installation controls after extension discovery. The host can open an empty relationship for a verified owner. Each person's imprint and familiarity start from their own accepted contacts, independent of the installation count.
+- Use current, expressly approved Knowledge references for the matching owner and project. Expose scoped readiness counts, dream timing, evidence counts and goal progress in the owner's Mind report.
+- Offer in-band clarification and progress notices by default. Respect explicit opt-outs and require visible delivery before recording a question or notice as shown.
+- Schedule private dream reviews and goal steps through Tick and the job engine. Restore project clocks and review fingerprints, reject superseded jobs and defer optional preparation under measured load.
+- Reconsider unresolved needs when a relevant authorization changes. Commit the review, proposed check and completion clock together before acknowledging a dream.
+- Request a due review from the authenticated owner’s project with `POST /api/gaia/dream`. The request uses the usual idle, consent and scheduling checks. A queued receipt means the worker still needs to run.
+- Accept signed Slack one-to-one messages for the matching workspace bot and carry native Teams reply IDs into feedback. Both endpoints acknowledge ingestion without automatically replying.
+- Let Mind Growth verify the installed Attention phase with an isolated synthetic signal after a successful anonymous observation. Leave queued human input and the live schedule untouched.
+- Compare approved local release fixtures and contracts with independent observations. Apply each verified result once and remove its influence when supporting approvals expire or change.
+
+### Fixed
+- Check one live Extinction policy per decision. Skip empty learning work and check the queue before preparing a goal. Recheck authorization when claiming work and before model calls. Keep the policy decision logs.
+- Keep a delayed interpretation across neutral activity in another conversation. Reject it after a superseding turn or conflicting evidence. Count overlapping literal and model readings of one project instruction once.
+- Train follow-up forecasts from reviewed questions in both execution modes. Keep the original contact time, exclude one-time exceptions and ignore superseded reviews.
+- Read the current imprint directly when preparing guidance instead of recomputing the full Mind report.
+- Reconsider technically successful work after repeated, uniformly unhelpful human grades. Require a complete scoped record and a viable, untried alternative. Keep the original evidence and score.
+- Report why a turn could not be prepared for interpretation, with its size and active budget where applicable.
+- Record the contact once when Language declines interpretation. Report the decision before dispatch so an empty job cannot appear as a failed model call.
+- Limit the work needed to preview long inputs in cognition logs. Skip preview formatting when the log level is disabled.
+- Report SQLite writer acquisition separately from total transaction time. Record each feedback stage acknowledgement with its original correlation and elapsed time.
+- Release a feedback claim only after acquiring it. Preserve the original error on invalid input and permit a retry after an interrupted check.
+- Allow conversations with the same person to overlap during interpretation and review. A stale result cannot overwrite newer learning.
+- Check owner, source, containment and live database binding before private reads, interpretation or learning. Repeated and regenerated input cannot increment counters.
+- Commit personal evidence and installation replay markers together. Recover pending measurements, contact traces, visible receipts and delivered feedback after interruption without repeating a grade.
+- Filter pending withdrawals at their original scope before composing preferences. Keep claim links through evidence compaction and allow confirmed owner removals during a learning pause.
+- Discard stale familiarity from queued turns after a confirmed task withdrawal. Preserve other tasks, people, projects and independent measurements on the same turn.
+- Distinguish standing goals from current project activity in the owner report. Show only recognized focus and method labels for a selected, permitted project check.
+- Keep project feedback and owner controls in the project selected by the authenticated host. Project detail omits source text and drafts.
+- Allow the same client exchange and evidence IDs in different authenticated projects. Reject ambiguous legacy input instead of learning twice.
+- Bind Memory checkpoints and public maintenance counts to the active installation and boot. Check current worker assignments for scheduled jobs when the host enforces RBAC.
+- Reject a released goal even if Dispatch has yet to return. Wait for the Executive retry interval after a queued job is refused and show the next retry in the owner's Mind report.
+- Recheck Tick and the journal capacity before queued dream work starts and before accepting a result.
+- Check the original input and destination before delayed delivery. Preserve operator queues and cooldowns, withhold unapproved outreach and avoid retrying uncertain sends.
+- Match proposed release checks to the evidence Language actually received. Retain concurrent pursuit steps and reject clipped or stale support.
+- Require the response ID, conversation, exchange and context of a hosted proposal before counting delivery.
+- Recheck read, learning and reasoning permissions before and after a hosted draft check. Keep task-specific corrections out of prompts and draft checks for other work.
+- Isolate attention, reflection, workspace competition, task evidence and diagnostics by owner. Bound tick history fairly across people and projects. Keep optional absence review local and disabled by default.
+- Require durable Memory and managed source erasure receipts before completing relationship termination.
+- Grade the authenticated owner's prediction and intention outcomes through the same typed contract as the original task. Report unresolved decisions in the originating conversation while the process is running.
+
+### Changed
+- Set the wait timeout and polling interval for the host's `legionio dream --wait` command under `gaia.channels.cli`.
+- Configure reply scores, minimum thresholds, the activity modifier and the idle window under `gaia.notifications`. The defaults preserve current behavior. Only the named priority controls the override.
+- Set `gaia.learning.attribution.max_correction_bytes` to limit new correction text or structured data. The default remains 2,048 bytes. A smaller admission limit preserves readable, previously accepted receipts.
+- The local release trial adapter now requires `source: 'verified'` and `verified: true`. Model output and a positive reply cannot supply these measurements.
+- Require `legion-llm >= 0.16.85` for delivered conversation context, withdrawal of paused tool hints and public retrieval. Delivery credit requires the emitted text to match the completed response and the transport to finish successfully.
+- Require Defense 0.1.14 with Language 0.1.17 so changes to conversation limits invalidate dialogue still awaiting review.
+- Require Legion Logging 1.5.6 for native correlation fields. Distinguish a superseded dialogue from a policy change in the rejection reason.
+- Require `lex-knowledge >= 0.6.24` for current owner and source checks in the host.
+- Use the companion versions listed in the README for the current scheduling, evidence, delivery and privacy contracts.
+
+## [0.13.3] - 2026-12-22
+
+### Fixed
+- A direct human text turn now reports success only after the owner’s local Mind commits it. Missing attribution, private or excluded input, storage failure and replay return a reason without another signal or bond update. Ambient and non-text signals report `signal_only`.
+- Apply the same checks to serialized text and source labels. Keep a non-text signal from reusing an older human observation when a channel repeats an exchange ID.
+- Check the original source and privacy flags before interpreting a turn or stripping request metadata. The native API and Teams webhook distinguish confirmed learning, signal-only input and routed handoffs.
+- Bind retry evidence to the agent, owner, conversation, exchange, event key, project and text. An exact retry can recover the same project after restart without adding observations. Store only an opaque digest of the binding.
+- Attribute feedback to the applied sources of one delivered response. Reject failed delivery, duplicate receipts and mismatched owner or project references.
+- Apply a correction only to its matching domain when an answer used several preferences.
+- Resolve a prior response only through one pending delivery in the same owner, project and dialogue. Recheck the original proposal before dispatch and credit to reject stale sessions.
+
+### Changed
+- Require `legion-llm >= 0.16.63` for the shared human-turn and response delivery paths.
+
+## [0.13.2] - 2026-12-18
+
+### Added
+- Learn working preferences from human turns attributed by the host, isolate evidence by agent, owner and project, and explain decisions with supporting observations.
+- Let Tick schedule each person's idle dreams. Ground narration in current observations, goals, proposed checks, outcomes and that partnership's recent journal. Discard stale replies after new input, corrections or withdrawal.
+- Resume the last learned project and Tick's idle schedule after a restart. Check the current owner and preserve the wait after each dream without replaying human input.
+- Use approved project references, opt-in clarification and allowed live Mesh capabilities to break ties between supported choices. Recheck the current context before accepting an Executive result.
+- Use `Legion::LLM.structured` for multilingual interpretation, independent review and goal work. Familiar instructions still work without a model.
+- Resume plan, draft and verification steps after restart. Keep unsupported work out of responses and let the owner correct, withdraw, retry or forget it.
+- Include a disposable offline restart example, recorded multilingual fixtures and a decision explorer.
+
+### Changed
+- Register GAIA defaults with Legion Settings and read live operator overrides directly. Move heartbeat cadence to `extensions.tick.heartbeat_interval`. Set tracker flush, absence and proactive delivery limits under `gaia`.
+- Configure channel lengths, Teams key cache lifetime, follow-up reserves, signal history, tool predictions and dream summary limits through `gaia`.
+- Require `lex-knowledge >= 0.6.22` to load local reference defaults when GAIA runs without extension discovery.
+- Require `legion-data >= 1.11.12` for named local models bound to each SQLite connection. Use Apollo's transaction for scoped tracker, search index and source link erasure.
+- Use Social's scoped calibration client and snapshot restore API and call Synapse with named confidence arguments.
+- Use the host's human principal for native input, response observations and personal routes. Preserve the same owner when a display name differs from the principal ID.
+- Allow follow-up windows up to the 128-record snapshot limit. Configure per-owner proposal, receipt and correction limits while retaining replay checks and interrupted claims.
+- Apply the configured history, signal and pending outcome capacities, per-source workspace limits, route salience, concept page size and memory matching limits. Use Coldstart 0.1.7 to honor the observation window.
+- Withhold an unsupported forecast inquiry and its preparation when the evidence window changes. Preserve the original grades and cite only the trials Self scored.
+- Apply live GAIA settings for follow-up history, method evidence, context limits and behavior thresholds. Honor the Inference deadline and the Attention and Language limits on prior context without invalidating older snapshots.
+- Pause private learning, pending observations and feedback when learning is disabled. Keep document revocation and bond termination available during the pause.
+- Identify internal model calls by service, class and versioned client. Disable nested debate while preserving ordinary routing and metering.
+- Use the extension helpers for reference ranking, answer context and idle budgets. Pass only approved document revisions for the current owner and project to the local passage matcher.
+- Run the standalone restart example and GAIA tests without a host dependency. The service continues to schedule Executive jobs through Tick and Ingress.
+- Use Learning’s forecast runner for follow-up predictions and keep runner metadata out of partner reports.
+- Require `lex-apollo >= 0.4.55` for the local reference evidence helper that GAIA loads at startup.
+- Require Imagination 0.1.17 for scoped evidence and incremental dream compaction, and Language 0.1.16 for narration with up to 12 previous dreams by default.
+- Use Attention 0.1.11, Memory 0.2.5 and Self 0.1.20 for scoped learning and reflection.
+- Let Tick trigger due work after leaving the heartbeat lock. Executive runs each step through LegionIO Runner. A bare heartbeat no longer executes a goal.
+- Give Mesh ownership of transport subscriptions and correlate deliveries with the current worker, request and owner.
+- Preserve original exceptions in framework reporting. Use the public structured model interface with standard routing, auditing and metering.
+- Require Legion LLM 0.16.62 for the shared chat helper and embedding request limits used by the cognitive extensions.
+
+### Fixed
+- Keep dirty trackers available after an interrupted shutdown or failed final write. Hosts can check `Legion::Gaia.shutdown_retryable?` before retrying.
+- Let the offline restart example find path-installed gems in isolated workers while keeping parent configuration and credentials out of the child environment.
+- Validate feedback limits before updating proposals or claims, and remove only the selected owner's Self relationship arc on erasure.
+- Honor the active evidence limit when several observations confirm a habit together. Limit candidates before ranking and preserve vetoes from corrections outside that window.
+- Clean up a routed input only after its reservation succeeds. Preserve the original error and let an uncommitted delivery retry.
+- Keep feedback replay protection and ambiguous delivery detection after receipt eviction and restart. Erasure removes the retained owner-scoped digests.
+- Reject stale results after cancellation, corrections, revoked access, shutdown and lease expiry. Keep model calls outside database transactions.
+
 ## [0.10.0] - 2026-10-30
 
 ### Added
