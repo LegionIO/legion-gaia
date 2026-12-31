@@ -1184,13 +1184,13 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.31
+### Minimum companion versions for 0.13.32
 
 | Provider | Supported behavior |
 |----------|--------------------|
 | `legion-json 1.3.4` | Explicit native key encoding and recognized historical lookup formats |
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
-| `legion-apollo 0.5.15`, `lex-apollo 0.4.63`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions, passage selection and sole-expert checks |
+| `legion-apollo 0.5.21`, `lex-apollo 0.4.63`, `lex-knowledge 0.6.24` | Bound native tracker-presence queries, local recovery, approved document revisions, passage selection and sole-expert checks |
 | `lex-agentic-memory 0.2.18`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
 | `lex-tick 0.1.23`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
@@ -1483,11 +1483,22 @@ If an exact scoped read finds rows under a historical owner encoding, erasure
 reports `historical_key_encoding` and remains incomplete. Those rows are retained;
 the existing canonical deletion operation is unchanged.
 
-Agentless snapshots written by 0.10 have no proven installation owner. The
-current Apollo interface cannot establish their absence through its scoped
-snapshot read. Whole-history erasure remains a release hold at that boundary;
-a scoped deletion receipt must not be taken as proof that those older rows
-were erased. This release does not migrate, reassign or delete them.
+Agentless snapshots written by 0.10 have no proven installation owner. Before
+acknowledging complete snapshot erasure, GAIA checks the exact old identity tag
+against the known bond, behavior, calibration, response-attribution and relationship
+arc families in its captured local Apollo dataset. These bounded native presence
+checks select a literal, include expired rows and read no historical content.
+Matching rows return `legacy_snapshots_present`; failed checks or a changed identity,
+agent or store return `legacy_coverage_unknown`. A concurrent accepted writer also
+prevents completion. The successful canonical deletion remains separately recorded
+as `scoped_erased: true` when historical coverage is incomplete.
+
+Successful empty checks cover only that known 0.10 tag contract, exact identity and
+captured current store. They cannot establish a different prior identity or another
+historical format. Such evidence remains unresolved. Presence never establishes
+installation ownership or deletion authority. This release does not migrate,
+reassign, retag or delete historical rows; termination and durable completion keep
+their all-store meaning and require every store's acknowledgment.
 
 Native Curiosity questions remain in process for the same partner, project
 and relationship generation, so later agenda formation can use the original

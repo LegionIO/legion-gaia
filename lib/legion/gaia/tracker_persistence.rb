@@ -145,6 +145,39 @@ module Legion
         tags.include?('self-knowledge') && tags.intersect?(%w[bond behavior])
       end
 
+      def erasure_scope(identity:, store:)
+        agent = Legion::Gaia.agent_id
+        return unless identity.instance_of?(String) && identity.valid_encoding? &&
+                      agent.instance_of?(String) && agent.valid_encoding?
+
+        database = Legion::Data::Local.connection
+        return unless database
+
+        { identity: identity.dup.freeze, origin: identity, agent: agent.dup.freeze, database: database,
+          knowledge: Legion::Data::Model::Local::Apollo::Knowledge.on(database: database), store: store }.freeze
+      end
+
+      def erasure_scope_current?(scope:)
+        scope[:origin] == scope[:identity] && Legion::Gaia.agent_id == scope[:agent] &&
+          apollo_local?(store: scope[:store]) && scope[:store].started? && Legion::Data::Local.connected? &&
+          Legion::Data::Local.connection.equal?(scope[:database])
+      end
+
+      # This exact 0.10 tag contract proves presence, never installation ownership.
+      # Dataset#empty? selects a literal only; expired snapshots remain eligible.
+      def legacy_owner_entries?(scope:)
+        owner = "i:#{Digest::SHA256.hexdigest(scope[:identity])[0, 62]}"
+        families = [%w[self-knowledge bond], %w[self-knowledge behavior], %w[gaia_calibration],
+                    %w[gaia response-attribution], %w[bond relationship_arc]]
+        scope[:database].transaction(savepoint: true, rollback: :reraise) do
+          families.any? do |tags|
+            raise IOError, 'historical store changed' unless erasure_scope_current?(scope: scope)
+
+            !scope[:knowledge].tracker_snapshots(tags: tags + [owner]).empty?
+          end
+        end
+      end
+
       def owned_entry?(row:, identity:)
         tags = read_tags(row: row)
         return false unless erasable_family?(tags: tags)
@@ -318,9 +351,16 @@ module Legion
       # Apollo owns the atomic removal of index entries and source links.
       # GAIA checks the family and payload under that same transaction.
       def erase_identity_entries(identity:, store:, **)
-        unless apollo_local?(store: store) && agent_tag && !identity.to_s.strip.empty? && Legion::Data::Local.connected?
+        unless apollo_local?(store: store) && agent_tag && Legion::Data::Local.connected?
           return { erased: false, durable: false, reason: :local_erasure_unavailable }
         end
+
+        scope = erasure_scope(identity: identity, store: store)
+        unless scope && !scope[:identity].strip.empty? && erasure_scope_current?(scope: scope)
+          return { erased: false, durable: false, reason: :legacy_coverage_unknown }
+        end
+
+        identity = scope[:identity]
 
         # The durable revocation already rejects new snapshots. A writer
         # accepted before it must finish before erasure can be acknowledged.
@@ -338,9 +378,10 @@ module Legion
           return { erased: false, durable: false, reason: :local_erasure_failed }
         end
 
-        if historical_owner_entries?(identity: identity, store: store)
+        reason = erasure_coverage(scope: scope)
+        if reason
           return { erased: false, durable: false, scoped_erased: true, count: result[:count],
-                   reason: :historical_key_encoding }
+                   reason: reason }
         end
 
         log.info("action=erase_snapshots count=#{result[:count]} durable=true")
@@ -349,6 +390,22 @@ module Legion
         handle_exception(e, level: :warn, operation: 'gaia.tracker_persistence.erase_identity_entries')
         { erased: false, durable: false, reason: :local_erasure_failed }
       end
+
+      def erasure_coverage(scope:, **)
+        return :legacy_coverage_unknown unless erasure_scope_current?(scope: scope)
+        return :historical_key_encoding if historical_owner_entries?(identity: scope[:identity], store: scope[:store])
+
+        present = legacy_owner_entries?(scope: scope)
+        return :legacy_coverage_unknown unless erasure_scope_current?(scope: scope)
+        return :snapshot_in_flight if @writes.values.intersect?(identity_tags(identity: scope[:identity]))
+
+        :legacy_snapshots_present if present
+      rescue *STORAGE_ERRORS => e
+        failure = Legion::Apollo::Helpers::GaiaState::PrivateError.new(error_class: e.class.name)
+        handle_exception(failure, level: :warn, operation: 'gaia.tracker_persistence.erasure_coverage')
+        :legacy_coverage_unknown
+      end
+      private_class_method :erasure_coverage
 
       # A scoped historical read proves incomplete coverage, not deletion authority.
       def historical_owner_entries?(identity:, store:, **)

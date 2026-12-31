@@ -11,6 +11,7 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
   let(:store) { Legion::Apollo::Local }
   let(:bonds) { Legion::Gaia::BondRegistry }
   let(:behavior) { Legion::Gaia::BehavioralSynapse }
+  let(:knowledge) { Legion::Data::Model::Local::Apollo::Knowledge.on(database: db) }
 
   before do
     allow(Legion::Gaia).to receive(:agent_id).and_return('agent-one')
@@ -53,6 +54,197 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     bonds.register(identity: 'shared', bond: :partner, strength: 0.8)
     behavior.crystallize(identity: 'shared', domain: 'format', directive: directive, origin: 'explicit')
     expect(described_class.flush_all(store: store)).to be true
+  end
+
+  def legacy_owner(identity: 'shared')
+    "i:#{Digest::SHA256.hexdigest(identity)[0, 62]}"
+  end
+
+  def store_legacy(identity: 'shared', family: %w[self-knowledge bond], expired: false)
+    result = store.write_entry(content: 'opaque historical payload', tags: family + [legacy_owner(identity: identity)],
+                               source_channel: 'gaia', access_scope: 'private',
+                               expires_at: expired ? '2000-01-01T00:00:00.000Z' : '9999-12-31T23:59:59.999Z')
+    expect(result[:success]).to be(true)
+  end
+
+  def after_legacy_probe(&effect)
+    owner = legacy_owner
+    called = false
+    extension = Module.new do
+      define_method(:tracker_snapshots) do |**args|
+        rows = super(**args)
+        next rows unless args[:tags].include?(owner)
+
+        rows.with_extend(Module.new do
+          define_method(:empty?) do
+            result = super()
+            unless called
+              called = true
+              effect.call
+            end
+            result
+          end
+        end)
+      end
+    end
+    selected = knowledge.with_extend(extension)
+    allow(Legion::Data::Model::Local::Apollo::Knowledge).to receive(:on).with(database: db).and_return(selected)
+  end
+
+  it 'attests an empty known legacy contract on a new store using literal-only bounded reads' do
+    queries = []
+    logger = double('query observer', info: nil, error: nil, warn: nil)
+    allow(logger).to receive(:info) { |query| queries << query }
+    db.loggers << logger
+
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: true, durable: true, count: 0)
+
+    checks = queries.grep(/#{legacy_owner}/)
+    expect(checks.size).to eq(5)
+    expect(checks).to all(match(/SELECT 1 AS ['"]?one['"]?.*LIMIT 1/))
+    expect(checks).to all(satisfy { |query| !query.include?('content') })
+  end
+
+  [%w[self-knowledge bond], %w[self-knowledge behavior], %w[gaia_calibration],
+   %w[gaia response-attribution], %w[bond relationship_arc]].each do |family|
+    it "retains expired 0.10 #{family.join('/')} rows and refuses complete erasure" do
+      store_legacy(family: family, expired: true)
+      before = knowledge.all
+
+      expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+        .to include(erased: false, durable: false, scoped_erased: true, reason: :legacy_snapshots_present)
+      expect(knowledge.all).to eq(before)
+    end
+  end
+
+  it 'keeps legacy contents opaque while acknowledging only the canonical deletion' do
+    store_legacy
+    record_state(directive: 'plain')
+    expect(bonds.persist_lifecycle(identity: 'shared', state: :revoked, store: store)).to be(true)
+    retained = knowledge.tracker_snapshots(tags: [legacy_owner]).all
+
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: false, durable: false, scoped_erased: true, count: 2, reason: :legacy_snapshots_present)
+    expect(knowledge.tracker_snapshots(tags: [legacy_owner]).all).to eq(retained)
+    expect(bonds.blocked?(identity: 'shared')).to be(true)
+    expect(described_class.hydrate_all(store: store)).to be(true)
+    expect(bonds.blocked?(identity: 'shared')).to be(true)
+  end
+
+  it 'does not confuse other owners, unrelated families or a legacy lifecycle barrier with erasable history' do
+    store_legacy(identity: 'other')
+    store_legacy(family: ['unrelated'])
+    store_legacy(family: ['gaia_lifecycle'])
+    before = knowledge.all
+
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: true, durable: true, count: 0)
+    expect(knowledge.all).to eq(before)
+  end
+
+  it 'requires the original GAIA private or local source for legacy presence' do
+    store_legacy
+    knowledge.update(source_channel: 'other')
+    before = knowledge.all
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: true, durable: true, count: 0)
+    expect(knowledge.all).to eq(before)
+
+    knowledge.update(source_channel: 'gaia', access_scope: 'local')
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: false, durable: false, reason: :legacy_snapshots_present)
+  end
+
+  it 'does not infer a legacy identity from an arbitrary object or invalid string encoding' do
+    alternate_identity = Class.new(String) do
+      def to_s = 'other'
+    end.new('shared')
+    [Object.new, alternate_identity, "\xFF".b.force_encoding(Encoding::UTF_8)].each do |identity|
+      expect(store).not_to receive(:delete_gaia_entries)
+      expect(described_class.erase_identity_entries(identity: identity, store: store))
+        .to include(erased: false, durable: false, reason: :legacy_coverage_unknown)
+    end
+  end
+
+  it 'keeps malformed historical tag storage unknown without reading its content' do
+    store_legacy
+    knowledge.update(tags: '{')
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: false, durable: false)
+    expect(knowledge.get(:content)).to eq('opaque historical payload')
+  end
+
+  it 'refuses an all-store acknowledgment when the original identity changes during the read' do
+    identity = +'shared'
+    after_legacy_probe { identity.replace('other') }
+    expect(described_class.erase_identity_entries(identity: identity, store: store))
+      .to include(erased: false, durable: false, scoped_erased: true, reason: :legacy_coverage_unknown)
+  end
+
+  it 'refuses an all-store acknowledgment when the active agent changes during the read' do
+    after_legacy_probe { allow(Legion::Gaia).to receive(:agent_id).and_return('agent-two') }
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: false, durable: false, scoped_erased: true, reason: :legacy_coverage_unknown)
+  end
+
+  it 'refuses an all-store acknowledgment when the selected local service stops during the read' do
+    after_legacy_probe { allow(store).to receive(:started?).and_return(false) }
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: false, durable: false, scoped_erased: true, reason: :legacy_coverage_unknown)
+  end
+
+  it 'never follows a replaced connection or attests it from the captured older store' do
+    replacement = Sequel.sqlite
+    after_legacy_probe { allow(Legion::Data::Local).to receive(:connection).and_return(replacement) }
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: false, durable: false, scoped_erased: true, reason: :legacy_coverage_unknown)
+    expect(replacement.tables).to be_empty
+  ensure
+    allow(Legion::Data::Local).to receive(:connection).and_return(db)
+    replacement&.disconnect
+  end
+
+  it 'preserves the scoped receipt and rolls back a failed legacy read transaction without publishing details' do
+    store_legacy(identity: 'other')
+    before = knowledge.all
+    after_legacy_probe do
+      knowledge.update(content: 'uncommitted fixture change')
+      raise IOError, 'private fixture content must not reach diagnostics'
+    end
+    expect(described_class).to receive(:handle_exception) do |error, **|
+      expect(error.message).not_to include('private fixture')
+      expect(error.cause).to be_nil
+    end
+
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: false, durable: false, scoped_erased: true, count: 0, reason: :legacy_coverage_unknown)
+    expect(knowledge.all).to eq(before)
+  end
+
+  it 'rechecks a writer admitted during the presence queries before acknowledging erasure' do
+    entered = Queue.new
+    release = Queue.new
+    bonds.register(identity: 'shared', bond: :partner)
+    allow(store).to receive(:write_entry).and_wrap_original do |method, **args|
+      entered << true
+      raise 'writer fixture timed out' unless release.pop(timeout: 5)
+
+      method.call(**args)
+    end
+    writer = nil
+    after_legacy_probe do
+      writer = Thread.new { described_class.flush_tracker(tracker: Legion::Gaia::BondTracker, store: store) }
+      expect(entered.pop(timeout: 3)).to be(true)
+    end
+
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: false, durable: false, scoped_erased: true, reason: :snapshot_in_flight)
+    release << true
+    expect(writer.join(3)&.value).to be(true)
+  ensure
+    release << true
+    writer&.join(3)
   end
 
   it 'reads verified historical owner encodings without rewriting snapshots or importing another agent' do

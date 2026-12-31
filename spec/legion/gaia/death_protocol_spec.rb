@@ -149,6 +149,30 @@ RSpec.describe Legion::Gaia::DeathProtocol do
     expect(bonds.register(identity: 'a', bond: :partner, strength: 1.0)).to be_nil
   end
 
+  it 'keeps termination incomplete across restart when expired agentless history remains' do
+    owner = "i:#{Digest::SHA256.hexdigest('a')[0, 62]}"
+    written = store.write_entry(content: 'opaque legacy snapshot', tags: ['self-knowledge', 'bond', owner],
+                                source_channel: 'gaia', access_scope: 'private',
+                                expires_at: '2000-01-01T00:00:00.000Z')
+    expect(written[:success]).to be(true)
+    knowledge = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db)
+    retained = knowledge.tracker_snapshots(tags: [owner]).all
+
+    result = described_class.terminate_bond!(identity: 'a', confirm: true, store: store)
+    expect(result).to include(terminated: false, durable: false)
+    expect(result.dig(:receipt, :local_snapshots))
+      .to include(erased: false, durable: false, scoped_erased: true, reason: :legacy_snapshots_present)
+    expect(knowledge.tracker_snapshots(tags: [owner]).all).to eq(retained)
+    expect(bonds.terminating?(identity: 'a')).to be(true)
+
+    Legion::Gaia.shutdown
+    Legion::Gaia.boot(agent_id: 'agent-one')
+    expect(bonds.terminating?(identity: 'a')).to be(true)
+    expect(bonds.terminated?(identity: 'a')).to be(false)
+    expect(bonds.partner?(identity: 'a:b')).to be(true)
+    expect(knowledge.tracker_snapshots(tags: [owner]).all).to eq(retained)
+  end
+
   it 'erases the scoped preference history and preserves the other partner through a full restart' do
     %w[a a:b].each do |identity|
       written = Legion::Extensions::Mesh::Helpers::PreferenceProfile.store_preference(
