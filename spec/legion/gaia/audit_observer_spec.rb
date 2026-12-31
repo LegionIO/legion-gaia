@@ -19,13 +19,29 @@ RSpec.describe Legion::Gaia::AuditObserver do
       routing: { provider: provider, model: 'model' }, tools_used: [{ name: tool }], timestamp: Time.now.utc }
   end
 
-  it 'accepts the named Legion LLM callback without attributing service work to the human' do
+  it 'accepts positional and named Legion LLM events once without attributing service work to the human' do
+    observer.process_event(audit_event(identity: 'reader', tool: 'lookup'))
     observer.process_event(event: audit_event(identity: 'reader', tool: 'lookup'))
     observer.process_event(event: audit_event(identity: 'reader', type: :service, provider: :openai, tool: 'review'))
 
-    expect(observer.user_preferences(identity: 'reader')).to include(count: 1,
+    expect(observer.user_preferences(identity: 'reader')).to include(count: 2,
                                                                      routing: hash_including(provider: :anthropic))
     expect(observer.tool_patterns_for(identity: 'reader').keys).to eq(['lookup'])
+    expect(observer.tool_patterns_for(identity: 'reader')['lookup'][:count]).to eq(2)
+  end
+
+  it 'rejects ambiguous or missing event arguments before recording and ignores explicit nil or false' do
+    expect(observer).not_to receive(:record_routing_preference)
+    expect(observer).not_to receive(:record_tool_patterns)
+    [nil, false].each do |event|
+      expect(observer.process_event(event)).to be_nil
+      expect(observer.process_event(event: event)).to be_nil
+    end
+    event = audit_event(identity: 'reader', tool: 'lookup')
+    calls = [-> { observer.process_event }, -> { observer.process_event(event, event: event) },
+             -> { observer.process_event(nil, event: nil) }, -> { observer.process_event(event, event) }]
+    calls.each { |call| expect(&call).to raise_error(ArgumentError) }
+    expect(observer.tool_patterns).to be_empty
   end
 
   it 'keeps interleaved human hints private rather than promoting them to global patterns' do

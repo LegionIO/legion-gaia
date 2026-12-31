@@ -12,6 +12,7 @@ require 'legion/extensions/mesh/helpers/registry'
 require 'legion/extensions/mind_growth/runners/analyzer'
 require 'legion/extensions/mind_growth/runners/dream_ideation'
 require 'legion/gaia/settings'
+require 'legion/gaia/mind/departure_check'
 require 'legion/logging/helper'
 
 module Legion
@@ -24,6 +25,7 @@ module Legion
 
         class << self
           include Legion::Logging::Helper
+          include Legion::Gaia::Mind::DepartureCheck
 
           # WorkCycle keeps the exact leased request. Only an admitted worker
           # reads these sources, outside the owner's reservation and commit.
@@ -83,22 +85,6 @@ module Legion
             return requirements unless issue || requirements[:verification] || claim.dig(:step, :independent_review)
 
             requirements.merge(research_need: :independent_check)
-          end
-
-          def departure_check(requester:, capability:, topic:, **)
-            return {} unless Legion::Gaia.private_capability?(capability: :mesh, additional: [:pursue])
-
-            registry = Legion::Extensions::Mesh::Helpers::Registry.instance
-            transition = registry.goal_departure(requester:, capability:)
-            return {} unless transition
-
-            digest = Legion::Extensions::Apollo::Helpers::ReferenceEvidence.topic_digest(topic: topic)
-            risk = Legion::Extensions::Apollo::Runners::Expertise.departure_risk(
-              transition: transition, topic_digest: digest, requester:, capability:, &registry.method(:goal_departure)
-            )
-            return {} unless risk == { transition_id: transition.fetch(:transition_id), action: :verify_alternative }
-
-            { verification: risk[:action], verification_revision: risk[:transition_id] }
           end
 
           # Match an operation and its owner separately. A common verb such

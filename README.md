@@ -645,7 +645,12 @@ suggestion earns no credit for actually doing the check.
 
 Only a recent Mesh departure and matching shared expertise qualify.
 A missed heartbeat, unrelated topic or missing data connection leaves
-the ordinary review in place. A rejoin or changed assessment before
+the ordinary review in place. GAIA reads current source-backed expertise
+through Apollo's ordinary bounded all-domain query. An incomplete
+view cannot establish that no other normalized-equivalent domain has coverage.
+`gaia.learning.context.departure_domain_limit` bounds that comparison (8192 by
+default); exceeding it leaves coverage unknown and preserves ordinary review.
+A rejoin or changed assessment before
 commit invalidates the pending answer. These checks use the existing
 draft and review calls and do not change the person's preferences.
 Once a draft requires the separate citation, that requirement follows
@@ -1247,7 +1252,7 @@ end
 | `Legion::Gaia.record_concept_feedback(identity:, concept_id:, outcome:, evidence_id:)` | Confirm, reject, correct, retain or forget a memory. Deletion requires `confirm: true`. |
 | `Legion::Gaia.record_method_outcome(identity:, task:, focus:, method:, success:, evidence_id:, source: 'verified', verified: true)` | Record a verified local trial. No HTTP route accepts a machine grade from a client. |
 | `Legion::Gaia.record_goal_feedback(identity:, goal_id:, outcome:, evidence_id:)` | Report help, rejection, resolution, cancellation or a confirmed withdrawal. |
-| `Legion::Gaia.ingest(input_frame:)` | Return an [input receipt](#input-and-delivery-receipts), local buffer depth and correlation IDs when accepted. Rejections include a reason. |
+| `Legion::Gaia.ingest(frame)` / `Legion::Gaia.ingest(input_frame: frame)` | Supply exactly one non-nil frame. Return an [input receipt](#input-and-delivery-receipts), local buffer depth and correlation IDs when accepted. Rejections include a reason. |
 | `Legion::Gaia.heartbeat` | Drain one scoped batch and execute one budgeted tick. Includes `phases_scheduled`, results, and correlation. |
 | `Legion::Gaia.respond(content:, channel_id:, ...)` | Preserve the original input owner/destination when replying; apply lifecycle and delivery gates. |
 | `Legion::Gaia.status(identity: nil)` | Runtime state, persistence readiness, and scoped demonstrated capabilities. |
@@ -1261,6 +1266,11 @@ end
 | `Legion::Gaia.record_response_applied(advisory_id:, identity:, applied:)` | Persist a returned/sent/acknowledged receipt for explicitly selected source IDs. |
 | `Legion::Gaia::Disclosure.report(identity:)` | Describe the same live/restored state used by behavior and the actual privacy/deletion boundaries. |
 | `Legion::Gaia::DeathProtocol.terminate_bond!(identity:, confirm: true)` | Persist the barrier before erasure and return per-store acknowledgments. Partial failures remain blocked and retryable. |
+
+The released `BondRegistry.partner?(identity)` and `AuditObserver#process_event(event)`
+callbacks also accept `identity:` and `event:` respectively. Supply one argument
+representation per call. The event is the complete audit Hash; service work does
+not become a human routing preference.
 
 ## Configuration
 
@@ -1311,6 +1321,7 @@ gaia:
       observation_characters: 2048
       pending_measurements: 128
       pending_removals: 64
+      departure_domain_limit: 8192
   behavior:
     max_evidence: 32
     min_confirmations: 2

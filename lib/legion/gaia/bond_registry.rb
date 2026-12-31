@@ -17,6 +17,8 @@ module Legion
       TO_APOLLO_TAGS = %w[self-knowledge bond].freeze
       LIFECYCLE_TAGS = %w[gaia_lifecycle].freeze
       BLOCKED_STATES = %i[terminating terminated revoked].freeze
+      UNSUPPLIED_IDENTITY = Object.new.freeze
+      private_constant :UNSUPPLIED_IDENTITY
 
       # A writer publishes its change and the applicable privacy checks together.
       # Only detached values are edited. A retry never repeats storage or caller work.
@@ -103,8 +105,13 @@ module Legion
         value && (value[:channel_identity] || value[:identity])
       end
 
-      def partner?(identity:, recover: true, **)
-        return false if identity.nil? || blocked?(identity: identity)
+      def partner?(subject = UNSUPPLIED_IDENTITY, identity: UNSUPPLIED_IDENTITY, recover: true, **)
+        if subject.equal?(UNSUPPLIED_IDENTITY) == identity.equal?(UNSUPPLIED_IDENTITY)
+          raise ArgumentError, 'supply exactly one identity'
+        end
+
+        identity = subject if identity.equal?(UNSUPPLIED_IDENTITY)
+        return false if identity.nil? || identity == false || blocked?(identity: identity)
 
         value = entry(identity:, recover:)
         return false unless value && value[:bond] == :partner

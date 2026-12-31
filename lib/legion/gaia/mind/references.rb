@@ -146,7 +146,7 @@ module Legion
           log.debug do
             "[gaia] action=reference_evidence goal_id=#{goal_id} grants=#{grants.size} matches=#{matches.size}"
           end
-          { available: true, gaia_private: true, matches: matches }
+          { available: true, matches: matches }
         end
 
         private

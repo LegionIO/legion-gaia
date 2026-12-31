@@ -14,6 +14,33 @@ RSpec.describe Legion::Gaia, 'input receipts' do
                                  metadata: turn.slice(:conversation_id, :exchange_id).merge(source_type: :human_direct))
   end
 
+  it 'admits positional and named frames through the same single interpretation and commit path' do
+    second = human.with(id: 'second-frame', metadata: human.metadata.merge(exchange_id: 'action-2'))
+    [human, second].each do |frame|
+      expect(described_class).to receive(:understand_frame).with(frame: frame, previous_response: nil, history: nil)
+                                                           .once.and_call_original
+      expect(described_class).to receive(:commit_input).with(hash_including(input_frame: frame)).once.and_call_original
+    end
+    expect(described_class.ingest(human)).to include(ingested: true, observed: true)
+    expect(described_class.ingest(input_frame: second)).to include(ingested: true, observed: true)
+    expect(report[:observations]).to eq(2)
+    expect(described_class.sensory_buffer.size).to eq(2)
+  end
+
+  it 'rejects missing, nil, ambiguous and excess frames before validation or any input effect' do
+    expect(Legion::Gaia::Settings).not_to receive(:validate!)
+    expect(described_class).not_to receive(:understand_frame)
+    expect(described_class).not_to receive(:commit_input)
+    calls = [-> { described_class.ingest }, -> { described_class.ingest(nil) },
+             -> { described_class.ingest(input_frame: nil) },
+             -> { described_class.ingest(human, input_frame: human) },
+             -> { described_class.ingest(human, input_frame: nil) },
+             -> { described_class.ingest(human, human) }]
+    calls.each { |call| expect(&call).to raise_error(ArgumentError) }
+    expect(described_class.sensory_buffer).to be_empty
+    expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).count).to eq(0)
+  end
+
   it 'records a neutral turn without claiming model interpretation or inventing a preference' do
     result = described_class.observe_turn(**turn)
     expect(result).to include(status: :accepted, ingested: true, learned: false, observed: true,

@@ -13,6 +13,9 @@ module Legion
       include Singleton
       include Legion::Logging::Helper
 
+      UNSUPPLIED_EVENT = Object.new.freeze
+      private_constant :UNSUPPLIED_EVENT
+
       def initialize
         @user_prefs          = {}
         @tool_patterns       = {}
@@ -20,7 +23,12 @@ module Legion
         @mutex = Mutex.new
       end
 
-      def process_event(event:, **)
+      def process_event(payload = UNSUPPLIED_EVENT, event: UNSUPPLIED_EVENT, **)
+        if payload.equal?(UNSUPPLIED_EVENT) == event.equal?(UNSUPPLIED_EVENT)
+          raise ArgumentError, 'supply exactly one event'
+        end
+
+        event = payload if event.equal?(UNSUPPLIED_EVENT)
         return unless event.is_a?(Hash)
 
         caller = event[:caller]

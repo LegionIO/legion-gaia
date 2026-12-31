@@ -106,7 +106,7 @@ module Legion
         limits!(policy[:context], max_projects: 1..MIND_PROJECT_LIMIT, max_grants: 1..16, max_prior_goals: 0..4,
                                   max_recalled: 1..6, max_directives: 1..7, observation_characters: 1..2048,
                                   pending_measurements: 1..MIND_RECORD_LIMIT,
-                                  pending_removals: 1..MIND_RECORD_LIMIT)
+                                  pending_removals: 1..MIND_RECORD_LIMIT, departure_domain_limit: 1..)
         evidence = policy[:evidence]
         limits!(evidence, max_choices: 1..MIND_RECORD_LIMIT, max_outcomes: 1..MIND_RECORD_LIMIT,
                           min_attempts: 1..MIND_RECORD_LIMIT)

@@ -2014,8 +2014,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       Legion::Gaia.reference_evidence(identity: identity, goal_id: goal[:id], **scope)
     end
     evidence = read.call
-    expect(evidence).to include(available: true, gaia_private: true)
-    expect(evidence[:matches]).to all(include(gaia_private: true))
+    expect(evidence).to include(available: true)
+    expect(evidence).not_to have_key(:gaia_private)
+    expect(evidence[:matches].flat_map(&:keys)).not_to include(:gaia_private)
     expect(evidence[:matches].first[:excerpt]).to include('armario 47')
     expect(read.call(identity: 'other')[:matches]).to be_empty
     expect(read.call(project: 'other')[:matches]).to be_empty
@@ -2048,7 +2049,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     ).and_call_original
 
     evidence = Legion::Gaia.reference_evidence(identity: person, goal_id: goal[:id])
-    expect(evidence[:matches]).to contain_exactly(hash_including(document_id: documents.first, gaia_private: true))
+    expect(evidence[:matches]).to contain_exactly(hash_including(document_id: documents.first))
     Legion::Gaia.revoke_reference!(identity: person, document_id: documents.first)
     expect(Legion::Gaia.reference_evidence(identity: person, goal_id: goal[:id])[:matches]).to be_empty
   end
@@ -2289,6 +2290,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     let(:other_check) { 'Si falta la revisión habitual → ¿Coincide el inventario con la segunda lista de material?' }
     let(:sole_expert) { { present: true } }
     let(:lookups) { [] }
+    let(:coverage) { { success: true, complete: true, alternatives: [] } }
+    let(:during_coverage) { -> {} }
 
     around do |example|
       config = { client_name: 'local', enabled: true, goal_providers: [rule] }
@@ -2297,14 +2300,17 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
     before do
       allow(Legion::Extensions::Mesh::Helpers::Registry).to receive(:instance).and_return(registry)
-      allow(Legion::Extensions::Apollo::Runners::Expertise).to receive(:departure_risk) do |transition:, topic_digest:,
-                                                                                           **query, &lookup|
+      expertise = Legion::Extensions::Apollo::Runners::Expertise
+      allow(expertise).to receive(:get_expertise) do |domain:, all_domains:, limit:, min_proficiency:|
         expect(db.in_transaction?).to be(false)
-        expect(query).to eq(rule.slice(:requester, :capability))
-        expect(topic_digest).to eq(Digest::SHA256.hexdigest('cañas del oboe'))
-        expect(lookup.call(**query)).to eq(transition)
+        expect([domain, all_domains, min_proficiency]).to eq([nil, true, 0.0])
+        expect(limit).to eq(Legion::Settings[:gaia][:learning][:context][:departure_domain_limit])
+        transition = registry.goal_departure(**rule.slice(:requester, :capability))
         lookups << transition.fetch(:transition_id)
-        { action: :verify_alternative, transition_id: transition[:transition_id] } if sole_expert[:present]
+        entries = sole_expert[:present] ? [{ agent_id: rule[:agent_id], domain: 'Cañas del oboe' }] : []
+        entries += coverage[:alternatives]
+        during_coverage.call
+        coverage.slice(:success, :complete).merge(entries: entries, count: entries.size)
       end
       expect(registry.merge_peer(peer: peer, seen_at: Time.now.utc)).to be(true)
       expect(teach).to include(approach: rule[:capability])
@@ -2340,6 +2346,31 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(requests).not_to include(hash_including(verification: 'verify_alternative'))
       expected = examples[:work].merge(evidence_ids: report[:concepts].first[:evidence_ids])
       expect(report[:pursuits].first[:artifact]).to eq(expected)
+    end
+
+    it 'preserves the ordinary review for a current alternative with a normalized-equivalent domain' do
+      coverage[:alternatives] << { agent_id: 'another-specialist', domain: "Can\u0303as del oboe" }
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :drafted)
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :ready)
+      expect(requests).not_to include(hash_including(verification: 'verify_alternative'))
+    end
+
+    [[:complete, false], [:success, false]].each do |field, value|
+      it "keeps coverage unknown when Apollo returns #{field}=#{value}" do
+        coverage[field] = value
+        expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :drafted)
+        expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :ready)
+        expect(requests).not_to include(hash_including(verification: 'verify_alternative'))
+      end
+    end
+
+    it 'does not reuse a departure that changes during the source lookup' do
+      allow(during_coverage).to receive(:call) {
+        registry.merge_peer(peer: peer.merge(generation: 2), seen_at: Time.now.utc)
+      }
+      expect(IndividualityDemo.idle_tick[:initiative]).to include(status: :deferred)
+      expect(requests).not_to include(hash_including(verification: 'verify_alternative'))
+      expect(report[:selected_pursuit]).to include(stage: 'work', verified: false)
     end
 
     it 'declines a favorable review that cites an alternative absent from the draft' do

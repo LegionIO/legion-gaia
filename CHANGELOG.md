@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.13.30] - 2026-12-31
+
+### Fixed
+- Restore the released positional `Gaia.ingest(frame)` call alongside `input_frame:`, rejecting missing, nil or ambiguous frames before validation or input effects.
+- Preserve positional and named BondRegistry `partner?` and AuditObserver `process_event` callbacks directly at their owners, with one argument representation per call and unchanged invalid-input dispositions.
+- Keep Mesh departure assessment in GAIA and read ordinary current Apollo expertise instead of the removed workload-specific helper. Require complete bounded coverage before inferring that the matching specialist was the sole current expert, and recheck the original departure after reading.
+- Return scoped reference evidence without a workload-specific marker, preserving the original owner, project, source revision and passage checks.
+- Resolve moved Mesh, Privatecore and Detect checkouts in the development bundle. Exercise published dependencies in both CI maps when their required releases are available.
+- Compile SQLite against the Ruby 4.1 preview ABI in the shared CI matrix.
+
 ## [0.13.29] - 2026-12-26
 
 ### Changed

@@ -64,7 +64,8 @@ require 'legion/gaia/mind/bootstrap'
 module Legion
   module Gaia # rubocop:disable Metrics/ModuleLength
     Operations = ::Data.define(:phase, :active, :drained)
-    private_constant :Operations
+    UNSUPPLIED = Object.new.freeze
+    private_constant :Operations, :UNSUPPLIED
     @operations = Concurrent::AtomicReference.new(Operations.new(phase: :stopped, active: 0, drained: nil))
     @tick_active = Concurrent::AtomicBoolean.new(false)
 
@@ -208,8 +209,13 @@ module Legion
         end
       end
 
-      # In-repo callers pass the frame as input_frame:.
-      def ingest(input_frame:, previous_response: nil, mesh_session: nil, **, &history)
+      # Keep the released positional call and current named callers on one path.
+      def ingest(frame = UNSUPPLIED, input_frame: UNSUPPLIED, previous_response: nil, mesh_session: nil, **, &history)
+        if frame.equal?(UNSUPPLIED) == input_frame.equal?(UNSUPPLIED)
+          raise ArgumentError, 'supply exactly one input_frame'
+        end
+
+        input_frame = frame if input_frame.equal?(UNSUPPLIED)
         raise ArgumentError, 'input_frame is required' unless input_frame
 
         return { ingested: false, learned: false, reason: :not_started } unless started?

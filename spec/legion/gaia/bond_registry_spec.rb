@@ -9,10 +9,25 @@ RSpec.describe Legion::Gaia::BondRegistry do
   it 'applies the same threshold and revocation to the Legion LLM advisory callback' do
     described_class.register(identity: 'new-reader', bond: :partner, strength: 0.1)
     expect(described_class.partner?(identity: 'new-reader')).to be(false)
+    expect(described_class.partner?('new-reader')).to be(false)
     described_class.register(identity: 'reader', bond: :partner, strength: 0.8)
     expect(described_class.partner?(identity: 'reader')).to be(true)
+    expect(described_class.partner?('reader')).to be(true)
     described_class.record_bond_state!(identity: 'reader', state: :revoked)
     expect(described_class.partner?(identity: 'reader')).to be(false)
+    expect(described_class.partner?('reader')).to be(false)
+  end
+
+  it 'rejects ambiguous or missing callback identities without looking up nil or false' do
+    expect(described_class).not_to receive(:blocked?)
+    expect(described_class).not_to receive(:entry)
+    [nil, false].each do |identity|
+      expect(described_class.partner?(identity)).to be(false)
+      expect(described_class.partner?(identity: identity)).to be(false)
+    end
+    calls = [-> { described_class.partner? }, -> { described_class.partner?('reader', identity: 'reader') },
+             -> { described_class.partner?(nil, identity: nil) }, -> { described_class.partner?('one', 'two') }]
+    calls.each { |call| expect(&call).to raise_error(ArgumentError) }
   end
 
   it 'preserves accumulated evidence and origin on repeated channel registration' do

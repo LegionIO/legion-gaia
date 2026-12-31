@@ -89,7 +89,7 @@ module Legion
           context: {
             max_projects: MIND_PROJECT_LIMIT, max_grants: 16, max_prior_goals: 4, max_recalled: 6,
             max_directives: 7, observation_characters: 2048, pending_measurements: MIND_RECORD_LIMIT,
-            pending_removals: 64
+            pending_removals: 64, departure_domain_limit: 8192
           }
         }
       end

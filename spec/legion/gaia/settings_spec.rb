@@ -76,6 +76,7 @@ RSpec.describe Legion::Gaia::Settings do
         { learning: false }, { learning: { enabled: 'false' } }, { learning: { evidence: nil } },
         { learning: { context: { max_projects: 33 } } }, { learning: { context: { max_grants: 0 } } },
         { learning: { context: { pending_removals: 0 } } }, { learning: { context: { pending_measurements: 129 } } },
+        { learning: { context: { departure_domain_limit: 0 } } },
         { learning: { follow_up: { max_threads: 129 } } }, { learning: { follow_up: { max_episodes: 129 } } },
         { learning: { attribution: { max_proposals: 0 } } }, { learning: { attribution: { max_corrections: false } } },
         { learning: { attribution: { max_correction_bytes: 0 } } },
