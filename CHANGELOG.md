@@ -2,6 +2,9 @@
 
 ## [0.13.31] - 2026-12-31
 
+### CI qualification
+- Align the active Step01 consumer inputs with Executive 0.2.31, Coldstart 0.1.15 and Self 0.1.28 in both CI maps. Keep the original qualified Growth baseline separate from its current failing candidate; add no unselected Tasker dependency or runtime change.
+
 ### Fixed
 - Derive lookup keys with explicit native JSON encoding. Reopen an established compact or indented Mind lineage without rewriting rows; report competing physical histories instead of choosing one.
 - Require Legion JSON 1.3.4 for its native encoding APIs. Keep application payload serialization unchanged.

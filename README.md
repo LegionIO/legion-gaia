@@ -1208,6 +1208,11 @@ eight source companions pinned by CI and the dependency scan under
 `.ci-dependencies`: core LLM, Imagination, Language, Self, Social, Coldstart,
 Executive and Mind Growth. The workflow records their exact revisions. Source checks
 do not establish that all required companion releases are published.
+The current Step01 qualification selects Executive 0.2.31, Coldstart 0.1.15
+and Self 0.1.28. These selected versions are separate from the API minimums
+above. Growth retains its original qualified implementation baseline; a
+passing GAIA tuple does not qualify Growth's current four-failure limitation.
+Tasker is outside this consumer's resolved dependency set.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.
