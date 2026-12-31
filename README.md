@@ -1204,13 +1204,15 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 | `legion-llm 0.16.109`, `lex-llm 0.8.14` | Named partner and audit callbacks, authenticated turn ingestion, standing profiles, turn-specific guidance, confirmed artifact delivery and structured inference metadata |
 
 PR checks resolve published dependencies from RubyGems except for the same
-eight source companions pinned by CI and the dependency scan under
-`.ci-dependencies`: core LLM, Imagination, Language, Self, Social, Coldstart,
+nine source companions pinned by CI and the dependency scan under
+`.ci-dependencies`: core LLM, Cache, Imagination, Language, Self, Social, Coldstart,
 Executive and Mind Growth. The workflow records their exact revisions. Source checks
 do not establish that all required companion releases are published.
-The current Step01 qualification selects Executive 0.2.31, Coldstart 0.1.15
-and Self 0.1.28. These selected versions are separate from the API minimums
-above. Growth retains its original qualified implementation baseline; a
+The current Step01 qualification selects Executive 0.2.32, Cache 1.4.10,
+Coldstart 0.1.16, Language 0.1.60 and Self 0.1.28. These selected versions are
+separate from the API minimums above. Cache uses a source path only while the
+consumer selector exists; normal sibling resolution is unchanged.
+Growth retains its original qualified implementation baseline; a
 passing GAIA tuple does not qualify Growth's current four-failure limitation.
 Tasker is outside this consumer's resolved dependency set.
 Sibling checkouts can supply the development versions locally. The optional

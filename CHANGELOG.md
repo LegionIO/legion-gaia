@@ -7,6 +7,9 @@
 - Verify presence of the known 0.10 tracker tag families through Apollo's existing bound native dataset, including expired rows, before acknowledging complete snapshot erasure. The bounded check selects a literal only; it reads no historical content and never deletes, retags or assigns those rows to an installation.
 - Preserve the canonical deletion receipt while reporting historical presence or uncertain coverage as incomplete. Recheck the captured identity, agent, local connection and in-flight writes before acknowledging completion; keep revocation barriers and retry behavior.
 
+### CI qualification
+- Qualify Executive 0.2.32, Cache 1.4.10, Coldstart 0.1.16 and Language 0.1.60 together through the normal immutable consumer inputs. Select Cache from source only under the existing consumer selector; preserve normal sibling resolution, runtime minimums and the qualified Growth baseline with its current four-failure limitation.
+
 ### Known limitations
 - Successful historical checks cover only the exact 0.10 identity-tag and tracker-family contract in the captured current local store. Unknown prior identities, other historical formats, retained historical rows and failed or changed storage cannot establish complete erasure. Their ownership and retirement remain separate responsibilities.
 
