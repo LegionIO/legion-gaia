@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.33] - 2026-12-31
+
+### Changed
+- Declare the existing named GAIA local models through the native Data SDK superclass constructor. Preserve table names, schema, migration identity and domain ownership.
+- Clear the native Coldstart instance only after non-router shutdown has drained active work; the next boot registers its fresh verifier before obtaining the instance.
+
 ## [0.13.32] - 2026-12-31
 
 ### Fixed

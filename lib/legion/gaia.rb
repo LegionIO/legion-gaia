@@ -947,6 +947,7 @@ module Legion
         @channel_registry&.stop_all
         @registry&.reset!
         reset_runtime_trackers
+        Legion::Extensions::Coldstart::Helpers::Bootstrap.reset! unless router_mode?
         clear_runtime_state
         complete = true
         log.info('Legion::Gaia shut down')

@@ -2,6 +2,6 @@
 
 module Legion
   module Gaia
-    VERSION = '0.13.32'
+    VERSION = '0.13.33'
   end
 end

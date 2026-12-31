@@ -10,17 +10,17 @@ module Legion
     module Model
       module Local
         module Gaia
-          class Installation < Sequel::Model(Legion::Data::Local.connection).Model(:gaia_installation)
+          class Installation < Legion::Data::Local.model(:gaia_installation)
             include Legion::Logging::Helper
             extend Legion::Data::Model::Local
           end
 
-          class Mind < Sequel::Model(Legion::Data::Local.connection).Model(:gaia_minds)
+          class Mind < Legion::Data::Local.model(:gaia_minds)
             include Legion::Logging::Helper
             extend Legion::Data::Model::Local
           end
 
-          class Observation < Sequel::Model(Legion::Data::Local.connection).Model(:gaia_observations)
+          class Observation < Legion::Data::Local.model(:gaia_observations)
             include Legion::Logging::Helper
             extend Legion::Data::Model::Local
           end
