@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/gaia/key_encoding'
+
 require 'digest/sha2'
 require 'legion/extensions/mesh/helpers/gaia_router'
 require 'legion/json'
@@ -67,8 +69,9 @@ module Legion
           snapshot = @journal.get
           return false if snapshot.loading || !store
 
-          signature = Digest::SHA256.hexdigest(Legion::JSON.dump(payload.fetch_values(*MATCH, :response_id)))
-          match = match_teams_delivery(snapshot, payload.slice(*MATCH), signature)
+          signatures = Legion::Gaia::KeyEncoding.digests(parts: payload.fetch_values(*MATCH, :response_id))
+          signature = signatures.first
+          match = match_teams_delivery(snapshot, payload.slice(*MATCH), signatures)
           return true if match == :duplicate
           return false unless match
 
@@ -93,11 +96,13 @@ module Legion
 
         private
 
-        def match_teams_delivery(snapshot, ticket, signature)
+        def match_teams_delivery(snapshot, ticket, signatures)
           pending = []
           snapshot.owners.each do |owner, state|
             next unless snapshot.durable_owner(identity: owner)
-            return :duplicate if state[:receipts].any? { |_, receipt| receipt[:teams_confirmation] == signature }
+            return :duplicate if state[:receipts].any? do |_, receipt|
+              signatures.include?(receipt[:teams_confirmation])
+            end
 
             Array(state[:pending_teams]).each do |row|
               pending << [owner, row] if row.slice(*MATCH) == ticket

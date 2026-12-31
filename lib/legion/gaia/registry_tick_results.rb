@@ -23,6 +23,12 @@ module Legion
       def clear_tick_results!(identity:, context_key: nil, **)
         @mutex.synchronize do
           @pending_outcomes[identity]&.delete_if { |_, item| !context_key || item[:context_key] == context_key }
+          @scopes.dig(identity, :phase_state, :curiosity)&.each_pair do |key, entry|
+            if !context_key || key[2] == context_key
+              @scopes.dig(identity, :phase_state, :curiosity).delete_pair(key,
+                                                                          entry)
+            end
+          end
           forget_snapshots!(identity: identity, context_key: context_key)
         end
       end

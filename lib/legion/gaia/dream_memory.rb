@@ -3,6 +3,7 @@
 require 'digest/sha2'
 require 'legion/gaia/settings'
 require 'legion/json'
+require 'legion/gaia/key_encoding'
 require 'legion/logging/helper'
 
 module Legion
@@ -67,8 +68,8 @@ module Legion
 
           thread = data.values_at(:generation, :context_key, :conversation_id)
           event = ['input', data[:conversation_id], data[:exchange_id]]
-          Digest::SHA256.hexdigest(Legion::JSON.dump(thread)) == cue[:conversation] &&
-            Digest::SHA256.hexdigest(Legion::JSON.dump(event)) == data[:event_id]
+          Legion::Gaia::KeyEncoding.digests(parts: thread).include?(cue[:conversation]) &&
+            Legion::Gaia::KeyEncoding.digests(parts: event).include?(data[:event_id])
         end
 
         def summarize(traces:)

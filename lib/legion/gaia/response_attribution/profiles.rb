@@ -2,6 +2,7 @@
 
 require 'digest/sha2'
 require 'legion/json'
+require 'legion/gaia/key_encoding'
 require 'legion/logging/helper'
 
 module Legion
@@ -22,7 +23,7 @@ module Legion
           return unless receipt
 
           fields = ['delivered_profile', Legion::Gaia.agent_id, scope, receipt[:advisory_id], prompt]
-          Digest::SHA256.hexdigest(Legion::JSON.dump(fields))
+          Legion::Gaia::KeyEncoding.digest(parts: fields)
         end
 
         # A repeated setting gets a new evidence ID. After a restart the

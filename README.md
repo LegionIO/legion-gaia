@@ -1184,27 +1184,30 @@ domain gems and operational extensions such as `lex-mesh`, `lex-synapse`, `lex-d
 `lex-coldstart`. Channel-specific delivery depends on the matching extension (for example
 `lex-microsoft_teams` or `lex-slack`).
 
-### Minimum companion versions for 0.13.29
+### Minimum companion versions for 0.13.31
 
 | Provider | Supported behavior |
 |----------|--------------------|
+| `legion-json 1.3.4` | Explicit native key encoding and recognized historical lookup formats |
 | `legion-data 1.11.12` | Connection-scoped SQLite models, concurrent first start and local migration registration |
-| `legion-apollo 0.5.15`, `lex-apollo 0.4.56`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions, passage selection and sole-expert checks |
+| `legion-apollo 0.5.15`, `lex-apollo 0.4.63`, `lex-knowledge 0.6.24` | Local recovery, approved document revisions, passage selection and sole-expert checks |
 | `lex-agentic-memory 0.2.18`, `lex-mesh 0.4.13` | Goal state, scoped task requirements and evidence, preferences and routed delivery |
 | `lex-tick 0.1.23`, `lex-agentic-attention 0.1.12` | Idle dream timing, Executive job submission and relevant context selection |
 | `lex-agentic-imagination 0.1.18` | Evidence selection, incremental dream compaction and simulation maintenance |
 | `lex-agentic-language 0.1.50`, `lex-agentic-integration 0.1.8` | Scoped dream narration, multilingual clarification, explicit work requirements, exact title retrieval, copied-reply checks and answer context |
 | `lex-agentic-learning 0.1.20`, `lex-synapse 0.4.41` | Asynchronous turn interpretation with live cancellation checks, local follow-up forecasts and benefit attribution |
-| `lex-agentic-executive 0.2.21`, `lex-agentic-homeostasis 0.1.12` | Goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
+| `lex-agentic-executive 0.2.29`, `lex-agentic-homeostasis 0.1.12` | Stable historical agenda and pursuit ownership, goal selection, queue status, work formats, stage research, required challenges, owner review, recovery and backoff |
 | `lex-agentic-inference 0.2.1`, `lex-mind-growth 0.3.7` | Independent prediction outcomes, calibration and practice |
-| `lex-agentic-social 0.2.5`, `lex-agentic-self 0.1.21` | Clarification policy, personal history and approach selection |
+| `lex-agentic-social 0.2.10`, `lex-agentic-self 0.1.21` | Clarification policy, stable attachment subjects, personal history and approach selection |
 | `lex-agentic-affect 0.1.16`, `lex-coldstart 0.1.8` | Prior outcomes and uncertainty during a new partnership |
 | `lex-agentic-defense 0.1.14`, `lex-privatecore 0.2.2`, `lex-extinction 0.2.15` | Input boundaries, changes to conversation limits and durable containment |
 | `legion-llm 0.16.109`, `lex-llm 0.8.14` | Named partner and audit callbacks, authenticated turn ingestion, standing profiles, turn-specific guidance, confirmed artifact delivery and structured inference metadata |
 
-PR checks install published dependencies from RubyGems. CI and the dependency
-scan use the same 25 companion revisions under `.ci-dependencies`, including
-the exact commits of `legion-llm` and `lex-llm` specified in the workflow.
+PR checks resolve published dependencies from RubyGems except for the same
+eight source companions pinned by CI and the dependency scan under
+`.ci-dependencies`: core LLM, Imagination, Language, Self, Social, Coldstart,
+Executive and Mind Growth. The workflow records their exact revisions. Source checks
+do not establish that all required companion releases are published.
 Sibling checkouts can supply the development versions locally. The optional
 host scripts require a checkout that includes them and its own authentication setup.
 Legacy callers that do not identify applied sources stay ungraded.
@@ -1463,13 +1466,31 @@ minimum number of observations and the strength threshold. It does not choose
 a primary recipient. Elapsed identity decay is opt-in. Set a positive
 `identity_decay_interval_seconds` to apply the rate once per elapsed period.
 
-**Existing stores.** Before changing JSON dependencies, test a copy of the
-store with its previous lockfile and the proposed versions. GAIA uses
-serialized values in private lookup keys. For example, the combination of
-`legion-json 1.3.2` and `multi_json 1.20.1` can produce different keys from
-`legion-json 1.3.4`. Verify the same owners, projects and receipts after
-restart. If records disappear or the journal fails to load, keep the original
-store and its working versions together. This release does not convert keys.
+**Existing stores.** Lookup keys use explicit native JSON encoding rather
+than an adapter's default formatting. A new Mind uses compact keys. An
+existing Mind retains its recognized compact or indented agent, owner,
+project, generation and event keys across dependency changes. If both
+physical histories exist for the same agent, opening the store reports a
+conflict; it does not select, merge or rewrite either history. Historical
+tracker reads still require a verified agent and owner tag. Receipt readers
+recognize both native encodings for their exact scoped comparisons.
+If an exact scoped read finds rows under a historical owner encoding, erasure
+reports `historical_key_encoding` and remains incomplete. Those rows are retained;
+the existing canonical deletion operation is unchanged.
+
+Agentless snapshots written by 0.10 have no proven installation owner. The
+current Apollo interface cannot establish their absence through its scoped
+snapshot read. Whole-history erasure remains a release hold at that boundary;
+a scoped deletion receipt must not be taken as proof that those older rows
+were erased. This release does not migrate, reassign or delete them.
+
+Native Curiosity questions remain in process for the same partner, project
+and relationship generation, so later agenda formation can use the original
+wonder. Withdrawal, erasure and restart clear that continuation. Existing
+project bounds limit the retained receivers; Learning's native WonderStore
+continues to bound their questions. Signal-history retention does not disable
+Curiosity. This adds neither a second scheduler nor restart persistence for
+native wonders.
 
 Absence review is disabled by default. When enabled, it needs at least
 `min_intervals` measured contact intervals for this person and project

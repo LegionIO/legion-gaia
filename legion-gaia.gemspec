@@ -30,7 +30,7 @@ Gem::Specification.new do |spec|
 
   spec.add_dependency 'base64'
   spec.add_dependency 'concurrent-ruby', '>= 1.2'
-  spec.add_dependency 'legion-json', '>= 1.2.0'
+  spec.add_dependency 'legion-json', '>= 1.3.4'
   spec.add_dependency 'legion-llm', '>= 0.16.109'
   spec.add_dependency 'legion-logging', '>= 1.5.6'
   spec.add_dependency 'legion-settings', '>= 1.4.5'
@@ -60,7 +60,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'lex-agentic-affect', '>= 0.1.16'
   spec.add_dependency 'lex-agentic-attention', '>= 0.1.12'
   spec.add_dependency 'lex-agentic-defense', '>= 0.1.14'
-  spec.add_dependency 'lex-agentic-executive', '>= 0.2.21'
+  spec.add_dependency 'lex-agentic-executive', '>= 0.2.29'
   spec.add_dependency 'lex-agentic-homeostasis', '>= 0.1.12'
   spec.add_dependency 'lex-agentic-imagination', '>= 0.1.18'
   spec.add_dependency 'lex-agentic-inference', '>= 0.2.1'
@@ -69,5 +69,5 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'lex-agentic-learning', '>= 0.1.20'
   spec.add_dependency 'lex-agentic-memory', '>= 0.2.18'
   spec.add_dependency 'lex-agentic-self', '>= 0.1.21'
-  spec.add_dependency 'lex-agentic-social', '>= 0.2.5'
+  spec.add_dependency 'lex-agentic-social', '>= 0.2.10'
 end

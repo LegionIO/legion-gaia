@@ -2,6 +2,7 @@
 
 require 'digest/sha2'
 require 'legion/json'
+require 'legion/gaia/key_encoding'
 require 'legion/logging/helper'
 require 'legion/extensions/agentic/memory/trace/client'
 require 'legion/extensions/agentic/social/attachment'
@@ -17,9 +18,10 @@ module Legion
         extend Legion::Logging::Helper
 
         def self.scope(state:, context:, **)
-          Digest::SHA256.hexdigest(
-            Legion::JSON.dump(['attachment', state[:owner], state[:generation], context[:key]])
-          )
+          keys = Legion::Gaia::KeyEncoding.digests(parts: ['attachment', state[:owner], state[:generation],
+                                                           context[:key]])
+          prior = context.dig(:attachment, :scope)
+          keys.include?(prior) ? prior : keys.first
         end
 
         def self.valid?(state:, **)

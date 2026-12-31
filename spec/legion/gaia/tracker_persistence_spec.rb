@@ -55,6 +55,28 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     expect(described_class.flush_all(store: store)).to be true
   end
 
+  it 'reads verified historical owner encodings without rewriting snapshots or importing another agent' do
+    bonds.register(identity: 'shared', bond: :partner, strength: 0.8)
+    behavior.crystallize(identity: 'shared', domain: 'format', directive: 'plain', origin: 'explicit')
+    owner = "i:#{Legion::Gaia::KeyEncoding.digest(parts: %w[agent-one shared], format: :pretty)[0, 62]}"
+    [*bonds.to_apollo_entries, *behavior.to_apollo_entries].each do |entry|
+      content = Legion::JSON.load(entry[:content]).merge(identity_key: owner)
+      tags = entry[:tags].reject { |tag| tag.start_with?('i:') } + [owner]
+      expect(store.write_entry(**entry, content: Legion::JSON.dump(content), tags: tags)[:success]).to be(true)
+    end
+    rows = Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).all
+    switch_agent(agent_id: 'agent-one')
+    expect(bonds.partner?(identity: 'shared')).to be(true)
+    expect(behavior.for(identity: 'shared', domain: 'format')[:directive]).to eq('plain')
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).all).to eq(rows)
+    expect(described_class.erase_identity_entries(identity: 'shared', store: store))
+      .to include(erased: false, durable: false, reason: :historical_key_encoding)
+    expect(Legion::Data::Model::Local::Apollo::Knowledge.on(database: db).all).to eq(rows)
+    switch_agent(agent_id: 'agent-two')
+    expect(bonds.partner?(identity: 'shared')).to be(false)
+    expect(behavior.all_for(identity: 'shared')).to be_empty
+  end
+
   def during_bond_write
     entered = Queue.new
     resume = Queue.new

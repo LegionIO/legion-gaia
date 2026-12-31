@@ -10,6 +10,51 @@ RSpec.describe Legion::Gaia::Mind::Store do
 
   let(:person) { 'reader-a' }
 
+  %i[compact pretty].each do |format|
+    it "preserves a #{format} owner, project, generation and replay marker across a serializer change" do
+      prior_class = Class.new(described_class) do
+        define_method(:digest) do |parts:, **|
+          Legion::Gaia::KeyEncoding.digest(parts: parts, format: format)
+        end
+      end
+      prior = prior_class.new(database: db, agent_id: 'agent-a')
+      input = { identity: person, conversation_id: 'thread', exchange_id: 'turn', project: 'blue',
+                content: 'For releases, always check rollback first.' }
+      expect(Legion::Gaia::Mind.new(store: prior).observe(**input)).to include(recorded: true)
+      expected = prior.read(identity: person)
+      rows = Legion::Data::Model::Local::Gaia::Mind.on(database: db).all
+      markers = Legion::Data::Model::Local::Gaia::Observation.on(database: db).all
+      allow(Legion::JSON).to receive(:dump) { |value| Legion::JSON.pretty_generate(value) }
+
+      restored = described_class.new(database: db, agent_id: 'agent-a')
+      expect(restored.owner_key(identity: person)).to eq(prior.owner_key(identity: person))
+      expect(restored.digest(parts: %w[project blue])).to eq(prior.digest(parts: %w[project blue]))
+      expect(restored.read(identity: person)).to eq(expected)
+      expect(Legion::Gaia::Mind.new(store: restored).observe(**input)).to include(recorded: false, reason: :duplicate)
+      expect(Legion::Data::Model::Local::Gaia::Mind.on(database: db).all).to eq(rows)
+      expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).all).to eq(markers)
+      expect(described_class.new(database: db, agent_id: 'agent-b').read(identity: person)).to be_nil
+      expect(Legion::Gaia::Mind.new(store: restored).observe(**input, exchange_id: 'next')).to include(recorded: true)
+      expect(restored.read(identity: person)[:observations]).to eq(2)
+      expect(restored.erase!(identity: person)).to include(erased: true, durable: true)
+      expect(prior.read(identity: person)).to be_nil
+    end
+  end
+
+  it 'refuses competing physical histories without selecting one or changing either' do
+    models = Legion::Data::Model::Local::Gaia::Mind.on(database: db)
+    %i[compact pretty].each do |format|
+      agent = Legion::Gaia::KeyEncoding.digest(parts: %w[agent agent-a], format: format)
+      owner = Legion::Gaia::KeyEncoding.digest(parts: ['person', agent, person], format: format)
+      models.insert(agent_key: agent, owner_key: owner, snapshot: '{}', updated_at: Time.now.to_i)
+    end
+    before = models.all
+    expect do
+      described_class.new(database: db, agent_id: 'agent-a')
+    end.to raise_error(IOError, /conflicting GAIA key encodings/)
+    expect(models.all).to eq(before)
+  end
+
   def record(owner: person, runtime: store, content: 'For releases, always check rollback first.', **)
     mind = Legion::Gaia::Mind.new(store: runtime)
     result = mind.observe(identity: owner, conversation_id: 'c', exchange_id: 'e', content: content)

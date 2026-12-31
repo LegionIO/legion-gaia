@@ -99,6 +99,19 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
     expect(Legion::JSON.dump(ledger.to_apollo_entries)).not_to include('The garden opens', 'That was helpful')
   end
 
+  it 'keeps an indented historical reply fingerprint effective after restart' do
+    allow(ledger).to receive(:span_digest).and_wrap_original do |operation, **options|
+      operation.call(**options, format: :pretty)
+    end
+    deliver(habit: true) { "The garden opens at nine.\nThat was helpful." }
+    allow(ledger).to receive(:span_digest).and_call_original
+    restart
+    expect(react(text: 'That was helpful.')).to include(observed: true, learned: false)
+    expect(ledger.status_for(identity: person)).to include(pending: 1, completed: 0)
+    expect(react(text: 'That was not helpful.', id: 'independent')[:evidence_changes]).to include(:feedback)
+    expect(grades('tone')).to eq(1)
+  end
+
   it 'withholds a copied example at restart and preserves the independent next judgment' do
     answer = "The garden opens at nine.\nExample: That was helpful."
     deliver(habit: true) { answer }

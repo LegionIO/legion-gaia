@@ -9,6 +9,7 @@ require 'legion/apollo/local'
 require 'legion/data/local'
 require 'legion/gaia/settings'
 require 'legion/json'
+require 'legion/gaia/key_encoding'
 require 'legion/logging/helper'
 
 module Legion
@@ -26,8 +27,11 @@ module Legion
       end
 
       def identity_tag(identity:, **)
-        key = Legion::JSON.dump([Legion::Gaia.agent_id, identity.to_s])
-        "i:#{Digest::SHA256.hexdigest(key)[0, 62]}"
+        "i:#{Legion::Gaia::KeyEncoding.digest(parts: [Legion::Gaia.agent_id, identity.to_s])[0, 62]}"
+      end
+
+      def identity_tags(identity:, **)
+        Legion::Gaia::KeyEncoding.digests(parts: [Legion::Gaia.agent_id, identity.to_s]).map { |key| "i:#{key[0, 62]}" }
       end
 
       def domain_tag(domain:, **)
@@ -62,16 +66,19 @@ module Legion
       end
 
       # Never substitute a general knowledge query on a live installation.
-      def entries_for(store:, tags:, **)
-        scope = (tags + [agent_tag]).compact.uniq
+      def entries_for(store:, tags:, identity: nil, **)
         raise IOError, 'scoped GAIA storage unavailable' unless store && (!apollo_local?(store: store) || agent_tag)
 
-        result = store.gaia_entries(tags: scope)
-        unless result.is_a?(Hash) && result[:success] == true && result[:results].is_a?(Array)
-          raise IOError, 'private tracker hydration failed'
-        end
+        owners = identity ? identity_tags(identity: identity) : [nil]
+        owners.flat_map do |owner|
+          scope = (tags + [agent_tag, owner]).compact.uniq
+          result = store.gaia_entries(tags: scope)
+          unless result.is_a?(Hash) && result[:success] == true && result[:results].is_a?(Array)
+            raise IOError, 'private tracker hydration failed'
+          end
 
-        result[:results].select { |row| valid_row?(row: row, scope: scope) }
+          result[:results].select { |row| valid_row?(row: row, scope: scope) }
+        end
       end
 
       private
@@ -109,9 +116,9 @@ module Legion
           raise IOError, 'private snapshot owner missing'
         end
 
-        owner = identity_tag(identity: payload[:identity])
+        owner = payload[:identity_key]
         unless payload[:agent_tag] == agent_tag && tags.grep(/\Aa:/) == [agent_tag].compact &&
-               payload[:identity_key] == owner && tags.grep(/\Ai:/) == [owner]
+               identity_tags(identity: payload[:identity]).include?(owner) && tags.grep(/\Ai:/) == [owner]
           raise IOError, 'private snapshot scope mismatch'
         end
         return unless tags.include?('behavior')
@@ -320,7 +327,9 @@ module Legion
         # Concurrent::Map#value? compares object identity. The decoded key
         # and the freshly computed tag are different strings with equal bytes.
         owner = identity_tag(identity: identity)
-        return { erased: false, durable: false, reason: :snapshot_in_flight } if @writes.values.include?(owner)
+        if @writes.values.intersect?(identity_tags(identity: identity))
+          return { erased: false, durable: false, reason: :snapshot_in_flight }
+        end
 
         result = store.delete_gaia_entries(tags: [agent_tag, owner]) do |row|
           owned_entry?(row: row, identity: identity)
@@ -329,12 +338,28 @@ module Legion
           return { erased: false, durable: false, reason: :local_erasure_failed }
         end
 
+        if historical_owner_entries?(identity: identity, store: store)
+          return { erased: false, durable: false, scoped_erased: true, count: result[:count],
+                   reason: :historical_key_encoding }
+        end
+
         log.info("action=erase_snapshots count=#{result[:count]} durable=true")
         { erased: true, durable: true, count: result[:count] }
       rescue *STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.tracker_persistence.erase_identity_entries')
         { erased: false, durable: false, reason: :local_erasure_failed }
       end
+
+      # A scoped historical read proves incomplete coverage, not deletion authority.
+      def historical_owner_entries?(identity:, store:, **)
+        families = [%w[self-knowledge], %w[gaia_calibration], %w[gaia response-attribution], %w[bond relationship_arc]]
+        (identity_tags(identity: identity) - [identity_tag(identity: identity)]).any? do |owner|
+          families.any? do |tags|
+            entries_for(store: store, tags: tags + [owner]).any? { |row| owned_entry?(row: row, identity: identity) }
+          end
+        end
+      end
+      private_class_method :historical_owner_entries?
     end
     private_constant :TrackerOwnership
   end

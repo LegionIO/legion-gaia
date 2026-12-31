@@ -4,6 +4,7 @@ require 'digest/sha2'
 require 'securerandom'
 require 'sequel'
 require 'legion/json'
+require 'legion/gaia/key_encoding'
 require 'legion/data/local'
 require 'legion/logging/helper'
 require 'legion/extensions/agentic/language/partner_signals'
@@ -31,6 +32,19 @@ module Legion
         FLAGS = [true, false].freeze
 
         private
+
+        # Preserve the full established lineage without moving rows or choosing
+        # between competing encodings of the same installation.
+        def existing_key_format
+          observations = Legion::Data::Model::Local::Gaia::Observation.on(database: @db)
+          formats = Legion::Gaia::KeyEncoding::FORMATS.select do |format|
+            key = Legion::Gaia::KeyEncoding.digest(parts: ['agent', @agent_id], format: format)
+            @minds.on(database: @db).where(agent_key: key).any? || observations.where(agent_key: key).any?
+          end
+          raise IOError, 'conflicting GAIA key encodings' if formats.size > 1
+
+          formats.first || :compact
+        end
 
         def learning_enabled?(removal:)
           config = Legion::Settings[:gaia]
@@ -267,6 +281,7 @@ module Legion
                                                        .select(:agent_key, :owner_key, :event_key).columns!
           @installation = installation_id
           @agent_id = (agent_id || @installation).dup.freeze
+          @key_format = existing_key_format
           @agent_key = digest(parts: ['agent', @agent_id])
         end
 
@@ -295,7 +310,7 @@ module Legion
           digest(parts: ['person', @agent_key, identity]).freeze
         end
 
-        def digest(parts:, **) = Digest::SHA256.hexdigest(Legion::JSON.dump(parts))
+        def digest(parts:, **) = Legion::Gaia::KeyEncoding.digest(parts: parts, format: @key_format)
 
         def read(identity:, empty: false, **)
           return unless authorized?(identity: identity, capability: :read)

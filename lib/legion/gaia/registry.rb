@@ -195,7 +195,10 @@ module Legion
       end
 
       def reset!(**)
-        @scopes&.each_value { |scope| scope.dig(:phase_state, :reflections)&.clear! }
+        @scopes&.each_value do |scope|
+          scope.dig(:phase_state, :reflections)&.clear!
+          scope.dig(:phase_state, :curiosity)&.clear
+        end
         @phase_state&.dig(:reflections)&.clear!
         @runner_instances = {}
         @phase_handlers = {}
@@ -337,7 +340,9 @@ module Legion
         runner = @mutex.synchronize { @scopes.dig(identity, :runners, :Prediction_Prediction) }
         prediction = erase_predictions!(identity: identity, runner: runner)
         @mutex.synchronize do
-          @scopes.delete(identity)&.dig(:phase_state, :reflections)&.clear!
+          retired = @scopes.delete(identity)
+          retired&.dig(:phase_state, :reflections)&.clear!
+          retired&.dig(:phase_state, :curiosity)&.clear
           @idle_contexts.delete(identity)
           @capabilities.delete(identity)
           @pending_outcomes.delete(identity)

@@ -4,6 +4,7 @@ require 'digest/sha2'
 require 'legion/extensions/agentic/language/partner_insights'
 require 'legion/gaia/response_attribution/journal'
 require 'legion/json'
+require 'legion/gaia/key_encoding'
 require 'legion/logging/helper'
 
 module Legion
@@ -58,10 +59,14 @@ module Legion
             # Older writers stored either exact or normalized fingerprints.
             # In the latter case require the whole reply and every original
             # span in order. The current reader may identify additional spans.
-            unless spans.first == span_digest(receipt:, text: reply.strip)
-              observed = assistant_spans(receipt:, text: reply, limit: spans_limit, bytes: limit)
-              next unless observed.first == spans.first && observed.intersection(spans) == spans
+            matched = Legion::Gaia::KeyEncoding::FORMATS.any? do |format|
+              next true if spans.first == span_digest(receipt: receipt, text: reply.strip, format: format)
+
+              observed = assistant_spans(receipt: receipt, text: reply, limit: spans_limit, bytes: limit,
+                                         format: format)
+              observed.first == spans.first && observed.intersection(spans) == spans
             end
+            next unless matched
 
             Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.echo_match?(text: reply, comment:)
           end
@@ -114,7 +119,7 @@ module Legion
           delivery
         end
 
-        def assistant_spans(receipt:, text:, limit:, bytes:)
+        def assistant_spans(receipt:, text:, limit:, bytes:, format: :compact)
           return [] unless text.is_a?(String) && text.bytesize.between?(1, bytes)
 
           spans = {}
@@ -123,7 +128,7 @@ module Legion
             comparable = source.echo_text(text: part)
             next unless comparable
 
-            spans[span_digest(receipt:, text: comparable)] = true
+            spans[span_digest(receipt: receipt, text: comparable, format: format)] = true
             return [] if spans.size > limit
           end
           spans.keys
@@ -140,13 +145,15 @@ module Legion
           comparable = Legion::Extensions::Agentic::Language::PartnerInsights::Grounding.echo_text(text: comment)
           return false unless comparable
 
-          [comparable, comment.strip].uniq.none? { |text| spans.include?(span_digest(receipt:, text:)) }
+          [comparable, comment.strip].uniq.none? do |text|
+            Legion::Gaia::KeyEncoding::FORMATS.any? { |format| spans.include?(span_digest(receipt: receipt, text: text, format: format)) }
+          end
         end
 
-        def span_digest(receipt:, text:)
+        def span_digest(receipt:, text:, format: :compact)
           scope = receipt.values_at(:identity, :dialogue_scope, :context_key, :conversation_id, :exchange_id,
                                     :advisory_id, :response_id)
-          Digest::SHA256.hexdigest(Legion::JSON.dump([Legion::Gaia.agent_id, *scope, text]))
+          Legion::Gaia::KeyEncoding.digest(parts: [Legion::Gaia.agent_id, *scope, text], format: format)
         end
       end
     end

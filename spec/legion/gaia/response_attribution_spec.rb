@@ -605,6 +605,21 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
   context 'when a receipt leaves the live window' do
     around { |example| with_attribution(max_recent_receipts: 1) { example.run } }
 
+    it 'keeps a retired indented identifier spent after current readers restore it' do
+      allow(described_class).to receive(:reference_digest).and_wrap_original do |operation, **options|
+        operation.call(**options, format: :pretty)
+      end
+      propose
+      deliver
+      propose(advisory_id: 'a2', exchange_id: 'e2')
+      deliver(advisory_id: 'a2')
+      allow(described_class).to receive(:reference_digest).and_call_original
+      described_class.reset!
+      expect(described_class.from_apollo(store: store)).to be(true)
+      expect(propose).to include(registered: false, reason: :duplicate_advisory)
+      expect(feedback(advisory_id: nil, exchange_id: 'e1')).to include(claimed: false)
+    end
+
     def reload_receipts(**)
       Legion::Gaia::ResponseAttribution.reset!
       expect(Legion::Gaia::ResponseAttribution.from_apollo(store: store)).to be(true)

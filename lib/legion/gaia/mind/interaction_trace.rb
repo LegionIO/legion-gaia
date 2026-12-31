@@ -2,6 +2,7 @@
 
 require 'digest/sha2'
 require 'legion/json'
+require 'legion/gaia/key_encoding'
 require 'legion/logging/helper'
 require 'legion/gaia/mind/bond_evidence'
 
@@ -38,7 +39,7 @@ module Legion
           return false if trace.key?(:retry_at) && !(trace[:retry_at].is_a?(Integer) && trace[:retry_at].positive?)
 
           ids = trace[:correlation]
-          opaque?(ids: ids) && Digest::SHA256.hexdigest(Legion::JSON.dump(['input', *ids])) == row[:event]
+          opaque?(ids: ids) && Legion::Gaia::KeyEncoding.digests(parts: ['input', *ids]).include?(row[:event])
         end
 
         def self.opaque?(ids:)

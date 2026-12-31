@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/gaia/key_encoding'
+
 require 'digest/sha2'
 require 'legion/json'
 require 'legion/logging/helper'
@@ -109,10 +111,10 @@ module Legion
 
         # Keep only owner-scoped equality checks once the full receipt expires.
         # A reply may reference an advisory, exchange or response interchangeably.
-        def reference_digest(identity:, value:)
+        def reference_digest(identity:, value:, format: :compact)
           return if value.nil?
 
-          Digest::SHA256.hexdigest(Legion::JSON.dump([Legion::Gaia.agent_id, identity.to_s, value.to_s]))
+          Legion::Gaia::KeyEncoding.digest(parts: [Legion::Gaia.agent_id, identity.to_s, value.to_s], format: format)
         end
 
         def retire_receipt!(identity:, state:, receipt:)
@@ -124,8 +126,9 @@ module Legion
         end
 
         def recorded_advisory?(identity:, state:, advisory_id:)
-          state[:receipts].key?(advisory_id) ||
-            state[:tombstones].key?(reference_digest(identity: identity, value: advisory_id))
+          state[:receipts].key?(advisory_id) || Legion::Gaia::KeyEncoding::FORMATS.any? do |format|
+            state[:tombstones].key?(reference_digest(identity: identity, value: advisory_id, format: format))
+          end
         end
 
         # A scoped turn can have several transport attempts. Older proposals
@@ -144,14 +147,19 @@ module Legion
           index = state[:tombstones]
           return if index.empty?
 
-          keys = correlation.transform_values { |value| reference_digest(identity: identity, value: value) }
-          if keys[:advisory_id]
-            row = index[keys[:advisory_id]]
-            return row if row && correlated?(receipt: row, correlation: keys)
-
-            return
+          Legion::Gaia::KeyEncoding::FORMATS.each do |format|
+            keys = correlation.transform_values do |value|
+              reference_digest(identity: identity, value: value, format: format)
+            end
+            row = if keys[:advisory_id]
+                    candidate = index[keys[:advisory_id]]
+                    candidate if candidate && correlated?(receipt: candidate, correlation: keys)
+                  else
+                    index.each_value.find { |candidate| correlated?(receipt: candidate, correlation: keys) }
+                  end
+            return row if row
           end
-          index.each_value.find { |row| correlated?(receipt: row, correlation: keys) }
+          nil
         end
 
         def restore_tombstones(rows:)

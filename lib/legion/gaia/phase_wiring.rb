@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'concurrent/atomic/atomic_reference'
+require 'concurrent/map'
 require 'digest/sha2'
 require 'securerandom'
 require 'legion/apollo/helpers/gaia_state'
@@ -661,6 +662,7 @@ module Legion
         raise ArgumentError, 'runner_instances is required' if runner_instances.nil?
 
         phase_state[:reflections] ||= Legion::Gaia::PhaseWiring::ReflectionHistory.new
+        phase_state[:curiosity] ||= Concurrent::Map.new
         PHASE_MAP.each_with_object({}) do |(phase, value), handlers|
           handler = build_phase_handler(phase: phase, value: value, runner_instances: runner_instances,
                                         identity: identity, phase_state: phase_state)
@@ -680,7 +682,8 @@ module Legion
               next { status: :unavailable, reason: :identity_mismatch }
             end
 
-            context = context.merge(identity: identity || context[:identity], runner_instances: runner_instances)
+            context = context.merge(identity: identity || context[:identity], runner_instances: runner_instances,
+                                    curiosity_receivers: phase_state[:curiosity])
             apply_phase_history!(context: context, signals: signals, phase: phase, phase_state: phase_state)
             if phase == :memory_audit && !context[:context_key] && Array(signals).empty?
               trim_signal_history!(history: phase_state[:signals])
@@ -859,6 +862,10 @@ module Legion
       # The durable model belongs to the committed Mind scope. Temporary
       # provider stores must not carry a different project's state.
       def phase_receiver(phase:, runner:, context:, **)
+        if %i[working_memory_integration agenda_formation].include?(phase) &&
+           runner.is_a?(Legion::Gaia::RunnerHost) && private_tick?(context: context)
+          return curiosity_receiver(runner: runner, context: context)
+        end
         return runner unless %i[post_tick_reflection gut_instinct working_memory_integration
                                 emotional_evaluation].include?(phase)
         return runner unless runner.is_a?(Legion::Gaia::RunnerHost) && private_tick?(context: context)
@@ -867,6 +874,55 @@ module Legion
         Legion::Gaia::RunnerHost.new(runner_module: runner.runner_module, identity: runner.identity)
       end
       private_class_method :phase_receiver
+
+      # The native wonder lifecycle stays on one receiver. Registry already
+      # owns these in-process phase receivers and clears them on withdrawal.
+      def curiosity_receiver(runner:, context:, **)
+        return unless runner.identity == context[:identity]
+
+        receivers = context[:curiosity_receivers]
+        scope = curiosity_scope(context: context)
+        limit = Legion::Gaia::Settings::MIND_PROJECT_LIMIT + 1
+        unless receivers && scope
+          return Legion::Gaia::RunnerHost.new(runner_module: runner.runner_module, identity: runner.identity)
+        end
+
+        key = scope[:key]
+        current = receivers[key]
+        if current &&
+           (current[:generation] != scope[:generation] || current[:runner].runner_module != runner.runner_module)
+          receivers.delete_pair(key, current)
+          current = nil
+        end
+        unless current
+          candidate = { generation: scope[:generation],
+                        runner: Legion::Gaia::RunnerHost.new(runner_module: runner.runner_module,
+                                                             identity: runner.identity) }.freeze
+          current = receivers.compute_if_absent(key) { candidate }
+        end
+        receivers.each_pair do |other, value|
+          break if receivers.size <= limit
+
+          receivers.delete_pair(other, value) unless other == key
+        end
+        current[:runner]
+      end
+      private_class_method :curiosity_receiver
+
+      def curiosity_scope(context:, **)
+        scope = private_runner_scope(identity: context[:identity])
+        return unless scope
+
+        project = context[:context_key] || decision_signal(context: context)&.dig(:context_key)
+        return unless project == 'global' || scoped_digest?(value: project)
+
+        generation = Legion::Gaia.partner_scope(identity: context[:identity])
+        return unless scoped_digest?(value: generation)
+
+        key = [scope[:agent_id], scope[:identity], project].map { |value| value.dup.freeze }.freeze
+        { key: key, generation: generation.dup.freeze }.freeze
+      end
+      private_class_method :curiosity_scope
 
       def invoke_phase_runner(phase:, handler:, args:, context:, **)
         return { status: :unavailable, reason: :missing_handler } unless handler[:instance]

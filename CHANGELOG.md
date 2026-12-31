@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.13.31] - 2026-12-31
+
+### Fixed
+- Derive lookup keys with explicit native JSON encoding. Reopen an established compact or indented Mind lineage without rewriting rows; report competing physical histories instead of choosing one.
+- Require Legion JSON 1.3.4 for its native encoding APIs. Keep application payload serialization unchanged.
+- Read verified historical agent-bound tracker tags and receipt fingerprints while preserving owner, project, replay and copied-answer checks.
+- Require Social 0.2.10's native attachment-subject compatibility and qualify its exact source revision in both CI maps.
+- Require Executive 0.2.29's same-owner historical agenda and pursuit support and qualify the corrected current Imagination and Language sources in the ordinary consumer tuple.
+- Report incomplete erasure when an exact scoped read finds retained historical owner encodings. Preserve those rows and the existing canonical deletion boundary.
+- Retain native Curiosity questions between detection and agenda formation within one partner, project and relationship generation. Clear retained receivers on withdrawal, erasure and restart; keep unscoped questions separate.
+
+### Known limitations
+- Complete erasure of agentless 0.10 snapshots remains unverified. The current Apollo read interface cannot establish their presence or absence without a broader query. No migration, ownership reassignment or historical deletion is added.
+
 ## [0.13.30] - 2026-12-31
 
 ### Fixed

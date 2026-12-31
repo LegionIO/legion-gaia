@@ -354,7 +354,7 @@ module Legion
       def valid_snapshot_identity?(value:)
         return false unless value.is_a?(Hash) && value[:identity].is_a?(String) && !value[:identity].empty?
 
-        value[:identity_key] == Legion::Gaia::TrackerPersistence.identity_tag(identity: value[:identity])
+        Legion::Gaia::TrackerPersistence.identity_tags(identity: value[:identity]).include?(value[:identity_key])
       end
 
       def bond_time(value:)

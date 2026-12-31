@@ -156,6 +156,62 @@ RSpec.describe Legion::Gaia, 'evidence for active decisions' do
     expect(ask.call(unavailable, 'f' * 64)).to include(gaps_detected: 0, active_count: 0)
   end
 
+  it 'continues a native wonder in its project until withdrawal or restart without sharing it' do
+    path = File.expand_path('../../../examples/conversations/rehearsal.json', __dir__)
+    turn = Legion::JSON.load(File.read(path)).fetch(:turns).fetch(:pattern)
+    allow(Legion::LLM).to receive(:started?).and_return(true)
+    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+      input = Legion::JSON.load(messages.first.fetch(:content))
+      value = if input[:candidates]
+                { checks: input[:candidates].map { |item| { ref: item[:ref], supported: true } } }
+              else
+                turn.fetch(:interpretation)
+              end
+      { valid: true, data: value }
+    end
+    contact = described_class.observe_turn(identity: person, project: 'red', content: turn.fetch(:human),
+                                           conversation_id: 'thread', exchange_id: 'one')
+    red = contact.fetch(:context_key)
+    store = Legion::Gaia::Mind::Store.new(database: db, agent_id: agent)
+    blue = store.digest(parts: %w[project blue])
+    handlers = described_class.registry.phase_handlers_for(identity: person)
+    detect = lambda do |project|
+      signal = { identity: person, source_type: :human_direct, context_key: project }
+      handlers.fetch(:working_memory_integration).call(
+        state: {}, identity: person, context_key: project, signals: [signal],
+        prior_results: { memory_retrieval: { status: :skipped, reason: :no_candidates, traces: [] } }
+      )
+    end
+    agenda = lambda do |project, owner = person|
+      described_class.registry.phase_handlers_for(identity: owner).fetch(:agenda_formation).call(
+        state: {}, identity: owner, context_key: project, signals: [], prior_results: {}
+      ).fetch(:agenda)
+    end
+
+    first = detect.call(red).fetch(:top_wonders).first.fetch(:wonder_id)
+    expect(detect.call(red)).to include(wonders_created: 0)
+    expect(agenda.call(red).map { |item| item.dig(:metadata, :wonder_id) }).to include(first)
+    Legion::Settings.with_overlay(gaia: { tick: { signal_history_capacity: 0 } }) do
+      expect(agenda.call(red).map { |item| item.dig(:metadata, :wonder_id) }).to include(first)
+    end
+    described_class.observe_turn(identity: person, project: 'blue', content: turn.fetch(:human),
+                                 conversation_id: 'thread', exchange_id: 'blue')
+    second = detect.call(blue).fetch(:top_wonders).first.fetch(:wonder_id)
+    expect(second).not_to eq(first)
+    expect(agenda.call(red, 'other')).to be_empty
+    expect(described_class.registry.runner_instances.fetch(:Curiosity_Curiosity).form_agenda[:agenda]).to be_empty
+    described_class.registry.rediscover
+    expect(agenda.call(red).map { |item| item.dig(:metadata, :wonder_id) }).to include(first)
+    concept = report(project: 'red').fetch(:hypotheses).first
+    expect(described_class.record_concept_feedback(identity: person, project: 'red', concept_id: concept.fetch(:id),
+                                                   outcome: 'forgotten', confirm: true, evidence_id: 'withdraw'))
+      .to include(recorded: true)
+    expect(agenda.call(red)).to be_empty
+    expect(agenda.call(blue).map { |item| item.dig(:metadata, :wonder_id) }).to include(second)
+    restart
+    expect(agenda.call(blue)).to be_empty
+  end
+
   describe 'promoting a public curiosity agenda' do
     let(:wiring) { Legion::Gaia::PhaseWiring }
     let(:question) { '¿Qué prueba confirma el orden de despliegue?' }

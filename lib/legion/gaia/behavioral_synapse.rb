@@ -198,8 +198,8 @@ module Legion
         return unless parsed.is_a?(Hash) && parsed[:id] && parsed[:identity] && parsed[:domain]
         return if Legion::Gaia::BondRegistry.blocked?(identity: parsed[:identity])
 
-        identity_key = Legion::Gaia::TrackerPersistence.identity_tag(identity: parsed[:identity])
-        return unless parsed[:identity_key] == identity_key
+        identity_keys = Legion::Gaia::TrackerPersistence.identity_tags(identity: parsed[:identity])
+        return unless identity_keys.include?(parsed[:identity_key])
 
         if parsed.key?(:last_feedback) && !valid_marker?(marker: parsed[:last_feedback])
           raise IOError, 'invalid behavior receipt'

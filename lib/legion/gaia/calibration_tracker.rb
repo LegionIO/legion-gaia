@@ -19,7 +19,6 @@ module Legion
 
         @identity = identity.to_s.dup.freeze
         @tracker = tracker
-        @identity_tag = Legion::Gaia::TrackerPersistence.identity_tag(identity: @identity)
         @agent_tag = Legion::Gaia::TrackerPersistence.agent_tag
       end
 
@@ -57,7 +56,7 @@ module Legion
         return false unless scope_current? && store && Legion::Gaia::BondRegistry.lifecycle_ready?
         return true if Legion::Gaia::BondRegistry.blocked?(identity: @identity)
 
-        rows = Legion::Gaia::TrackerPersistence.entries_for(store: store, tags: TAGS + [@identity_tag])
+        rows = Legion::Gaia::TrackerPersistence.entries_for(store: store, tags: TAGS, identity: @identity)
         return true if rows.empty?
 
         weights, history = latest_snapshots(rows: rows)
@@ -81,7 +80,10 @@ module Legion
         ordered = rows.sort_by { |entry| Legion::Gaia::TrackerPersistence.record_order(entry: entry) }
         ordered.reverse_each do |entry|
           content = Legion::JSON.load(entry[:content])
-          next unless content.is_a?(Hash) && content[:identity] == @identity && content[:identity_key] == @identity_tag
+          next unless content.is_a?(Hash) && content[:identity] == @identity
+          unless Legion::Gaia::TrackerPersistence.identity_tags(identity: @identity).include?(content[:identity_key])
+            next
+          end
 
           if valid_weights?(content: content)
             weights ||= content
