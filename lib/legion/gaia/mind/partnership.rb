@@ -9,6 +9,7 @@ require 'legion/extensions/agentic/defense/epistemic_vigilance'
 require 'legion/gaia/mind/initiative'
 require 'legion/gaia/mind/engagement'
 require 'legion/gaia/mind/prior_context'
+require 'legion/gaia/mind/evidence_learning'
 require 'legion/gaia/settings'
 require 'legion/logging/helper'
 
@@ -22,6 +23,7 @@ module Legion
         include Legion::Gaia::Mind::Initiative
         include Legion::Gaia::Mind::Engagement
         include Legion::Gaia::Mind::PriorContext
+        include Legion::Gaia::Mind::EvidenceLearning
 
         def initialize(store:, state:, context:, references: nil, **)
           @store = store
@@ -88,7 +90,8 @@ module Legion
           @store.digest(parts: [@scope, knowledge, *decisions])
         end
 
-        def learn(turn:, conversation:, token:, imprint:, delivered: [], **)
+        def learn(turn:, conversation:, token:, imprint:, delivered: [], evidence_ref: nil, occurred_at: nil,
+                  speaker: nil, **)
           language = Legion::Settings[:extensions][:agentic][:language][:partner]
           Legion::Extensions::Agentic::Language.validate_partner!(partner: language)
           concepts = process_removals(turn, language[:min_action_confidence])
@@ -97,7 +100,8 @@ module Legion
           return if concepts.empty? && references.empty? && !@context[:knowledge]
 
           claims = claims.filter_map { |item| scoped_claim(item) }
-          changed = observe_claims!(claims:, turn:, conversation:, token:)
+          changed = observe_claims!(claims:, turn:, conversation:, token:, evidence_ref: evidence_ref,
+                                    occurred_at: occurred_at, speaker: speaker)
           rotate_dialogue!(token) if turn[:withdrawal] || changed
           log.debug do
             "[gaia] action=stage_knowledge scope=#{@context[:key]} event_id=#{token} claims=#{claims.size} " \
@@ -162,7 +166,7 @@ module Legion
           { recall: eligible, artifacts: artifacts }
         end
 
-        def revise(id:, outcome:, token:, replacement: nil, **)
+        def revise(id:, outcome:, token:, replacement: nil, evidence_ref: nil, **)
           current = @context[:knowledge]
           candidate = find_concept(id)
           return { recorded: false, reason: :unknown_concept } unless current && candidate
@@ -171,9 +175,7 @@ module Legion
           return { recorded: false, reason: :invalid_replacement } if outcome == 'corrected' &&
                                                                       !safe_replacement?(replacement)
 
-          changed = Legion::Extensions::Agentic::Memory::PartnerKnowledge.feedback(
-            state: current, scope: @scope, id:, outcome:, evidence_id: token, replacement:, held_ids: held_knowledge_ids
-          )
+          changed = feedback_knowledge(current:, id:, outcome:, token:, replacement:, evidence_ref:)
           return { recorded: false, reason: :unchanged } if changed == current
 
           revise_contacts(candidate, outcome)
@@ -196,21 +198,6 @@ module Legion
         end
 
         private
-
-        def observe_claims!(claims:, turn:, conversation:, token:, **)
-          changed = claims.any? { |item| %w[correct reject resolved].include?(item[:action]) }
-          # The original proposal count includes other goals, holds and
-          # out-of-scope records that Memory will never see.
-          single = Array(turn[:concepts]).size == 1
-          turn[:concepts] = claims
-          @context[:knowledge] = Legion::Extensions::Agentic::Memory::PartnerKnowledge.observe(
-            state: @context[:knowledge], scope: @scope, conversation:, turn:, evidence_id: token,
-            held_ids: held_knowledge_ids
-          ) do |unchanged_work_id:, **|
-            changed = false if single && claims.first[:ref] == unchanged_work_id
-          end
-          changed
-        end
 
         def apply_feedback(goals, delivered, minimum, token)
           goals.each_with_index do |goal, index|

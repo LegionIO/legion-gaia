@@ -34,6 +34,10 @@ module Legion
 
         private
 
+        def input_source_current?(owner:, evidence_ref:, **)
+          evidence_ref.nil? || (digest_key?(evidence_ref) && marks(owner).where(event_key: evidence_ref).any?)
+        end
+
         # Preserve the full established lineage without moving rows or choosing
         # between competing encodings of the same installation.
         def existing_key_format
@@ -289,9 +293,7 @@ module Legion
 
         def agent_id(**) = @agent_id
 
-        def current?(**)
-          Legion::Data::Local.connected? && @db.equal?(Legion::Data::Local.connection)
-        end
+        def current?(**) = Legion::Data::Local.connected? && @db.equal?(Legion::Data::Local.connection)
 
         def generation_for_erasure(identity:, **) = generation(owner_key(identity: identity))
 
@@ -345,8 +347,9 @@ module Legion
           marks(owner_key(identity: identity)).where(event_key: keys).any?
         end
 
-        def update(identity:, event: nil, replay_key: nil, retry_digest: nil, **, &)
-          transact(identity: identity, event: event, replay_key: replay_key, retry_digest: retry_digest, &)
+        def update(identity:, event: nil, replay_key: nil, retry_digest: nil, evidence_ref: nil, **, &)
+          transact(identity: identity, event: event, replay_key: replay_key, retry_digest: retry_digest,
+                   evidence_ref: evidence_ref, &)
         end
 
         # Pausing collection leaves a narrow path for confirmed owner removals.
@@ -363,7 +366,7 @@ module Legion
           end
         end
 
-        def transact(identity:, event:, replay_key: nil, retry_digest: nil, removal: false, **)
+        def transact(identity:, event:, replay_key: nil, retry_digest: nil, evidence_ref: nil, removal: false, **)
           return { recorded: false, reason: :contained } unless authorized?(identity: identity, capability: :learn)
 
           key = owner_key(identity: identity)
@@ -377,6 +380,8 @@ module Legion
             token, keys, proof = event_markers(owner: key, event: event, replay: replay_key, content: retry_digest)
             duplicate = duplicate_event(identity: identity, owner: key, keys: keys, proof: row && proof)
             next duplicate if duplicate
+            next { recorded: false, reason: :stale_input_source } unless input_source_current?(owner: key,
+                                                                                               evidence_ref:)
 
             state = row ? decode_snapshot(row: row) : initial_state(key)
             result = yield(state, token)

@@ -5,6 +5,7 @@ require 'legion/gaia/mind/bond_evidence'
 require 'legion/gaia/mind/pending_tick'
 require 'legion/gaia/mind/reviewed_choice'
 require 'legion/gaia/mind/turn_learning'
+require 'legion/gaia/mind/input_evidence'
 require 'legion/logging/helper'
 
 module Legion
@@ -14,6 +15,7 @@ module Legion
       # under the same Data Local transaction. Only the human turn is evidence.
       module Contact
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::InputEvidence
 
         private
 
@@ -81,34 +83,6 @@ module Legion
                     interpretation[:revision] == profile.partnership.revision(conversation:)
           log.warn('[gaia] action=stage_interpretation status=rejected reason=stale_view') unless current
           current
-        end
-
-        # Retain the fields needed to recognize a repeated choice.
-        # Only the local reader retains the prompt and the previous answer.
-        def interpretation_receipt(state:, profile:, token:, turn:, interpretation:, metadata:)
-          key = interpretation.slice(:policy, :revision, :conversation, :amendment_digest).merge(
-            domain: turn[:domain],
-            forecast: profile.pending_forecast,
-            preferences: turn[:preferences].map { |item| item.slice(:domain, :scope, :task) },
-            signals: turn[:signals].map { |item| item.slice(:domain, :focus, :scope, :kind) }
-          )
-          key[:contact_clock] = contact_clock if clock_contact?(turn:, metadata:)
-          revision = interpretation_revision(state:, profile:, key:, token:, observations: state[:observations])
-          key = ::Ractor.make_shareable(key, copy: true)
-          key = key.merge(boot: Legion::Gaia.memory_snapshot_scope&.fetch(:generation)).freeze if @installation
-          { interpretation_key: key, interpretation_revision: revision.freeze }
-        end
-
-        # Partnership covers edits to knowledge and preferences. Executive records
-        # each new decision, including reversals, in recent_ids. Other evidence
-        # can arrive before it earns an agenda entry, so bind its latest IDs too.
-        def interpretation_revision(state:, profile:, key:, token:, observations:,
-                                    revision: profile.partnership.revision(conversation: key[:conversation]))
-          context = profile.context
-          events = %i[choices episodes outcomes release_measurements].map { |field| context.dig(field, -1, :id) }
-          @store.digest(parts: [state[:owner], state[:generation], context[:key], context[:work_epoch],
-                                state[:history_epoch], revision, key.except(:boot), token, observations,
-                                context.dig(:agenda, :recent_ids, -1), events])
         end
 
         # An asynchronous result can refine only the original, still retained
@@ -197,19 +171,21 @@ module Legion
         end
 
         def accept_turn(identity:, state:, profile:, token:, turn:, content:, conversation:, interpretation:, metadata:,
-                        ratings:)
+                        **options)
           epoch = state[:history_epoch]
           dialogue = epoch || state[:generation]
           context = profile.context
           scope = context[:key]
           queued = queued_interpretation?(interpretation: interpretation, profile: profile, conversation: conversation)
-          delivered = delivered_ratings(ratings:, identity:, metadata:, context_key: scope, dialogue:, comment: content)
+          delivered = delivered_ratings(ratings: options.fetch(:ratings), identity:, metadata:, context_key: scope,
+                                        dialogue:, comment: content)
           previous = Legion::Gaia::Mind::Experience.imprint_for(state:)
           status = profile.accept(turn: turn, token: token, conversation: conversation, awaiting_review: queued,
                                   received_at: metadata[:received_at])
           imprint = Legion::Gaia::Mind::Experience.imprint_for(state:)
           record_contact!(identity:, state:, profile:, token:, metadata:, imprint:)
-          learn_conversation(profile, turn, token, conversation, interpretation, delivered, imprint:)
+          source = learn_admitted_conversation(state:, profile:, turn:, token:, conversation:, interpretation:,
+                                               metadata:, delivered:, imprint:)
           review_contact!(status: status, profile: profile, turn: turn, token: token, interpretation: interpretation)
           answered = profile.partnership.onboard!(identity:, turn:, token:, conversation:, previous:, imprint:,
                                                   reply: metadata[:in_reply_to])
@@ -221,7 +197,8 @@ module Legion
                                                      metadata: metadata)
           turn.merge!(key: scope, conversation: conversation, input_id: token, work_epoch: context[:work_epoch])
           turn[:question_need] = interpretation[:question_need] if queued
-          status.merge!(interpretation_receipt(state:, profile:, token:, turn:, interpretation:, metadata:)) if queued
+          retain_interpretation_receipt!(status:, state:, profile:, token:, turn:, interpretation:, metadata:, source:,
+                                         queued:)
           status.merge(imprint: imprint, scope: scope, reaction: turn[:reaction], dialogue_scope: dialogue,
                        generation: state[:generation], event_id: token,
                        interpreted: interpretation&.dig(:status) == :interpreted,

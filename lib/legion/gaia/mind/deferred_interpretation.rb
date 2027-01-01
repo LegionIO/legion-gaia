@@ -15,6 +15,7 @@ module Legion
       # can add evidence once while the original project and authority hold.
       module DeferredInterpretation
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::InputEvidence
         include Legion::Gaia::Mind::NeutralSuccessors
 
         def interpretation_current?(identity:, input:, priority: nil, **, &)
@@ -63,9 +64,11 @@ module Legion
           end
 
           references = interpretation[:turn] ? turn_references(identity: identity, key: scope) : nil
-          result = @store.update(identity: identity, event: ['interpretation', token]) do |state, _|
+          result = @store.update(identity: identity, event: ['interpretation', token],
+                                 evidence_ref: token) do |state, _|
             commit_interpretation!(identity:, state:, input:, interpretation:, references:, &)
           end
+          result = { recorded: false, reason: :stale_interpretation } if result[:reason] == :stale_input_source
           if result[:recorded]
             discard_turns(identity:, context_key: scope, through: input[:observations]) if result[:history_changed]
             details = result.delete(:reviewed_prose)
@@ -109,16 +112,6 @@ module Legion
 
           Legion::Extensions::Extinction::Containment.allowed?(agent_id: @agent_id, capability: :reason,
                                                                revision: key[:policy])
-        end
-
-        def interpretation_context(state:, input:)
-          return unless state && state[:generation] == input[:generation]
-          return unless input[:observations].is_a?(Integer) && input[:observations].between?(1, state[:observations])
-
-          context = state[:contexts].find { |row| row[:key] == input[:scope] }
-          key = input.fetch(:interpretation_key)
-          last = context&.dig(:last_inputs)&.find { |entry| entry[:conversation] == key[:conversation] }
-          context if last && last[:id] == input[:event_id]
         end
 
         def interpretation_profile(state:, input:, references: nil)
@@ -242,10 +235,7 @@ module Legion
           end
           # A late priority can update the agenda only. Never replay a newer
           # contact's memory, forecast or reply through the original input.
-          unless mode == :priority
-            imprint = Legion::Gaia::Mind::Experience.imprint_for(state:)
-            profile.partnership.learn(turn:, conversation: key[:conversation], token:, imprint:)
-          end
+          learn_original_interpretation(profile:, state:, token:, key:, turn:) unless mode == :priority
           if mode == :independent && !retained_evidence?(prior:, current: context[:knowledge],
                                                          additions: insights[:concepts].size)
             return { recorded: false, reason: :stale_interpretation }

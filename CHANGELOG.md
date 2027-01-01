@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.35] - 2027-01-01
+
+### Added
+- Carry the original accepted input reference, known occurrence and owner speaker independently of model interpretation into source-aware Memory evidence.
+- Persist that reference with the existing deferred-input record and reject a delayed commit when its original marker or source metadata no longer matches.
+- Preserve independently admitted concept feedback through its original feedback receipt while keeping input relays on their original root.
+
 ## [0.13.34] - 2026-12-31
 
 ### Added

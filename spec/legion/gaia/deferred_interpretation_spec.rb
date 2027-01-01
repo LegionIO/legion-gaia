@@ -12,7 +12,7 @@ RSpec.describe Legion::Gaia::Mind::DeferredInterpretation do
     Legion::JSON.load(File.read(path)).fetch(:turns)
   end
 
-  def admit(id:, text: 'Show outstanding tasks.', project: nil, thread: id, **)
+  def admit(id:, text: 'Show outstanding tasks.', project: nil, thread: id, **metadata)
     mind = Legion::Gaia.mind
     scope = { identity: person, conversation_id: thread, exchange_id: "ex-#{id}", project: project }
     frame = Legion::Gaia::InputFrame.new(content: text, principal_id: person, channel_id: :api,
@@ -21,7 +21,7 @@ RSpec.describe Legion::Gaia::Mind::DeferredInterpretation do
     policy = Legion::Extensions::Extinction::Containment.status(agent_id: agent).fetch(:revision)
     proof = view.slice(:revision, :conversation).merge(policy: policy)
     receipt = mind.observe(**scope, content: text, event_key: Digest::SHA256.hexdigest(id),
-                                    interpretation: proof.merge(status: :queued))
+                                    interpretation: proof.merge(status: :queued), **metadata)
     expect(receipt).to include(recorded: true, interpreted: false)
     { scope: scope, input: receipt, reader: view[:reader], proof: proof }
   end
@@ -51,6 +51,139 @@ RSpec.describe Legion::Gaia::Mind::DeferredInterpretation do
   def independent_turn(job, topic, **)
     turn = reviewed(job, examples.fetch(:pattern))
     turn.merge(concepts: [turn[:concepts].first.merge(topic: topic)])
+  end
+
+  def immediate_source(id:, received_at:, name: :pattern, **)
+    active = Legion::Gaia.mind
+    fixture = examples.fetch(name)
+    text = fixture.fetch(:human)
+    scope = { identity: person, conversation_id: id, exchange_id: "ex-#{id}" }
+    frame = Legion::Gaia::InputFrame.new(content: text, principal_id: person, channel_id: :api,
+                                         metadata: { source_type: :human_direct })
+    view = active.prepare_turn(frame: frame, identity: person, conversation: id, exchange: scope[:exchange_id])
+    turn = reviewed({ reader: view[:reader] }, fixture)
+    forged = { basis: [%w[model invented invented]], speaker: 'model-speaker',
+               occurred_at: '2040-01-01T00:00:00Z', evidence_ref: 'f' * 64 }
+    turn = turn.merge(forged, concepts: turn[:concepts].map { |row| row.merge(forged) })
+    policy = Legion::Extensions::Extinction::Containment.status(agent_id: agent).fetch(:revision)
+    interpretation = view.slice(:revision, :conversation).merge(policy: policy, status: :interpreted, turn: turn)
+    receipt = active.observe(**scope, content: text, interpretation: interpretation, received_at: received_at)
+    expect(receipt).to include(recorded: true, interpreted: true)
+    { scope: scope, input: receipt, turn: turn }
+  end
+
+  it 'uses actual immediate input roots and ignores model provenance while keeping unknown occurrence unknown' do
+    instant = Time.utc(2026, 12, 31, 22, 5, 6.125)
+    first = immediate_source(id: 'direct-first', received_at: instant)
+    second = immediate_source(id: 'direct-second', name: :echo, received_at: '2026-12-31T22:05:06Z')
+    topic = first[:turn][:concepts].first[:topic]
+    concepts = report.values_at(:concepts, :hypotheses).flatten.select { |row| row[:topic] == topic }
+    evidence_rows = concepts.flat_map { |row| row[:evidence] }.uniq { |row| row[:id] }
+    expect(evidence_rows.map { |row| row[:id] }).to contain_exactly(first[:input][:event_id], second[:input][:event_id])
+    speaker = store.owner_key(identity: person)
+    [first, second].each do |job|
+      token = job[:input][:event_id]
+      evidence = evidence_rows.find { |row| row[:id] == token }
+      expect(evidence).to include(basis: [['human_direct', token, token]], speaker: speaker)
+      expected_time = job.equal?(first) ? instant.iso8601(9) : nil
+      expect(evidence[:occurred_at]).to eq(expected_time)
+    end
+    expect(evidence_rows.map { |row| row[:basis] }.uniq.size).to eq(2)
+    expect(store.read(identity: person)[:observations]).to eq(2)
+    expect(Legion::JSON.dump(evidence_rows)).not_to include('invented', 'model-speaker', '2040-01-01')
+  end
+
+  it 'keeps one original event root, time and speaker for multiple claims through restart and window eviction' do
+    instant = Time.utc(2026, 12, 31, 22, 5, 6.125)
+    job = admit(id: 'lineage', text: examples.dig(:pattern, :human), received_at: instant)
+    token = job[:input][:event_id]
+    speaker = store.owner_key(identity: person)
+    expected = { evidence_ref: token, occurred_at: instant.iso8601(9), speaker: speaker }
+    expect(job[:input][:interpretation_key]).to include(expected)
+    expect(store.read(identity: person)[:contexts].first[:last_inputs].last).to include(expected)
+    turn = independent_turn(job, 'First source claim')
+    second = turn[:concepts].first.merge(topic: 'Second source claim')
+    expect(apply(job, turn: turn.merge(concepts: turn[:concepts] + [second]))).to include(recorded: true)
+    snapshot = store.read(identity: person)
+    expect(snapshot[:contexts].first.dig(:knowledge, :schema)).to eq(2)
+    claims = report.values_at(:concepts, :hypotheses).flatten.select { |row| row[:topic].end_with?('source claim') }
+    expect(claims.size).to eq(2)
+    claims.each do |claim|
+      expect(claim[:evidence]).to contain_exactly(
+        include(id: token, basis: [['human_direct', token, token]],
+                occurred_at: instant.iso8601(9), speaker: speaker)
+      )
+    end
+    original = claims.to_h { |row| [row[:id], row[:evidence]] }
+    33.times do |index|
+      expect(Legion::Gaia.mind.observe(identity: person, conversation_id: "unrelated-#{index}",
+                                       exchange_id: "turn-#{index}", content: 'An unrelated contact.'))
+        .to include(recorded: true)
+    end
+    current = store.read(identity: person)
+    expect(current[:contexts].first[:last_inputs].map { |row| row[:id] }).not_to include(token)
+    expect(store.observed?(identity: person, event: ['input', job[:scope][:conversation_id],
+                                                     job[:scope][:exchange_id]])).to be(true)
+    restart
+    restored = report.values_at(:concepts, :hypotheses).flatten.select { |row| original.key?(row[:id]) }
+    expect(restored.to_h { |row| [row[:id], row[:evidence]] }).to eq(original)
+  end
+
+  it 'refuses altered original source metadata before accepting a deferred result' do
+    job = admit(id: 'source-change', text: examples.dig(:pattern, :human), received_at: Time.utc(2026, 1, 1))
+    key = job[:input][:interpretation_key]
+    before = store.read(identity: person)
+    [{ evidence_ref: 'f' * 64 }, { speaker: 'different-owner' }, { occurred_at: '2027-01-01T00:00:00Z' }].each do |edit|
+      changed = job.merge(input: job[:input].merge(interpretation_key: key.merge(edit)))
+      expect(apply(changed, turn: independent_turn(job, 'Original claim')))
+        .to include(recorded: false, reason: :stale_interpretation)
+      expect(store.read(identity: person)).to eq(before)
+    end
+  end
+
+  it 'commits neither learning nor an interpretation marker when the original source disappears before its writer' do
+    job = admit(id: 'removed-source', text: examples.dig(:pattern, :human))
+    token = job[:input][:event_id]
+    before = store.read(identity: person)
+    active_store = Legion::Gaia.mind.instance_variable_get(:@store)
+    allow(active_store).to receive(:update).and_wrap_original do |original, **arguments, &change|
+      if arguments[:event] == ['interpretation', token]
+        expect(db.in_transaction?).to be(false)
+        Legion::Data::Model::Local::Gaia::Observation.on(database: db).where(
+          agent_key: store.digest(parts: ['agent',
+                                          agent]), owner_key: store.owner_key(identity: person), event_key: token
+        ).delete
+      end
+      original.call(**arguments, &change)
+    end
+    expect(apply(job, turn: independent_turn(job, 'Original claim')))
+      .to include(recorded: false, reason: :stale_interpretation)
+    expect(store.read(identity: person)).to eq(before)
+    expect(store.observed?(identity: person, event: ['interpretation', token])).to be(false)
+  end
+
+  it 'rolls back malformed original input metadata with its attempted marker and keeps legacy rows readable' do
+    admit(id: 'metadata', text: examples.dig(:pattern, :human), received_at: Time.utc(2026, 1, 1))
+    before = store.read(identity: person)
+    changes = [{ evidence_ref: 'f' * 64 }, { occurred_at: '2026-02-31T00:00:00Z' },
+               { speaker: 'different-owner' }, { evidence_ref: nil }]
+    changes.each_with_index do |change, index|
+      event = ['invalid-input-metadata', index]
+      expect do
+        store.update(identity: person, event: event) do |state|
+          state[:contexts].first[:last_inputs].last.merge!(change)
+          { recorded: true }
+        end
+      end.to raise_error(Legion::Gaia::Mind::Store::InvalidUpdate)
+      expect(store.read(identity: person)).to eq(before)
+      expect(store.observed?(identity: person, event: event)).to be(false)
+    end
+    store.update(identity: person) do |state|
+      row = state[:contexts].first[:last_inputs].last
+      Legion::Gaia::Mind::InputEvidence::FIELDS.each { |field| row.delete(field) }
+      { recorded: true }
+    end
+    expect(store.read(identity: person)[:contexts].first[:last_inputs].last).not_to have_key(:evidence_ref)
   end
 
   context 'when observing the native mind log' do

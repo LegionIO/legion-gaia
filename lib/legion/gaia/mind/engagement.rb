@@ -4,6 +4,7 @@ require 'legion/extensions/agentic/social/initiative'
 require 'legion/gaia/mind/clarification'
 require 'legion/gaia/mind/learning_goal'
 require 'legion/gaia/mind/withdrawal'
+require 'legion/gaia/mind/input_evidence'
 require 'legion/logging/helper'
 
 module Legion
@@ -22,10 +23,12 @@ module Legion
         SUMMARY = %w[interpreted ineligible offline partial].freeze
         DIGEST = /\A[0-9a-f]{64}\z/
 
-        def note_turn(conversation:, token:, result:, **)
+        def note_turn(conversation:, token:, result:, evidence_ref: nil, occurred_at: nil, speaker: nil, **)
           thread = (@context[:last_inputs] ||= [])
           thread.reject! { |entry| entry[:conversation] == conversation }
-          thread << { conversation: conversation, id: token }
+          input = { conversation: conversation, id: token }
+          input.merge!(evidence_ref: evidence_ref, occurred_at: occurred_at, speaker: speaker) if evidence_ref
+          thread << input
           thread.shift(thread.length - 32) if thread.length > 32
 
           totals = @context[:understanding] ||= { interpreted: 0, fallback: 0 }
@@ -166,7 +169,8 @@ module Legion
 
         def valid_input?(row:)
           row.is_a?(Hash) && digest?(row[:id]) && digest?(row[:conversation]) &&
-            %i[prompt_scope human_proof].all? { |key| !row.key?(key) || digest?(row[key]) }
+            %i[prompt_scope human_proof].all? { |key| !row.key?(key) || digest?(row[key]) } &&
+            Legion::Gaia::Mind::InputEvidence.valid?(row: row, owner: @state[:owner])
         end
 
         def valid_growth?

@@ -36,7 +36,7 @@ module Legion
 
             epoch = state[:history_epoch]
             status = profile.partnership.revise(id: concept_id, outcome: outcome.to_s, token: token,
-                                                replacement: replacement)
+                                                replacement: replacement, evidence_ref: token)
             if epoch != state[:history_epoch]
               changed = profile.context.fetch(:key)
               through = state[:observations]
@@ -213,11 +213,14 @@ module Legion
                                                                   revision: view[:policy])
         end
 
-        def learn_conversation(profile, turn, token, thread, result, delivered, imprint:)
+        def learn_conversation(profile, turn, token, thread, result, delivered, imprint:,
+                               evidence_ref: nil, **source)
           partner = profile.partnership
-          partner.note_turn(conversation: thread, token: token, result: result)
+          partner.note_turn(conversation: thread, token: token, result: result, evidence_ref: evidence_ref,
+                            occurred_at: source[:occurred_at], speaker: source[:speaker])
           if %i[interpreted partial].include?(result&.dig(:status))
-            partner.learn(turn:, conversation: thread, token:, imprint:, delivered:)
+            partner.learn(turn:, conversation: thread, token:, imprint:, delivered:, evidence_ref: evidence_ref,
+                          occurred_at: source[:occurred_at], speaker: source[:speaker])
           elsif turn[:preferences].any?
             partner.refresh(imprint:)
           end
