@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.43] - 2027-01-01
+
+### Fixed
+- Route operator-bound proactive replies through public `Legion::LLM.chat` with canonical messages, preserving ordinary eligible tools without using the LLM helper.
+
 ## [0.13.42] - 2027-01-01
 
 ### Fixed

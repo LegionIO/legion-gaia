@@ -144,7 +144,6 @@ module Legion
     # A learned relationship or a generated intention is never a destination.
     class ProactiveDispatcher
       include Legion::Logging::Helper
-      include Legion::LLM::Helper
       include Legion::Gaia::ProactiveQueue
 
       DAY_WINDOW = 86_400
@@ -355,7 +354,7 @@ module Legion
       end
 
       def generate_content(intent)
-        return unless llm_connected?
+        return unless Legion::LLM.started?
 
         trigger = intent[:trigger]
         reason = trigger.is_a?(Hash) ? trigger[:reason] : nil
@@ -369,8 +368,10 @@ module Legion
                  "input_bytes=#{prompt.bytesize} channel=#{channel} reason=#{reason}"
         marker << " conversation_id=#{conversation}" if conversation
         log.unknown(marker, **context)
-        result = llm_chat(message: prompt, debate: false,
-                          caller: { requested_by: { type: :service, identity: 'gaia:reply' } })
+        result = Legion::LLM.chat(
+          messages: [{ role: :user, content: prompt }], debate: false,
+          caller: { requested_by: { type: :service, identity: 'gaia:reply' } }
+        )
         return unless result.is_a?(Legion::LLM::Inference::Response)
         return unless result.stop.is_a?(Hash) && %i[end_turn stop_sequence].include?(result.stop[:reason])
         return unless result.message.is_a?(Hash) && result.message[:role] == :assistant
