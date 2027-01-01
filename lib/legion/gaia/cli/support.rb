@@ -18,6 +18,7 @@ module Legion
         # Both explicit CLI entry points share the authenticated owner client.
         # A submission is an acknowledgment, never a completed review.
         def request_dream(out:, wait: false, history: false, **)
+          timing = previous = nil
           if history
             raise Legion::CLI::Error, 'Choose either --history or --wait' if wait
 
@@ -52,6 +53,7 @@ module Legion
         def dream_progress(remaining: nil, **)
           report = owner_request(path: '/api/gaia/mind', remaining: remaining)
           activity = report[:activity]
+          review = nil
           review = activity[:dream] if activity.is_a?(Hash)
           unless review.is_a?(Hash) && review.key?(:last_attempt_at)
             raise Legion::CLI::Error,

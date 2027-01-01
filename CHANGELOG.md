@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.38] - 2027-01-01
+
+### Fixed
+- Make conditional CLI values and interrupted concurrency-fixture cleanup explicit while preserving existing wait, validation and rollback behavior.
+
 ## [0.13.37] - 2027-01-01
 
 ### Added

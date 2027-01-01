@@ -145,6 +145,7 @@ module Legion
 
         timeout, interval = %i[review_wait_timeout review_poll_interval].map do |key|
           value = policy[key]
+          seconds = nil
           seconds = value.to_f if value.is_a?(Numeric) && value.real?
           raise ArgumentError, "invalid gaia.channels.cli.#{key}" unless seconds&.finite? && seconds.positive?
 

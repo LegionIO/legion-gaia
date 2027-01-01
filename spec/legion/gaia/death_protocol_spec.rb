@@ -88,6 +88,7 @@ RSpec.describe Legion::Gaia::DeathProtocol do
   end
 
   it 'rejects a competing termination or revocation while unrelated owners remain available' do
+    release = first = duplicate = nil
     entered = Queue.new
     release = Queue.new
     allow(Legion::Gaia).to receive(:erase_source_approvals!).and_wrap_original do |method, **args|
@@ -109,7 +110,7 @@ RSpec.describe Legion::Gaia::DeathProtocol do
     expect(first.join(3)&.value).to include(terminated: true, durable: true)
     expect(persistence.entries_for(store: store, tags: lifecycle_tags).size).to eq(1)
   ensure
-    release << true
+    release << true if release
     first&.join(3)
     duplicate&.join(3)
   end

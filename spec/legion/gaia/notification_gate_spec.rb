@@ -206,6 +206,7 @@ RSpec.describe Legion::Gaia::NotificationGate do
     end
 
     it 'retires the queue without waiting on a submission that has not reached it' do
+      proceed = writer = retirement = nil
       entered = Queue.new
       proceed = Queue.new
       allow(gate.delay_queue).to receive(:enqueue).and_wrap_original do |operation, **args|
@@ -222,7 +223,7 @@ RSpec.describe Legion::Gaia::NotificationGate do
       expect(gate.pending_count).to eq(0)
       expect(gate.evaluate(frame: alice)).to eq(:retired)
     ensure
-      proceed << true
+      proceed << true if proceed
       writer&.join
       retirement&.join
     end

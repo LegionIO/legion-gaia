@@ -122,8 +122,9 @@ RSpec.describe Legion::Gaia::Mind, 'concurrent publication' do
   end
 
   it 'rolls back markers and state if learning pauses before the transaction can commit' do
+    saved = nil
     settings = Legion::Settings[:gaia][:learning]
-    enabled = settings[:enabled]
+    saved = [settings, settings[:enabled]]
     event = %w[input thread one]
     expect do
       store.update(identity: owner, event: event) do |state|
@@ -135,6 +136,6 @@ RSpec.describe Legion::Gaia::Mind, 'concurrent publication' do
     expect(store.observed?(identity: owner, event: event)).to be(false)
     expect(store.read(identity: owner)).to be_nil
   ensure
-    settings[:enabled] = enabled
+    saved.first[:enabled] = saved.last if saved
   end
 end

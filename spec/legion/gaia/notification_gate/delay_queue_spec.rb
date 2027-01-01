@@ -71,6 +71,7 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
   end
 
   it 'does not republish claims made from a snapshot that was retired before commit' do
+    proceed = writer = nil
     entered = Queue.new
     proceed = Queue.new
     reply = frame.with(metadata: { identity: 'reader' }, in_reply_to: 'one')
@@ -90,7 +91,7 @@ RSpec.describe Legion::Gaia::NotificationGate::DelayQueue do
     expect(queue.pending).to be_empty
     expect(queue.reserve(frame: reply)).to be(false)
   ensure
-    proceed << true
+    proceed << true if proceed
     writer&.join
   end
 
