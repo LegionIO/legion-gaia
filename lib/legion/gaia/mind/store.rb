@@ -9,6 +9,7 @@ require 'legion/data/local'
 require 'legion/logging/helper'
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/agentic/memory/work_repository'
+require 'legion/gaia/mind/store_persistence'
 require 'legion/gaia/mind/attachment'
 require 'legion/gaia/mind/attention'
 require 'legion/gaia/mind/bond_evidence'
@@ -251,6 +252,7 @@ module Legion
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::StoredState
         include Legion::Extensions::Agentic::Memory::WorkRepository
+        include Legion::Gaia::Mind::StorePersistence
 
         class InvalidSnapshot < Legion::Extensions::Agentic::Memory::WorkRepository::InvalidSnapshot; end
         class InvalidUpdate < IOError; end
