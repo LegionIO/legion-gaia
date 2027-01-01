@@ -6,6 +6,7 @@ require 'time'
 require 'legion/extensions/agentic/language/dream_review'
 require 'legion/extensions/agentic/homeostasis/settings'
 require 'legion/gaia/mind/dream_requests'
+require 'legion/gaia/mind/native_inquiry'
 require 'legion/logging/helper'
 
 module Legion
@@ -16,6 +17,7 @@ module Legion
       module DreamJobs
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::DreamRequests
+        include Legion::Gaia::Mind::NativeInquiry
 
         private
 
@@ -122,6 +124,9 @@ module Legion
 
             context = current_dream_context(task: task)
             return unavailable_dream(task: task) unless context
+
+            run_native_inquiry(task: task, context: context, operation_id: operation_id)
+            return unavailable_dream(task: task) unless current_dream_context(task: task)
 
             narrator = @registry.phase_handlers_for(identity: task[:identity])[:dream_narration]
             return { success: false, status: :deferred } unless narrator

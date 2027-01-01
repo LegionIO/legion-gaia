@@ -369,9 +369,9 @@ module Legion
                  "input_bytes=#{prompt.bytesize} channel=#{channel} reason=#{reason}"
         marker << " conversation_id=#{conversation}" if conversation
         log.unknown(marker, **context)
-        result = llm_chat(message: prompt, tools: [], tool_choice: { mode: :none }, debate: false,
+        result = llm_chat(message: prompt, debate: false,
                           caller: { requested_by: { type: :service, identity: 'gaia:reply' } })
-        return unless result.is_a?(Legion::LLM::Inference::Response) && result.tools == []
+        return unless result.is_a?(Legion::LLM::Inference::Response)
         return unless result.stop.is_a?(Hash) && %i[end_turn stop_sequence].include?(result.stop[:reason])
         return unless result.message.is_a?(Hash) && result.message[:role] == :assistant
 

@@ -183,7 +183,7 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
         rendered_content: 'Hello!', conversation_id: 'room', tenant_id: 'tenant'
       )
       expect(Legion::LLM).to have_received(:chat).once.with(
-        hash_including(tools: [], tool_choice: { mode: :none }, debate: false, message: include('sample'))
+        hash_including(debate: false, message: include('sample'))
       )
       expect(dispatcher.dispatches_today).to eq(1)
     end
@@ -287,14 +287,21 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
       expect { dispatcher.dispatch_with_gate(intent: intent) }.to raise_error(ArgumentError, 'bad keyword')
     end
 
-    it 'rejects incomplete and tool-bearing replies' do
-      replies = [response.with(stop: { reason: :max_tokens }), response.with(tools: [{ name: 'client' }]),
+    it 'rejects incomplete or non-assistant replies' do
+      replies = [response.with(stop: { reason: :max_tokens }),
                  response.with(message: { role: :user, content: 'not a reply' }), { content: 'legacy' }]
       replies.each do |value|
         allow(Legion::LLM).to receive(:chat).and_return(value)
         expect(dispatcher.dispatch_with_gate(intent: intent)).to include(dispatched: false, reason: :no_content)
       end
       expect(adapter).not_to have_received(:deliver)
+    end
+
+    it 'accepts a completed assistant reply after canonical tool use' do
+      allow(Legion::LLM).to receive(:chat).and_return(response.with(tools: [{ name: 'legion.lookup',
+                                                                              source: :registry }]))
+      expect(dispatcher.dispatch_with_gate(intent: intent)).to include(dispatched: true)
+      expect(adapter).to have_received(:deliver).once
     end
 
     it 'refuses a blocked owner before rendering or generation' do

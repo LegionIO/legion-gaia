@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.39] - 2027-01-01
+
+### Added
+- Carry current source occurrences through the packed dream preview and Language input, and use current retained questions as local prior-ranking cues.
+- Elect an optional native off-tick conversation from a current hypothesis or retained wonder, with an original-owner attempt marker and completed-question intake.
+
+### Changed
+- Let canonical LLM requests use eligible registered tools for GAIA interpretation and proactive replies.
+
 ## [0.13.38] - 2027-01-01
 
 ### Fixed

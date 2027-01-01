@@ -260,4 +260,37 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
     results[:contradiction_resolution] = { conflicts: [{ description: 'private', private: true }] }
     expect(args.call(prior_results: results)).to include(skip: true, reason: :private_generation)
   end
+
+  it 'passes the same packed source occurrences to reflection and narration by field and text' do
+    evidence = { questions: ['  Which reader rejected the record?  ', 'Which revision was used?'],
+                 next_checks: ['Which reader rejected the record?'] }
+    raw = [
+      { field: :questions, text: evidence[:questions].first, origins: [{ id: 'question-origin' }] },
+      { field: :questions, text: evidence[:questions].last, origins: [{ id: 'omitted-origin' }] },
+      { field: :next_checks, text: evidence[:next_checks].first, origins: [{ id: 'check-origin' }] }
+    ]
+    Legion::Settings.with_overlay(extensions: { agentic: { language: { narrator: { dream_item_limit: 1 } } } }) do
+      packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(
+        tick_results: {}, evidence: evidence, source_occurrences: raw, include_sources: true
+      )
+      dream = { identity: 'reader', scope: 'scope', evidence: evidence, source_occurrences: raw,
+                packed_source_occurrences: packed[:source_occurrences] }
+      context = { identity: 'reader', signals: [], partner_observations: [], dream: dream }
+      reflection = Legion::Gaia::PhaseWiring::PHASE_ARGS.fetch(:dream_reflection).call(**context)
+      expect(reflection.dig(:dream_results, :source_occurrences)).to eq(packed[:source_occurrences])
+      expect(reflection.dig(:dream_results, :evidence)).to eq(packed[:current])
+      expect(packed[:source_occurrences]).not_to include(hash_including(origins: [{ id: 'omitted-origin' }]))
+
+      selection = { dream_reflection: { source: :mechanical, proposal: { field: :questions, index: 0 } } }
+      narration = Legion::Gaia::PhaseWiring::PHASE_ARGS.fetch(:dream_narration).call(**context,
+prior_results: selection)
+      expect(narration[:source_occurrences]).to eq(packed[:source_occurrences])
+      expect(narration.dig(:cognitive_state, :selected_occurrence)).to eq(
+        field: :questions, text: 'Which reader rejected the record?', origins: [{ id: 'question-origin' }]
+      )
+      expect(narration[:source_occurrences]).to include(
+        field: :next_checks, text: 'Which reader rejected the record?', origins: [{ id: 'check-origin' }]
+      )
+    end
+  end
 end

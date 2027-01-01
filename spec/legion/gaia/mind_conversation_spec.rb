@@ -18,16 +18,16 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
   before do
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, system:, schema:, tools:, tool_choice:, caller:,
-                                                   debate:, include_metadata:, thinking: nil, conversation_id: nil|
+    allow(Legion::LLM).to receive(:structured) do |messages:, system:, schema:, caller:, debate:,
+                                                   include_metadata:, thinking: nil, conversation_id: nil, **options|
       expect(db.in_transaction?).to be(false)
       expect(include_metadata).to be(true)
       client = "legion-gaia/#{Legion::Gaia::VERSION}"
       expect(caller).to include(class: Legion::Gaia::Mind::Reasoning.name, client: client, user_agent: client)
       expect(caller[:requested_by]).to include(type: :service, identity: 'gaia:mind', credential: :internal)
       expect(debate).to be(false)
-      expect(tools).to be_empty
-      expect(tool_choice).to eq(mode: :none)
+      expect(options).not_to have_key(:tools)
+      expect(options).not_to have_key(:tool_choice)
       expect(system).to be_a(String)
       expect(schema).to be_a(Hash)
       expect(messages).to contain_exactly(hash_including(role: :user))
@@ -676,9 +676,11 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
                  end
         Legion::JSON.dump({ jsonrpc: '2.0', id: packet[:id], result: result })
       end
-      allow(Legion::LLM).to receive(:structured) do |messages:, tools:, tool_choice:, debate:, **options|
+      allow(Legion::LLM).to receive(:structured) do |messages:, debate:, **options|
         expect(db.in_transaction?).to be(false)
-        expect([tools, tool_choice, debate]).to eq([[], { mode: :none }, false])
+        expect(debate).to be(false)
+        expect(options).not_to have_key(:tools)
+        expect(options).not_to have_key(:tool_choice)
         input = Legion::JSON.load(messages.last[:content])
         history << { stage: input[:stage], messages: messages, conversation: options[:conversation_id], input: input }
         { valid: true, data: answer(input: input) }

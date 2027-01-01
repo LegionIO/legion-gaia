@@ -56,7 +56,7 @@ module Legion
             result = Legion::LLM.structured(
               messages: history + [{ role: :user, content: message }],
               system: system, schema: schema, include_metadata: true,
-              tools: [], tool_choice: { mode: :none }, debate: false, **options,
+              debate: false, **options,
               caller: { class: name, client: client, user_agent: client,
                         requested_by: { identity: 'gaia:mind', type: :service, credential: :internal } }
             )

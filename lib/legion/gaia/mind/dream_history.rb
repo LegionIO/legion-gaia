@@ -155,12 +155,13 @@ module Legion
           goal = target || profile.partnership.learning_goal(report: report)
           if settled_review?(profile: profile, plan: plan, report: report, inquiry: goal)
             packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(
-              tick_results: {}, evidence: preview[:evidence]
+              tick_results: {}, evidence: preview[:evidence], source_occurrences: preview[:source_occurrences]
             )
             fingerprints = packed.transform_values { |items| @store.digest(parts: items) }
-            settled = review_signature(profile: profile, scope: preview[:scope], fingerprints: fingerprints)
+            settled = review_signature(profile: profile, scope: preview[:scope], fingerprints: fingerprints,
+                                       source_occurrences: preview[:source_occurrences])
             # Prior versions stored the full revision only for a complete projection.
-            if !target && [settled, preview[:revision]].include?(prior&.dig(:settled))
+            if !target && !preview[:conversation] && [settled, preview[:revision]].include?(prior&.dig(:settled))
               return preview.slice(:identity, :scope).merge(evidence: {}, unchanged: true)
             end
 
@@ -176,8 +177,9 @@ module Legion
 
         # A linked answer can change the next check without changing the
         # original hypothesis. The full revision still guards in-flight work.
-        def review_signature(profile:, scope:, fingerprints:, **)
-          @store.digest(parts: [scope, profile.context[:clarification_interest], fingerprints.sort_by(&:first)])
+        def review_signature(profile:, scope:, fingerprints:, source_occurrences: [], **)
+          @store.digest(parts: [scope, profile.context[:clarification_interest], fingerprints.sort_by(&:first),
+                                source_occurrences])
         end
 
         # Only direct agenda observations carry an input token and signal

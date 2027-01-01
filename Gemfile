@@ -13,8 +13,8 @@ companions = File.expand_path('.ci-dependencies', __dir__)
   '../extensions-framework' => %w[lex-detect],
   '../extensions-agentic' => %w[lex-agentic-affect lex-agentic-attention lex-agentic-defense lex-agentic-executive
                                 lex-agentic-homeostasis lex-agentic-imagination lex-agentic-inference
-                                lex-agentic-integration lex-agentic-language lex-agentic-learning lex-agentic-memory
-                                lex-agentic-self lex-agentic-social lex-coldstart lex-extinction lex-mind-growth
+                                lex-agentic-integration lex-agentic-learning lex-agentic-memory
+                                lex-agentic-social lex-coldstart lex-extinction lex-mind-growth
                                 lex-mesh lex-privatecore lex-synapse lex-tick]
 }.each do |directory, names|
   root = File.directory?(companions) ? companions : File.expand_path(directory, __dir__)

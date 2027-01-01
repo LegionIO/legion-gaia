@@ -28,7 +28,7 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
   it 'carries structured decisions and observed results into the next service turn' do
     expect(described_class.ask(request: request)).to include(success: true, data: { operation: 'finish' })
     expect(calls).to contain_exactly(
-      include(conversation_id: conversation, max_tokens: 384, tools: [], debate: false, tool_choice: { mode: :none },
+      include(conversation_id: conversation, max_tokens: 384, debate: false,
               thinking: { enabled: false }, include_metadata: true,
               caller: include(requested_by: include(type: :service, identity: 'gaia:mind')),
               messages: exchange + [{ role: :user, content: Legion::JSON.dump(request[:input]) }])
@@ -52,8 +52,11 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
     described_class.ask(request: request, stage: :review, conversation_id: 'human')
     expect(calls.map { |call| call[:conversation_id] }).to eq([nil, 'human', 'human'])
     expect(calls.map { |call| call[:messages].size }).to eq([1, 1, 1])
-    expect(calls).to all(include(tool_choice: { mode: :none }, tools: []))
-    calls.each { |call| expect(call).not_to have_key(:max_tokens) }
+    calls.each do |call|
+      expect(call).not_to have_key(:tool_choice)
+      expect(call).not_to have_key(:tools)
+      expect(call).not_to have_key(:max_tokens)
+    end
   end
 
   it 'limits the conversation thinking budget to the two human service stages' do
@@ -77,7 +80,7 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
       query = request.merge(conversation_id: 'b' * 64, history: [prompt, exchange.last],
                             input: { stage: phase, observation: { sources: [{ id: 92, content: 'Kiln log' }] } })
       expect(described_class.ask(request: query)).to include(success: true)
-      expect(calls.first).to include(conversation_id: 'b' * 64, tools: [], tool_choice: { mode: :none }, debate: false)
+      expect(calls.first).to include(conversation_id: 'b' * 64, debate: false)
       expect(calls.first).not_to have_key(:thinking)
       expect(calls.first[:messages]).to eq(query[:history] + [{ role: :user,
                                                                 content: Legion::JSON.dump(query[:input]) }])

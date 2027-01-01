@@ -3,6 +3,7 @@
 require 'legion/logging/helper'
 require 'legion/gaia/mind/attention'
 require 'legion/gaia/mind/dream_review'
+require 'legion/gaia/mind/dream_evidence'
 require 'legion/gaia/mind/idle_schedule'
 require 'legion/gaia/mind/question_capture'
 require 'legion/gaia/mind/inquiry_results'
@@ -17,6 +18,7 @@ module Legion
         include Legion::Gaia::Mind::InquiryResults
         include Legion::Gaia::Mind::Attention
         include Legion::Gaia::Mind::DreamReview
+        include Legion::Gaia::Mind::DreamEvidence
         include Legion::Gaia::Mind::IdleSchedule
 
         # Read the accepted model of this partnership again at dream time.
@@ -36,26 +38,20 @@ module Legion
           agenda = dream_agenda(profile: profile, goal: plan[:selected])
           review, = dream_review(profile: profile, goal: plan[:selected], owner: state[:owner], evidence: agenda,
                                  pursue: pursue)
-          evidence, feedback, access = dream_evidence(identity: identity, state: state, profile: profile,
-                                                      report: report, agenda: agenda)
-          if !plan[:selected] && evidence.key?(:hypotheses)
-            inquiry = partner.dream_inquiry(report: report)
-            evidence[:hypotheses] = [inquiry[:cue]] if inquiry
-          end
+          evidence, feedback, access, source_occurrences = dream_evidence(identity: identity, state: state,
+                                                                          profile: profile, report: report,
+                                                                          agenda: agenda)
+          inquiry = elect_dream_inquiry(partner: partner, report: report, plan: plan, context: profile.context,
+                                        evidence: evidence, source_occurrences: source_occurrences)
           if evidence.empty?
             log.debug { "[gaia] action=dream_context scope=#{context_key} status=skipped reason=no_dream_content" }
             return
           end
 
-          # A new rating changes the review input, never the owner of the journal.
-          parts = [partner.scope, state[:history_epoch], plan[:vetoes], evidence.fetch(:preferences, []), review]
-          parts << :withheld if feedback == :withheld || review_held?(context: profile.context)
-          parts << access if access
-          scope = @store.digest(parts: parts)
-          revision = review_input(profile: profile, scope: scope, goal: plan[:selected], evidence: evidence)
-          prior = scheduled_projects(state: state).find { |row| row[:context_key] == context_key }
-          preview = { identity: identity, scope: scope, evidence: evidence, review: review, revision: revision,
-                      inquiry: inquiry&.dig(:target) }.compact
+          preview, prior = dream_preview_input(identity: identity, state: state, profile: profile, plan: plan,
+                                               review: review, constraints: { feedback: feedback, access: access },
+                                               evidence: evidence, source_occurrences: source_occurrences,
+                                               inquiry: inquiry)
           dream_preview(profile: profile, plan: plan, report: report, prior: prior, preview: preview,
                         generation: state[:generation])
         end
@@ -106,52 +102,6 @@ module Legion
         end
 
         private
-
-        # Keep the approved agenda separate from the pursuit's criteria and
-        # steps. Both preview and commit must build the same combined input.
-        def dream_evidence(identity:, state:, profile:, report:, agenda:, **)
-          evidence = agenda.transform_values(&:dup)
-          facts = report[:concepts].reject { |row| row[:forget_pending] || row[:paused] }
-          pursuit = add_dream_observations!(facts: facts, report: report, evidence: evidence)
-          hypotheses = report[:hypotheses].filter_map { |row| profile.partnership.dream_hypothesis(row: row) }
-          evidence[:hypotheses] = hypotheses unless hypotheses.empty?
-          preferences = profile.preferences.map { |domain, row| "#{domain} preference is #{row[:value]}" }
-          evidence[:preferences] = preferences unless preferences.empty?
-          feedback = add_dream_feedback!(identity: identity, state: state, profile: profile, evidence: evidence)
-          access = dream_research_access(profile:, report:, pursuit:, evidence:, feedback:)
-          [evidence, feedback, access]
-        end
-
-        def add_dream_observations!(facts:, report:, evidence:, **)
-          return if facts.empty?
-
-          # Memory returns newest first. Keep the source of the live goal in
-          # view even if there is only space for one observation.
-          pursuit = report[:selected_pursuit] || report[:pursuits].reverse.find do |goal|
-            goal[:status] == 'ready' && goal[:verified] && !goal[:paused] && !goal[:forget_pending]
-          end
-          need = facts.find { |row| row[:id] == pursuit[:need_id] } if pursuit
-          ordered = need ? [need] | facts : facts
-          evidence[:observations] = ordered.map do |row|
-            "#{row[:topic]} (#{row[:source]} #{row[:kind]}) #{row[:value]}"
-          end
-          return unless need
-
-          add_dream_progress!(pursuit: pursuit, evidence: evidence)
-          pursuit
-        end
-
-        def add_dream_progress!(pursuit:, evidence:, **)
-          if pursuit[:status] == 'ready'
-            evidence[:outcomes] ||= []
-            evidence[:outcomes] << "Reviewed and awaiting feedback on #{pursuit[:objective]}"
-          else
-            evidence[:open_goals] ||= []
-            evidence[:open_goals].unshift("#{pursuit[:objective]} (#{pursuit[:stage]})")
-            checks = Array(pursuit[:criteria]) + Array(pursuit[:steps])
-            evidence[:next_checks] = checks | Array(evidence[:next_checks]) if checks.any?
-          end
-        end
 
         def dream_agenda(profile:, goal:, **)
           return {} unless goal && goal[:status] == 'active'

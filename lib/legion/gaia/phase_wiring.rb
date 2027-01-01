@@ -272,32 +272,73 @@ module Legion
         prior = context[:prior_results] || {}
         dream = context[:dream]
         if private_tick?(context: context)
-          return { skip: true, reason: :private_generation } unless scoped_dream?(context: context)
-          return { skip: true, reason: :unchanged_evidence } if dream[:unchanged]
-
-          results = dream_selection(reflection: prior[:dream_reflection])
-          evidence = dream[:evidence]
-          inquiry = evidence[:hypotheses].first if dream[:inquiry] && evidence[:hypotheses]&.one?
-        else
-          results = prior.slice(:agenda_formation, :contradiction_resolution, :dream_reflection)
-          summaries = memory_traces(result: prior[:memory_audit]).filter_map do |trace|
-            payload = trace[:content_payload]
-            payload[:summary] if payload.is_a?(Hash)
-          end
-          evidence = { memories: summaries }
+          return private_dream_arguments(context: context, prior: prior, dream: dream, phase: phase)
         end
 
-        current = Legion::Extensions::Agentic::Language::Helpers::Dream.collect(
-          tick_results: results, evidence: evidence
+        public_dream_arguments(context: context, prior: prior, phase: phase)
+      end
+
+      def private_dream_arguments(context:, prior:, dream:, phase:, **)
+        return { skip: true, reason: :private_generation } unless scoped_dream?(context: context)
+        return { skip: true, reason: :unchanged_evidence } if dream[:unchanged]
+
+        results = dream_selection(reflection: prior[:dream_reflection])
+        evidence = dream[:evidence]
+        inquiry = evidence[:hypotheses].first if dream[:inquiry] && evidence[:hypotheses]&.one?
+        project_dream_arguments(results: results, evidence: evidence, dream: dream, phase: phase,
+                                identity: context[:identity], source_occurrences: dream[:source_occurrences],
+                                inquiry: inquiry)
+      end
+      private_class_method :private_dream_arguments
+
+      def public_dream_arguments(context:, prior:, phase:, **)
+        results = prior.slice(:agenda_formation, :contradiction_resolution, :dream_reflection)
+        summaries = memory_traces(result: prior[:memory_audit]).filter_map do |trace|
+          payload = trace[:content_payload]
+          payload[:summary] if payload.is_a?(Hash)
+        end
+        project_dream_arguments(results: results, evidence: { memories: summaries }, dream: nil, phase: phase,
+                                identity: context[:identity], source_occurrences: nil, inquiry: nil)
+      end
+      private_class_method :public_dream_arguments
+
+      def project_dream_arguments(results:, evidence:, dream:, phase:, identity:, source_occurrences:, inquiry:, **)
+        packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(
+          tick_results: results, evidence: evidence, source_occurrences: source_occurrences, include_sources: true
         )
+        current = packed[:current]
+        sources = packed[:source_occurrences]
+        if dream&.key?(:packed_source_occurrences) && dream[:packed_source_occurrences] != sources
+          return { skip: true, reason: :source_changed }
+        end
         return { skip: true, reason: :no_dream_content } if current.empty?
-        return { dream_results: { evidence: current }, enhance: context[:identity].nil? } if phase == :dream_reflection
+
+        if phase == :dream_reflection
+          projection = { evidence: current }
+          projection[:source_occurrences] = sources if source_occurrences
+          return { dream_results: projection, enhance: identity.nil? }
+        end
 
         state = { source: :dream, evidence: current }
         state[:inquiry] = inquiry if inquiry
-        { tick_results: results.slice(:dream_reflection), cognitive_state: state,
-          dream_scope: dream&.dig(:scope) }
+        selected = selected_dream_occurrence(results: results, current: current, sources: sources)
+        state[:selected_occurrence] = selected if selected
+        arguments = { tick_results: results.slice(:dream_reflection), cognitive_state: state,
+                      dream_scope: dream&.dig(:scope) }
+        arguments[:source_occurrences] = sources if source_occurrences
+        arguments
       end
+      private_class_method :project_dream_arguments
+
+      def selected_dream_occurrence(results:, current:, sources:, **)
+        selection = results.dig(:dream_reflection, :proposal)
+        return unless selection
+
+        field, index = selection.values_at(:field, :index)
+        text = current[field]&.[](index)
+        sources.find { |row| row.values_at(:field, :text) == [field, text] } if text
+      end
+      private_class_method :selected_dream_occurrence
 
       def scoped_dream?(context:, **)
         dream = context[:dream]

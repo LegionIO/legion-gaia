@@ -233,6 +233,43 @@ RSpec.describe 'Retained GAIA questions' do
       expect(store.read(identity: person)).to eq(before)
     end
 
+    it 'offers a current wonder to an off-tick conversation only when native participants are configured' do
+      expect(mind.dream_context(identity: person, context_key: 'global')).to be_nil
+      expect(Legion::LLM).not_to receive(:chat)
+      before = store.read(identity: person)
+      effective = current_question[:revision]
+      Legion::Settings.with_overlay(gaia: { learning: { conversation: { participants: %w[first second] } } }) do
+        preview = mind.dream_context(identity: person, context_key: 'global')
+        expect(preview.dig(:evidence, :questions)).to eq([wonder[:question]])
+        expect(preview.dig(:conversation, :seed)).to eq(wonder[:question])
+        expect(preview.dig(:conversation, :seed_origins)).to eq([['wonder', first_id, effective]])
+        expect(preview[:packed_source_occurrences]).to include(
+          field: :questions, text: wonder[:question],
+          origins: [include(kind: 'wonder', source: source(wonder), trace_ids: ['trace-17'])]
+        )
+        expect(store.read(identity: person)).to eq(before)
+
+        allow(reader).to receive(:trace).and_return(found: false)
+        expect(mind.dream_context(identity: person, context_key: 'global')).to be_nil
+      end
+    end
+
+    it 'uses a current question only as a local ranking cue over existing facts' do
+      state = store.read(identity: person)
+      partner = Legion::Gaia::Mind::Partnership.new(store: store, state: state,
+                                                    context: state[:contexts].first.merge(knowledge: {}))
+      fact = { id: 'a' * 64, kind: 'need', scope: 'standing', topic: 'reset pressure',
+               value: 'The pressure latch resets.', source: 'explicit', evidence_ids: [] }
+      other = fact.merge(id: 'b' * 64, topic: 'temperature schedule', value: 'The schedule is stable.')
+      allow(partner).to receive(:knowledge).and_return(facts: [other, fact], hypotheses: [], episodes: [])
+      allow(partner).to receive(:initiative).and_return(double(goals: []))
+      thread = partner.thread(conversation_id: 'another')
+      expect(partner.prior(conversation: thread, content: 'Hello')).to include(hash_including(id: fact[:id]))
+
+      allow(reader).to receive(:trace).and_return(found: false)
+      expect(partner.prior(conversation: thread, content: 'Hello')).to be_empty
+    end
+
     it 'recalls with read and learn only, preserves the use on restart and reconsiders a changed source once' do
       expect(Legion::LLM).not_to receive(:chat)
       expect(Legion::Gaia::Settings.default_learning[:pursue_goals]).to be(true)

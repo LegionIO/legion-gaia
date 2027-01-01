@@ -159,11 +159,15 @@ module Legion
             return
           end
 
-          evidence, = dream_evidence(identity: identity, state: state, profile: profile, report: report, agenda: agenda)
-          revision = review_input(profile: profile, scope: dream[:scope], goal: goal, evidence: evidence)
+          evidence, _, _, source_occurrences = dream_evidence(identity: identity, state: state, profile: profile,
+                                                              report: report, agenda: agenda)
+          revision = review_input(profile: profile, scope: dream[:scope], goal: goal, evidence: evidence,
+                                  source_occurrences: source_occurrences)
           return :stale unless revision == dream[:revision]
 
-          packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(tick_results: {}, evidence: evidence)
+          packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(
+            tick_results: {}, evidence: evidence, source_occurrences: source_occurrences
+          )
           expected = packed.transform_values { |items| @store.digest(parts: items) }
           return :stale unless entry[:fingerprints] == expected
 
@@ -195,7 +199,8 @@ module Legion
           return receipt if dream[:inquiry] && !receipt[:inquiry]
 
           if dream[:settled]
-            actual = review_signature(profile: profile, scope: dream[:scope], fingerprints: entry[:fingerprints])
+            actual = review_signature(profile: profile, scope: dream[:scope], fingerprints: entry[:fingerprints],
+                                      source_occurrences: dream[:source_occurrences])
             receipt[:settled] = actual if actual == dream[:settled]
           end
           receipt
@@ -227,13 +232,6 @@ module Legion
 
           Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: context_key,
                                              references: method(:references_for))
-        end
-
-        def review_input(profile:, scope:, goal:, evidence:, **)
-          context = profile.context
-          pending = context.slice(:pending_release_check, :pending_removals, :suspended_removals, :question, :work_due)
-          cutoff = goal&.slice(:id, :revision, :evidence_ids, :deadline)
-          @store.digest(parts: [scope, profile.partnership.revision, cutoff, evidence, pending])
         end
 
         def dream_review(profile:, goal:, owner:, evidence:, pursue:, **)

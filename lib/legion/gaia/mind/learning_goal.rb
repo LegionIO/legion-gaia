@@ -6,6 +6,7 @@ require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/extensions/agentic/memory/settings'
 require 'legion/extensions/agentic/social/helpers/settings_validation'
 require 'legion/extensions/agentic/social/settings'
+require 'legion/gaia/mind/inquiry_record'
 require 'legion/logging/helper'
 
 module Legion
@@ -41,7 +42,7 @@ module Legion
 
         # The source token stays with the host. Language receives the same
         # tentative observation that was already admitted to the dream.
-        def dream_inquiry(report:, **)
+        def dream_inquiry(report:, wonder: nil, **)
           reason = inquiry_block
           if reason
             log.debug { "[gaia] action=select_inquiry status=skipped reason=#{reason}" }
@@ -58,10 +59,9 @@ module Legion
             "[gaia] action=select_inquiry hypotheses=#{report[:hypotheses].size} eligible=#{eligible.size} " \
               "source=#{row&.fetch(:source) || 'none'} kind=#{row&.fetch(:kind) || 'none'}"
           end
-          return unless row
+          return selected_hypothesis_inquiry(row: row) if row
 
-          target = inquiry_revision(row: row) unless current_inquiry(row: row)
-          { fact_id: row[:id], cue: dream_hypothesis(row: row), target: target }
+          selected_wonder_inquiry(wonder: wonder)
         end
 
         def learning_goal(report:, **)
@@ -111,6 +111,43 @@ module Legion
         end
 
         private
+
+        def selected_hypothesis_inquiry(row:)
+          target = inquiry_revision(row: row) unless current_inquiry(row: row)
+          cue = dream_hypothesis(row: row)
+          selected = { fact_id: row[:id], cue: cue, target: target }
+          if target
+            origins = Array(row[:evidence]).filter_map do |item|
+              Array(item[:basis]) if item.is_a?(Hash) && Array(row[:evidence_ids]).include?(item[:id])
+            end.flatten(1).uniq
+            selected[:conversation] = native_conversation(cue: cue, revision: target, origins: origins,
+                                                          trace_ids: [])
+          end
+          selected.compact
+        end
+
+        def selected_wonder_inquiry(wonder:)
+          return unless wonder.is_a?(Hash) && wonder[:status] == :current
+
+          selected = native_conversation(cue: wonder[:question], revision: wonder[:revision],
+                                         origins: [['wonder', wonder.dig(:source, :wonder_id), wonder[:revision]]],
+                                         trace_ids: wonder[:trace_ids])
+          return unless selected
+
+          { cue: wonder[:question], source: wonder[:source], revision: wonder[:revision], conversation: selected }
+        end
+
+        def native_conversation(cue:, revision:, origins:, trace_ids:)
+          config = Legion::Settings[:gaia][:learning][:conversation]
+          return unless config.is_a?(Hash) && config.keys == [:participants]
+
+          participants = config[:participants]
+          return unless participants.is_a?(Array) && participants.size >= 2
+          return unless Legion::Gaia::Mind::InquiryRecord.origins?(origins: origins)
+
+          { seed: cue, seed_revision: @store.digest(parts: [cue, revision]), seed_origins: origins,
+            source_trace_ids: trace_ids, participants: participants }
+        end
 
         def inquiry_block
           return :disabled unless questions_enabled?

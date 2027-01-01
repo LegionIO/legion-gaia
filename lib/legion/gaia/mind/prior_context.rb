@@ -3,6 +3,7 @@
 require 'legion/extensions/agentic/attention/helpers/references'
 require 'legion/extensions/agentic/attention/settings'
 require 'legion/extensions/agentic/language/partner_insights'
+require 'legion/gaia/mind/retained_question'
 require 'legion/logging/helper'
 
 module Legion
@@ -171,13 +172,28 @@ module Legion
 
         def ranked_references(data:, content:, recent:, limit:)
           rows = (data[:facts] + data[:hypotheses]).reject { |row| held?(row[:id]) }.to_h { |row| [row[:id], row] }
-          cues = Legion::Extensions::Agentic::Attention::Helpers::References.reference_cues(content: content)
+          references = Legion::Extensions::Agentic::Attention::Helpers::References
+          cues = references.reference_cues(content: content)
+          cues = (cues + prior_question_cues(references: references)).uniq.first(
+            Legion::Settings[:extensions][:agentic][:attention][:references][:max_cues]
+          )
           ids = Legion::Extensions::Agentic::Attention::Helpers::References.rank_references(
             candidates: rows.values, cues: cues, recent_ids: recent, limit: limit
           )
           ids.filter_map do |id|
             prior_fact(rows[id], recent.include?(id)) if rows.key?(id)
           end
+        end
+
+        def prior_question_cues(references:)
+          Legion::Gaia::Mind::RetainedQuestion.rows(context: @context).each do |row|
+            current = current_question(source: row[:source])
+            next unless current[:status] == :current
+
+            cues = references.reference_cues(content: current[:question])
+            return cues unless cues.empty?
+          end
+          []
         end
 
         # A goal counts against the same disclosure budget as its source.

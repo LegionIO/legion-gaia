@@ -65,9 +65,9 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'lex-agentic-imagination', '>= 0.1.18'
   spec.add_dependency 'lex-agentic-inference', '>= 0.2.1'
   spec.add_dependency 'lex-agentic-integration', '>= 0.1.8'
-  spec.add_dependency 'lex-agentic-language', '>= 0.1.50'
+  spec.add_dependency 'lex-agentic-language', '>= 0.1.63'
   spec.add_dependency 'lex-agentic-learning', '>= 0.1.27'
   spec.add_dependency 'lex-agentic-memory', '>= 0.2.27'
-  spec.add_dependency 'lex-agentic-self', '>= 0.1.21'
+  spec.add_dependency 'lex-agentic-self', '>= 0.1.33'
   spec.add_dependency 'lex-agentic-social', '>= 0.2.10'
 end
