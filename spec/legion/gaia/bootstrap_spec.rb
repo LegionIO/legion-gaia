@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'concurrent/atomic/atomic_boolean'
 
 RSpec.describe Legion::Gaia, 'installation and relationship bootstrap' do
   include_context 'a verified GAIA partnership'
@@ -17,11 +18,9 @@ RSpec.describe Legion::Gaia, 'installation and relationship bootstrap' do
     verifier = Legion::Extensions::Coldstart::Helpers::Bootstrap
     revision = verifier.verification
     nested = nil
+    refreshing = Concurrent::AtomicBoolean.new(false)
     allow(verifier).to receive(:firmware_checks).and_wrap_original do |method, **args|
-      if nested.nil?
-        nested = :refreshing
-        nested = described_class.refresh_bootstrap
-      end
+      nested = described_class.refresh_bootstrap if refreshing.make_true
       method.call(**args)
     end
     expect(described_class.refresh_bootstrap).to include(success: true, observation_count: 0)

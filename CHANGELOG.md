@@ -11,6 +11,7 @@
 
 ### Fixed
 - Guard interrupted spec cleanup and initialize conditional fixture values without changing runtime behavior.
+- Keep the bootstrap overlap fixture reentrancy guard explicit while preserving the nested refresh assertion.
 
 ## [0.13.38] - 2027-01-01
 
