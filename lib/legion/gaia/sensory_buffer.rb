@@ -1,19 +1,28 @@
 # frozen_string_literal: true
 
+require 'legion/gaia/settings'
+require 'legion/logging/helper'
+
 module Legion
   module Gaia
     class SensoryBuffer
-      MAX_BUFFER_SIZE = 1000
+      include Legion::Logging::Helper
+
+      # Retained for hosts that use this constant to describe the hard ceiling.
+      MAX_BUFFER_SIZE = Legion::Gaia::Settings::SIGNAL_CAPACITY_CEILING
 
       def initialize
         @mutex = Mutex.new
         @buffer = []
       end
 
-      def push(signal)
+      def push(signal:, **)
+        limit = Legion::Settings[:gaia][:tick][:signal_capacity]
+        normalized = normalize_signal(signal)
         @mutex.synchronize do
-          @buffer.shift if @buffer.size >= MAX_BUFFER_SIZE
-          @buffer << normalize_signal(signal)
+          @buffer << normalized
+          @buffer.shift(@buffer.size - limit) if @buffer.size > limit
+          @buffer.size
         end
       end
 
@@ -25,26 +34,35 @@ module Legion
         end
       end
 
-      # One scope per heartbeat keeps both private context and the tick budget bounded.
-      def drain_scope
+      # A tick has exactly one owner, conversation and exchange. Only adjacent
+      # signals with that same correlation may share its decisions and receipts.
+      def drain_scope(allow_private: true, **)
         @mutex.synchronize do
           return [] if @buffer.empty?
 
-          first = @buffer.first
-          identity = first[:identity] || first[:principal_id]
-          conversation_id = first[:conversation_id] || first[:session_continuity_id]
-          selected, remaining = @buffer.partition do |signal|
-            (signal[:identity] || signal[:principal_id]) == identity &&
-              (signal[:conversation_id] || signal[:session_continuity_id]) == conversation_id
-          end
-          @buffer = remaining
-          selected
+          # During a live pause keep already accepted owner turns in order
+          # without preventing anonymous signals from reaching the core tick.
+          index = allow_private ? 0 : @buffer.index { |signal| !signal[:identity] && !signal[:principal_id] }
+          return [] unless index
+
+          scope = exchange_scope(@buffer[index])
+          return @buffer.slice!(index, 1) if scope.last.to_s.strip.empty?
+
+          count = @buffer.drop(index).index { |signal| exchange_scope(signal) != scope } || (@buffer.size - index)
+          @buffer.slice!(index, count)
         end
       end
 
-      def erase_identity(identity:)
+      def erase_identity!(identity:, context_key: nil, **)
+        return 0 if identity.to_s.empty?
+
         @mutex.synchronize do
-          @buffer.reject! { |signal| (signal[:identity] || signal[:principal_id]).to_s == identity.to_s }
+          previous_size = @buffer.size
+          @buffer.reject! do |signal|
+            (signal[:identity] || signal[:principal_id]).to_s == identity.to_s &&
+              (!context_key || signal[:context_key] == context_key)
+          end
+          previous_size - @buffer.size
         end
       end
 
@@ -56,10 +74,22 @@ module Legion
         @mutex.synchronize { @buffer.empty? }
       end
 
+      def pending_identities(**)
+        @mutex.synchronize { @buffer.filter_map { |signal| signal[:identity] || signal[:principal_id] }.uniq }
+      end
+
       private
 
+      def exchange_scope(signal)
+        [signal[:identity] || signal[:principal_id], signal[:conversation_id] || signal[:session_continuity_id],
+         signal[:exchange_id]]
+      end
+
       def normalize_signal(signal)
-        signal = { value: signal } unless signal.is_a?(Hash)
+        signal = signal.is_a?(Hash) ? signal.dup : { value: signal }
+        %i[identity principal_id conversation_id session_continuity_id exchange_id].each do |key|
+          signal[key] = signal[key].dup.freeze if signal[key].is_a?(String)
+        end
         signal[:received_at] ||= Time.now.utc
         signal[:salience] ||= 0.0
         signal[:source_type] ||= :ambient

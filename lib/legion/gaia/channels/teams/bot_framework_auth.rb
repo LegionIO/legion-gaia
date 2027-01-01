@@ -4,8 +4,10 @@ require 'net/http'
 require 'uri'
 require 'openssl'
 require 'base64'
-require 'json'
+require 'timeout'
+require 'legion/json'
 require 'legion/logging/helper'
+require 'legion/gaia/settings'
 
 module Legion
   module Gaia
@@ -17,153 +19,167 @@ module Legion
           OPENID_METADATA_URL = 'https://login.botframework.com/v1/.well-known/openidconfiguration'
           BOT_FRAMEWORK_ISSUER = 'https://api.botframework.com'
           EMULATOR_ISSUER = 'https://sts.windows.net/d6d49420-f39b-4df7-a1dc-d59a935871db/'
-          JWKS_CACHE_TTL = 3600
 
           module_function
 
-          def validate_token(token, app_id:, allow_emulator: false)
+          def validate_token(app_id:, token:, allow_emulator: false, **)
             return { valid: false, error: :missing_token } if token.nil? || token.empty?
 
             parts = token.split('.')
             return { valid: false, error: :malformed_jwt } unless parts.size == 3
 
-            header = decode_jwt_segment(parts[0])
-            payload = decode_jwt_segment(parts[1])
+            header = decode_jwt_segment(segment: parts[0])
+            payload = decode_jwt_segment(segment: parts[1])
 
             return { valid: false, error: :decode_failed } unless header && payload
 
-            validation = validate_claims(payload, app_id: app_id, allow_emulator: allow_emulator)
+            validation = validate_claims(payload: payload, app_id: app_id, allow_emulator: allow_emulator)
             return validation unless validation[:valid]
 
-            return { valid: false, error: :invalid_signature } unless signature_valid?(header, parts)
+            return { valid: false, error: :invalid_signature } unless signature_valid?(header: header, parts: parts)
 
             {
               valid: true,
               claims: payload,
-              entra_oid: payload['oid'],
-              app_id: payload['appid'] || payload['azp'],
-              tenant_id: payload['tid'],
-              service_url: payload['serviceurl']
+              entra_oid: payload[:oid],
+              app_id: payload[:appid] || payload[:azp],
+              tenant_id: payload[:tid],
+              service_url: payload[:serviceurl]
             }
           end
 
-          def validate_claims(payload, app_id:, allow_emulator: false)
-            return check_expiry(payload) unless token_time_valid?(payload)
-            return check_issuer(payload, allow_emulator) unless issuer_valid?(payload, allow_emulator)
-            return { valid: false, error: :invalid_audience, audience: payload['aud'] } unless payload['aud'] == app_id
+          def validate_claims(app_id:, payload:, allow_emulator: false, **)
+            return check_expiry(payload: payload) unless token_time_valid?(payload: payload)
+            return check_issuer(payload: payload) unless issuer_valid?(payload: payload, allow_emulator: allow_emulator)
+            return { valid: false, error: :invalid_audience, audience: payload[:aud] } unless payload[:aud] == app_id
 
             { valid: true }
           end
 
-          def extract_identity(activity)
+          def extract_identity(activity:, **)
             from = activity['from'] || activity[:from] || {}
+            channel_tenant = activity.dig('channelData', 'tenant', 'id') || activity.dig(:channelData, :tenant, :id)
+            conversation_tenant = activity.dig('conversation', 'tenantId') || activity.dig(:conversation, :tenantId)
+            return if channel_tenant && conversation_tenant && channel_tenant != conversation_tenant
+
             {
               aad_object_id: from['aadObjectId'] || from[:aadObjectId],
               user_id: from['id'] || from[:id],
               user_name: from['name'] || from[:name],
-              tenant_id: activity.dig('channelData', 'tenant', 'id') ||
-                activity.dig(:channelData, :tenant, :id) ||
-                activity.dig('conversation', 'tenantId') || activity.dig(:conversation, :tenantId)
+              tenant_id: channel_tenant || conversation_tenant
             }
           end
 
-          def decode_jwt_segment(segment)
-            decoded = decode_base64url(segment)
-            ::JSON.parse(decoded)
-          rescue StandardError => e
-            handle_exception(e, level: :debug, operation: 'gaia.channels.teams.bot_framework_auth.decode_jwt_segment')
+          def decode_jwt_segment(segment:, **)
+            decoded = decode_base64url(segment: segment)
+            return unless decoded
+
+            data = Legion::JSON.load(decoded)
+            data if data.is_a?(Hash)
+          rescue Legion::JSON::ParseError => e
+            handle_exception(e, level: :warn, operation: 'gaia.channels.teams.bot_framework_auth.decode_jwt_segment')
             nil
           end
 
-          def signature_valid?(header, parts)
-            return false unless header['alg'] == 'RS256'
+          def signature_valid?(header:, parts:, **)
+            return false unless header[:alg] == 'RS256'
 
-            public_key = public_key_for(header)
+            public_key = public_key_for(header: header)
             return false unless public_key
 
-            signature = decode_base64url(parts[2])
+            signature = decode_base64url(segment: parts[2])
+            return false unless signature
+
             signing_input = parts[0, 2].join('.')
             public_key.verify(OpenSSL::Digest.new('SHA256'), signature, signing_input)
-          rescue StandardError => e
-            handle_exception(e, level: :debug, operation: 'gaia.channels.teams.bot_framework_auth.signature_valid')
+          rescue IOError, SystemCallError, SocketError, Timeout::Error, OpenSSL::OpenSSLError,
+                 Net::ProtocolError, Net::HTTPBadResponse, Legion::JSON::ParseError, URI::InvalidURIError => e
+            handle_exception(e, level: :warn, operation: 'gaia.channels.teams.bot_framework_auth.signature_valid')
             false
           end
 
-          def public_key_for(header)
-            kid = header['kid']
+          def public_key_for(header:, **)
+            kid = header[:kid]
             return nil if kid.to_s.empty?
 
-            key = jwks_keys.find { |candidate| candidate['kid'] == kid }
+            key = jwks_keys.find { |candidate| candidate[:kid] == kid }
             return nil unless key
 
-            certificate = Array(key['x5c']).first
+            certificate = Array(key[:x5c]).first
             return nil unless certificate
 
             OpenSSL::X509::Certificate.new(Base64.decode64(certificate)).public_key
           end
 
-          def jwks_keys
+          def jwks_keys(**)
             jwks_mutex.synchronize do
-              now = Time.now.to_i
+              now = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+              policy = Legion::Settings[:gaia][:channels][:teams]
+              Legion::Gaia::Settings.validate_teams!(policy: policy)
+              ttl = policy[:jwks_cache_ttl]
               cache = @jwks_cache
-              return cache[:keys] if cache && cache[:expires_at] > now
+              return cache[:keys] if cache && cache[:expires_at] > now && now - cache[:fetched_at] < ttl
 
-              metadata = fetch_json(OPENID_METADATA_URL)
-              jwks_uri = metadata['jwks_uri']
-              keys = fetch_json(jwks_uri).fetch('keys', [])
-              @jwks_cache = { keys: keys, expires_at: now + JWKS_CACHE_TTL }
+              metadata = fetch_json(url: OPENID_METADATA_URL)
+              jwks_uri = metadata[:jwks_uri]
+              keys = fetch_json(url: jwks_uri).fetch(:keys, [])
+              @jwks_cache = ttl.positive? ? { keys: keys, fetched_at: now, expires_at: now + ttl } : nil
               keys
             end
           end
 
-          def fetch_json(url)
+          def fetch_json(url:, **)
             uri = URI(url)
             response = Net::HTTP.get_response(uri)
-            raise "HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
+            raise IOError, "HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
 
-            ::JSON.parse(response.body)
+            Legion::JSON.load(response.body)
           end
 
-          def decode_base64url(segment)
+          def decode_base64url(segment:, **)
             remainder = segment.length % 4
             padded = remainder.zero? ? segment : segment + ('=' * (4 - remainder))
             Base64.urlsafe_decode64(padded)
+          rescue ArgumentError => e
+            # The Base64 decoder rejects malformed input from untrusted tokens.
+            handle_exception(e, level: :warn, operation: 'gaia.channels.teams.bot_framework_auth.decode_base64url')
+            nil
           end
 
-          def token_time_valid?(payload)
+          def token_time_valid?(payload:, **)
             now = Time.now.to_i
-            return false if payload['exp'] && payload['exp'].to_i < now
-            return false if payload['nbf'] && payload['nbf'].to_i > now + 300
+            return false if payload[:exp] && payload[:exp].to_i < now
+            return false if payload[:nbf] && payload[:nbf].to_i > now + 300
 
             true
           end
 
-          def check_expiry(payload)
+          def check_expiry(payload:, **)
             now = Time.now.to_i
-            return { valid: false, error: :token_expired } if payload['exp'] && payload['exp'].to_i < now
+            return { valid: false, error: :token_expired } if payload[:exp] && payload[:exp].to_i < now
 
             { valid: false, error: :token_not_yet_valid }
           end
 
-          def issuer_valid?(payload, allow_emulator)
-            issuer = payload['iss']
+          def issuer_valid?(payload:, allow_emulator: false, **)
+            issuer = payload[:iss]
             valid_issuers = [BOT_FRAMEWORK_ISSUER]
             valid_issuers << EMULATOR_ISSUER if allow_emulator
-            valid_issuers.any? { |valid_issuer| issuer_matches?(issuer, valid_issuer) }
+            valid_issuers.any? { |valid_issuer| issuer_matches?(issuer: issuer, valid_issuer: valid_issuer) }
           end
 
-          def check_issuer(payload, _allow_emulator)
-            { valid: false, error: :invalid_issuer, issuer: payload['iss'] }
+          def check_issuer(payload:, **)
+            { valid: false, error: :invalid_issuer, issuer: payload[:iss] }
           end
 
-          def issuer_matches?(issuer, valid_issuer)
+          def issuer_matches?(issuer:, valid_issuer:, **)
             return false if issuer.to_s.empty?
 
             prefix = valid_issuer.end_with?('/') ? valid_issuer : "#{valid_issuer}/"
             issuer == valid_issuer || issuer.start_with?(prefix)
           end
 
-          def jwks_mutex
+          def jwks_mutex(**)
             @jwks_mutex ||= Mutex.new
           end
         end

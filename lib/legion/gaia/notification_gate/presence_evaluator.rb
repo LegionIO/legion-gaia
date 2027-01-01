@@ -1,9 +1,14 @@
 # frozen_string_literal: true
 
+require 'legion/logging/helper'
+require 'legion/gaia/settings'
+
 module Legion
   module Gaia
     class NotificationGate
       class PresenceEvaluator
+        include Legion::Logging::Helper
+
         PRESENCE_THRESHOLDS = {
           'Available' => :ambient,
           'Busy' => :urgent,
@@ -25,14 +30,14 @@ module Legion
           @previous_availability = nil
         end
 
-        def update(availability:, activity: nil)
+        def update(availability:, activity: nil, **)
           prev = @availability
           if prev != availability
             @status_changed_at     = Time.now.utc
             @previous_availability = prev
           end
-          @availability = availability
-          @activity     = activity
+          @availability = availability.nil? ? nil : availability.to_s.dup.freeze
+          @activity     = activity.nil? ? nil : activity.to_s.dup.freeze
           @updated_at   = Time.now.utc
         end
 
@@ -57,10 +62,10 @@ module Legion
           priority_rank(priority) >= priority_rank(min_priority)
         end
 
-        def stale?(max_age: 120)
+        def stale?(max_age: Legion::Settings[:gaia][:notifications][:presence_ttl], **)
           return true unless @updated_at
 
-          (Time.now.utc - @updated_at) > max_age
+          (Time.now.utc - @updated_at) >= max_age
         end
 
         private

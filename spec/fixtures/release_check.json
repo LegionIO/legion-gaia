@@ -1,0 +1,18 @@
+{
+  "task": "release_review",
+  "focus": "rollback",
+  "trials": [
+    {
+      "required": ["release_private_queue"],
+      "fixture": { "release_private_queue": "release_private_jobs" },
+      "contract": ["q"],
+      "observed": { "release_private_queue": "release_private_jobs" }
+    },
+    {
+      "required": ["retry"],
+      "fixture": { "attempts": 1 },
+      "contract": ["retry"],
+      "observed": { "attempts": 2 }
+    }
+  ]
+}

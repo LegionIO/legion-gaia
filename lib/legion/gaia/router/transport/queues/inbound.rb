@@ -1,17 +1,4 @@
 # frozen_string_literal: true
 
-module Legion
-  module Gaia
-    module Router
-      module Transport
-        module Queues
-          class Inbound < Legion::Transport::Queues::Agent
-            def initialize(worker_id: nil, **)
-              super(agent_id: worker_id, **)
-            end
-          end
-        end
-      end
-    end
-  end
-end
+# Legacy require path. Mesh owns the frame transport and activation.
+require 'legion/extensions/mesh/transport/queues/gaia_inbound'

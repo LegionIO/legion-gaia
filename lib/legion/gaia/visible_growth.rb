@@ -1,22 +1,35 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
+require 'timeout'
+require 'digest/sha2'
+require 'legion/json'
+require 'legion/logging/helper'
+
 module Legion
   module Gaia
     module VisibleGrowth
+      class << self
+        include Legion::Logging::Helper
+      end
+
       module_function
 
-      # In-memory deduplication sets — reset on restart is intentional (worst case: fires twice)
-      @acknowledged_milestones = Set.new
-      @graduated_identities    = Set.new
-      @onboarded_identities    = Set.new
-      @mutex                   = Mutex.new
-
-      TIER_LABELS = {
-        observe: 'noticing patterns',
-        filter: 'adjusting my approach',
-        transform: 'actively shaping my responses',
-        autonomous: 'applying this response preference consistently'
+      # Only these exact, owner-independent lines can be acknowledged as
+      # visible. No private claim, document name or excerpt is interpolated.
+      REFERENCE_QUESTION = 'Should I consult the material you already approved for this task?'
+      PREFERENCE_QUESTION = 'Should I remember this preference for similar tasks?'
+      NEED_QUESTION = 'Should I treat this as an ongoing need when planning next steps?'
+      ADJUSTED = 'I adjusted how I respond based on your feedback.'
+      REVERTED = 'I stopped applying a response preference that was not working for you.'
+      PROMPTS = {
+        'onboarding' => ['I can learn your working preferences. You can review or correct what I learn.'].freeze,
+        'graduation' => ['I have more experience working with you now. You can still correct my assumptions.'].freeze,
+        'clarification' => [REFERENCE_QUESTION, PREFERENCE_QUESTION, NEED_QUESTION].freeze,
+        'growth' => [ADJUSTED, REVERTED].freeze
       }.freeze
+
+      @acknowledged_milestones = Concurrent::AtomicReference.new({}.freeze)
 
       DOMAIN_PHRASES = {
         'brevity' => 'shorter answers',
@@ -35,23 +48,32 @@ module Legion
       # @param new_mode [Symbol] :observe | :filter | :transform | :autonomous
       # @param old_mode [Symbol]
       # @return [String, nil] acknowledgment message, or nil if already fired
-      def milestone_acknowledgment(identity:, domain:, new_mode:, old_mode:)
-        return nil if identity.to_s.empty?
+      def milestone_acknowledgment(identity:, domain:, new_mode:, old_mode:, context_key: nil, receipt_id: nil, **)
+        return nil if identity.to_s.empty? || old_mode == new_mode
 
-        key = [identity.to_s, domain.to_s, old_mode.to_s, new_mode.to_s]
-        @mutex.synchronize do
-          return nil if @acknowledged_milestones.include?(key)
+        key = [identity.to_s, context_key, domain.to_s, old_mode.to_s, new_mode.to_s]
+        prior = @acknowledged_milestones.get
+        if prior.key?(key)
+          return ADJUSTED if receipt_id && receipt_id == prior[key]
 
-          @acknowledged_milestones.add(key)
+          return
+        end
+        limit = Legion::Settings[:gaia][:learning][:attribution][:max_recent_receipts]
+        key = key.map { |value| value.is_a?(String) ? value.dup.freeze : value }.freeze
+        receipt = receipt_id.is_a?(String) ? receipt_id.dup.freeze : receipt_id
+        @acknowledged_milestones.update do |current|
+          if current.key?(key)
+            return ADJUSTED if receipt && receipt == current[key]
+
+            return nil
+          end
+
+          updated = current.merge(key => receipt)
+          (updated.size - limit).times { updated.shift }
+          updated.freeze
         end
 
-        phrase = domain_phrase(domain)
-        tier_desc = TIER_LABELS.fetch(new_mode.to_sym, new_mode.to_s)
-
-        "I've noticed you prefer #{phrase} — I'm now #{tier_desc}. Tell me if I've got that wrong."
-      rescue StandardError => e
-        VisibleGrowth.log_quietly(e, 'visible_growth.milestone_acknowledgment')
-        nil
+        ADJUSTED
       end
 
       # Called when pain fires (3 consecutive failures → dampened status).
@@ -59,53 +81,34 @@ module Legion
       # @param identity [String] partner receiving the acknowledgment
       # @param domain   [String]
       # @return [String]
-      def pain_revert_acknowledgment(domain:, identity:)
-        return nil if identity.to_s.empty?
-
-        phrase = domain_phrase(domain)
-        "I've been getting #{phrase} wrong — I've reset that. What works for you?"
-      rescue StandardError => e
-        VisibleGrowth.log_quietly(e, 'visible_growth.pain_revert_acknowledgment')
-        "I reset something that wasn't working — what would you prefer?"
+      def pain_revert_acknowledgment(domain:, identity:, **)
+        REVERTED unless identity.to_s.empty? || domain.to_s.empty?
       end
 
-      # Called at imprint graduation (imprint window closes). Fires once per identity.
-      #
-      # @param identity [String]
-      # @return [String, nil]
-      def graduation_acknowledgment(identity:)
-        return nil if identity.to_s.empty?
-
-        @mutex.synchronize do
-          return nil if @graduated_identities.include?(identity.to_s)
-
-          @graduated_identities.add(identity.to_s)
-        end
-
-        "I've had more chances to learn how we work together. Please keep correcting assumptions that don't fit."
-      rescue StandardError => e
-        VisibleGrowth.log_quietly(e, 'visible_growth.graduation_acknowledgment')
-        nil
+      def behavior_revision(entry:, **)
+        fields = entry.values_at(:id, :status, :confidence, :consecutive_successes, :consecutive_failures)
+        Digest::SHA256.hexdigest(Legion::JSON.dump(fields))
       end
 
-      # Onboarding honesty — first frame at imprint open. Plain language about what's happening.
-      # Fires once per identity.
-      #
-      # @param identity [String]
-      # @return [String, nil] content string for OutputFrame, or nil if already sent
-      def onboarding_frame(identity:)
-        return nil if identity.to_s.empty?
-
-        @mutex.synchronize do
-          return nil if @onboarded_identities.include?(identity.to_s)
-
-          @onboarded_identities.add(identity.to_s)
+      def transition(identity:, entry:, old_mode:, context_key:, receipt_id:, **)
+        if entry[:status] == 'dampened' && old_mode != :observe
+          return pain_revert_acknowledgment(identity: identity, domain: entry[:domain])
         end
+        return unless entry[:status] == 'active'
 
-        build_onboarding_text(identity: identity)
-      rescue StandardError => e
-        VisibleGrowth.log_quietly(e, 'visible_growth.onboarding_frame')
-        nil
+        mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: entry[:confidence])
+        milestone_acknowledgment(identity: identity, domain: entry[:domain], old_mode: old_mode,
+                                 new_mode: mode, context_key: context_key, receipt_id: receipt_id)
+      end
+
+      # Rendering is not delivery. The owner's Mind records the transition
+      # with the human observation, then acknowledges its actual exposure.
+      def graduation_acknowledgment(identity:, **)
+        PROMPTS.fetch('graduation').first unless identity.to_s.strip.empty?
+      end
+
+      def onboarding_frame(identity:, **)
+        PROMPTS.fetch('onboarding').first unless identity.to_s.strip.empty?
       end
 
       # Epistemic honesty surface — returns a hedge/qualifier to append to a response, or nil.
@@ -114,28 +117,24 @@ module Legion
       # @param identity [String]
       # @param domain   [String, nil] current exchange domain, if known
       # @return [String, nil]
-      def epistemic_qualifier(identity:, domain: nil)
+      def epistemic_qualifier(identity:, domain: nil, **)
         return nil if identity.to_s.empty?
 
-        imprint_active = imprint_active_for?(identity: identity)
-        synapse = domain ? Legion::Gaia::BehavioralSynapse.for(identity: identity.to_s, domain: domain.to_s) : nil
+        imprint = Legion::Gaia::Disclosure.fetch_imprint_state(identity: identity.to_s)
+        return imprint_qualifier(count: imprint[:observations_count]) if imprint.is_a?(Hash) && imprint[:active] == true
 
-        return imprint_qualifier(identity: identity) if imprint_active
+        synapse = domain ? Legion::Gaia::BehavioralSynapse.for(identity: identity.to_s, domain: domain.to_s) : nil
         return observe_qualifier(domain) if synapse_observe_tier?(synapse)
 
         nil
-      rescue StandardError => e
-        VisibleGrowth.log_quietly(e, 'visible_growth.epistemic_qualifier')
+      rescue IOError, SystemCallError, Timeout::Error => e
+        handle_exception(e, level: :warn, operation: 'visible_growth.epistemic_qualifier')
         nil
       end
 
       # Reset in-memory state (for tests)
-      def reset!
-        @mutex.synchronize do
-          @acknowledged_milestones = Set.new
-          @graduated_identities    = Set.new
-          @onboarded_identities    = Set.new
-        end
+      def reset!(**)
+        @acknowledged_milestones.set({}.freeze)
       end
 
       # --- private helpers ---
@@ -144,60 +143,26 @@ module Legion
         DOMAIN_PHRASES.fetch(domain.to_s, domain.to_s.tr('_', ' '))
       end
 
-      def imprint_active_for?(identity:)
-        state = Legion::Gaia::Disclosure.fetch_imprint_state(identity: identity.to_s)
-        state.is_a?(Hash) && state[:active] == true
-      end
-
-      def imprint_observation_count(identity:)
-        state = Legion::Gaia::Disclosure.fetch_imprint_state(identity: identity.to_s)
-        state[:observations_count] if state.is_a?(Hash)
-      end
-
-      def imprint_qualifier(identity:)
-        count = imprint_observation_count(identity: identity)
-        return "I'm still figuring out how you like things — was this right?" if count.nil? || count < 5
+      def imprint_qualifier(count:, **)
+        threshold = Legion::Settings[:gaia][:advisory][:early_imprint_observations]
+        return "I'm still figuring out how you like things." if count.nil? || count < threshold
 
         "I'm still learning your style — let me know if this missed."
       end
 
       def synapse_observe_tier?(synapse)
         return false unless synapse.is_a?(Hash)
+        return true if synapse[:observe_only]
 
-        Legion::Gaia::BehavioralSynapse::Math.autonomy_mode(synapse[:confidence].to_f) == :observe
+        mode = Legion::Extensions::Synapse::Helpers::Confidence.autonomy_mode(confidence: synapse[:confidence].to_f)
+        mode == :observe
       end
 
       def observe_qualifier(domain)
         "I have a hunch about #{domain_phrase(domain)} — tell me if I'm off."
       end
 
-      def build_onboarding_text(identity:)
-        lines = [
-          "I'll be learning as we work together — what you prefer, how you like information, " \
-          'what lands and what misses.',
-          'Selected context may be sent to the configured model provider; ' \
-          'storage and retention depend on this deployment.',
-          'You can ask to inspect or end this relationship. Deletion reports cover the stores GAIA can actually erase.'
-        ]
-
-        bond = Legion::Gaia::BondRegistry.bond(identity.to_s)
-        lines << "You're the partner on this node, so I'll pay closer attention." if bond == :partner
-
-        lines.join(' ')
-      rescue StandardError => e
-        VisibleGrowth.log_quietly(e, 'visible_growth.build_onboarding_text')
-        "I'm learning as we go. You can inspect what I use, correct it, or ask to end this relationship."
-      end
-
-      def log_quietly(exception, operation)
-        return unless defined?(Legion::Logging)
-
-        Legion::Logging.debug("[gaia] #{operation} unavailable: #{exception.class}")
-      end
-
-      module_function :domain_phrase, :imprint_active_for?, :imprint_observation_count,
-                      :imprint_qualifier, :synapse_observe_tier?, :observe_qualifier,
-                      :build_onboarding_text, :log_quietly
+      private_class_method :domain_phrase, :imprint_qualifier, :synapse_observe_tier?, :observe_qualifier
     end
   end
 end

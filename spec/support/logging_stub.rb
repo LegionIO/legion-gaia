@@ -7,13 +7,13 @@ module LoggingStubHelper
     Module.new.tap do |mod|
       mod.define_singleton_method(:configuration_generation) { 0 }
       %i[debug info warn error fatal unknown].each do |level|
-        mod.define_singleton_method(level) { |_msg| nil }
+        mod.define_singleton_method(level) { |_msg = nil, **| nil }
       end
       mod.const_set(:TaggedLogger, Class.new do
         def initialize(**); end
 
         %i[debug info warn error fatal unknown].each do |level|
-          define_method(level) { |_msg = nil| nil }
+          define_method(level) { |_msg = nil, **| nil }
         end
       end)
     end

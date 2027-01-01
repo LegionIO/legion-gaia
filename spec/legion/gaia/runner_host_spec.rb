@@ -1,6 +1,25 @@
 # frozen_string_literal: true
 
 RSpec.describe Legion::Gaia::RunnerHost do
+  it 'resolves the mounted runner’s own settings namespace on every invocation' do
+    runner = Module.new do
+      include Legion::Settings::Helper
+
+      def read_limit(**)
+        settings[:limit]
+      end
+    end
+    stub_const('Legion::Extensions::GaiaFixture::Runners::Sample', runner)
+    host = described_class.new(runner_module: runner)
+    Legion::Settings.with_overlay(extensions: { gaia_fixture: { limit: 7 }, runner_host: { limit: 99 } }) do
+      expect(host.read_limit).to eq(7)
+      Legion::Settings.with_overlay(extensions: { gaia_fixture: { limit: 0 } }) do
+        expect(host.read_limit).to eq(0)
+      end
+      expect(host.read_limit).to eq(7)
+    end
+  end
+
   it 'calls singleton methods defined on the runner module' do
     singleton_module = Module.new do
       def self.retrieve(text:, **)
@@ -8,7 +27,7 @@ RSpec.describe Legion::Gaia::RunnerHost do
       end
     end
 
-    singleton_host = described_class.new(singleton_module)
+    singleton_host = described_class.new(runner_module: singleton_module)
     expect(singleton_host.retrieve(text: 'ping')).to eq({ text: 'ping', source: :singleton_module })
   end
 
@@ -19,20 +38,20 @@ RSpec.describe Legion::Gaia::RunnerHost do
       end
     end
 
-    class_host = described_class.new(runner_class)
+    class_host = described_class.new(runner_module: runner_class)
     expect(class_host.reflect(topic: 'memory')).to eq({ topic: 'memory', source: :class_instance })
   end
 
   it 'isolates instance state between hosts' do
     stateful_module = Module.new do
-      def increment
+      def increment(**)
         @counter ||= 0
         @counter += 1
       end
     end
 
-    host_a = described_class.new(stateful_module)
-    host_b = described_class.new(stateful_module)
+    host_a = described_class.new(runner_module: stateful_module)
+    host_b = described_class.new(runner_module: stateful_module)
 
     3.times { host_a.increment }
     host_b.increment
@@ -58,11 +77,43 @@ RSpec.describe Legion::Gaia::RunnerHost do
       end
     end
 
-    old_host = described_class.new(old_runner)
-    new_host = described_class.new(new_runner)
-    singleton_host = described_class.new(singleton_runner)
+    old_host = described_class.new(runner_module: old_runner)
+    new_host = described_class.new(runner_module: new_runner)
+    singleton_host = described_class.new(runner_module: singleton_runner)
     expect(old_host.supports_keyword?(method_name: :execute_tick, keyword: :enabled_optional_phases)).to be(false)
     expect(new_host.supports_keyword?(method_name: :execute_tick, keyword: :enabled_optional_phases)).to be(true)
     expect(singleton_host.supports_keyword?(method_name: :retrieve, keyword: :identity)).to be(true)
+  end
+
+  it 'checks the operation actually selected when a provider offers two different signatures' do
+    provider = Class.new do
+      def self.lookup(**)
+        :unscoped
+      end
+
+      def lookup(identity:, **)
+        { owner: identity }
+      end
+    end
+
+    host = described_class.new(runner_module: provider)
+    expect(host.lookup).to eq(:unscoped)
+    expect(host.supports_keyword?(method_name: :lookup, keyword: :identity)).to be(false)
+  end
+
+  it 'uses the extended module method before its singleton method' do
+    provider = Module.new do
+      def self.lookup(**)
+        :unscoped
+      end
+
+      def lookup(identity:, **)
+        { owner: identity }
+      end
+    end
+
+    host = described_class.new(runner_module: provider)
+    expect(host.supports_keyword?(method_name: :lookup, keyword: :identity)).to be(true)
+    expect(host.lookup(identity: 'owner')).to eq(owner: 'owner')
   end
 end

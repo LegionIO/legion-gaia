@@ -1,29 +1,25 @@
 # frozen_string_literal: true
 
-require 'securerandom'
+require 'legion/gaia/phase_wiring'
 require 'legion/logging/helper'
+require 'legion/gaia/tracker_persistence'
 
 module Legion
   module Gaia
     # H6 — prediction pre-staging with emotional modulation (§12.8).
     #
-    # Reads pending predictions from lex-agentic-inference (if available).
+    # Reads pending predictions from the current human's live inference runner.
     # Actionable predictions (confidence >= threshold) trigger pre-staged RAG retrieval,
-    # capped at 25% of total entries.
+    # capped at 25% of total entries by default.
     #
     # Emotional modulation: negative-valence anticipations defer when the partner's affect
-    # baseline is low (soft-guarded on lex-agentic-affect).
+    # baseline is low.
     #
     # Entropy guard: no resolution under high identity entropy (consistent with H2).
-    # Soft-guarded throughout: returns nil when dependencies are absent.
     module Anticipation
-      extend Legion::Logging::Helper
-
-      # Threshold below which the partner's affect baseline is considered "low".
-      LOW_AFFECT_BASELINE = 0.3
-
-      # Cap on pre-staged entries as a fraction of total RAG entries.
-      PRESTAGE_CAP_RATIO = 0.25
+      class << self
+        include Legion::Logging::Helper
+      end
 
       module_function
 
@@ -33,98 +29,84 @@ module Legion
       # @param context [Hash] current request context, e.g. { rag_entry_count:, entropy: }
       # @return [Hash, nil]
       #   { prediction_id:, content:, confidence:, pre_staged: [...] }
-      #   nil when lex-agentic-inference not loaded or no actionable predictions
-      def build(identity:, context:)
+      #   nil when no runner is wired or no predictions are actionable
+      def build(identity:, context:, **)
         return nil if identity.to_s.empty?
         return nil if Legion::Gaia::BondRegistry.blocked?(identity: identity)
-        return nil unless inference_available?
 
         runner = inference_runner(identity: identity)
         return nil unless runner
 
-        best = actionable_prediction(runner: runner, identity: identity, conversation_id: context[:conversation_id])
+        best = actionable_prediction(runner: runner, identity: identity, conversation_id: context[:conversation_id],
+                                     context_key: context[:context_key])
         return nil unless best
 
         # Emotional modulation: defer negative-valence anticipation when affect baseline is low
         if deferred?(identity: identity, anticipation: best)
-          log.info("[anticipation] deferred identity=#{identity} prediction_id=#{best[:prediction_id].to_s[0, 8]} " \
-                   'reason=emotional_state')
+          log.info('[anticipation] action=defer reason=emotional_state')
           return nil
         end
 
         pre_staged = build_prestaged(context: context, prediction: best)
 
-        log.info("[anticipation] built identity=#{identity} prediction_id=#{best[:prediction_id].to_s[0, 8]} " \
-                 "confidence=#{best[:confidence].to_f.round(3)} pre_staged=#{pre_staged.size}")
+        log.info("[anticipation] action=build pre_staged=#{pre_staged.size}")
 
         {
           prediction_id: best[:prediction_id],
-          content: best[:description] || best[:context].to_s,
+          content: 'An earlier prediction is awaiting confirmation.',
           confidence: best[:confidence].to_f,
           pre_staged: pre_staged
         }
-      rescue StandardError => e
-        handle_exception(e, level: :warn, operation: 'gaia.anticipation.build', identity: identity)
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :warn, operation: 'gaia.anticipation.build')
         nil
       end
 
-      def actionable_prediction(runner:, identity:, conversation_id:)
-        result = runner.pending_predictions(identity: identity.to_s)
-        threshold = actionable_threshold
-        actionable = Array(result[:predictions]).first(100).select do |prediction|
-          prediction_matches?(prediction: prediction, identity: identity, conversation_id: conversation_id) &&
-            prediction[:confidence].to_f >= threshold
+      def actionable_prediction(runner:, identity:, conversation_id:, context_key: nil, **)
+        scope = Legion::Gaia::PhaseWiring.private_runner_scope(identity: identity)
+        return unless scope && Legion::Gaia::PhaseWiring.scoped_runner_api?(runner: runner,
+                                                                            methods: [:pending_predictions])
+
+        result = runner.pending_predictions(identity: scope[:identity], agent_id: scope[:agent_id])
+        policy = Legion::Settings[:gaia][:anticipation]
+        actionable = Array(result[:predictions]).first(policy[:max_predictions]).select do |prediction|
+          prediction_matches?(prediction: prediction, scope: scope, conversation_id: conversation_id,
+                              context_key: context_key) && prediction[:status].to_s == 'pending' &&
+            prediction[:confidence].to_f >= policy[:actionable_threshold]
         end
         actionable.max_by { |prediction| prediction[:confidence].to_f }
       end
 
-      # Resolve a pending anticipation against the partner's actual next input.
-      #
-      # Grades the prediction as :correct, :incorrect, or :partial and records the outcome.
-      # Skipped under high identity entropy.
-      #
-      # @param identity [String] partner identity
-      # @param prediction_id [String] UUID of the prediction to resolve
-      # @param actual [String] the partner's actual input
-      # @return [Hash, nil]
-      #   { resolved: true/false, outcome:, prediction_id: }
-      #   nil when dependencies unavailable
-      def resolve(identity:, prediction_id:, actual:, conversation_id: nil)
-        return nil if identity.to_s.empty?
-        return nil if Legion::Gaia::BondRegistry.blocked?(identity: identity)
-        return nil unless inference_available?
+      # Require a specific observed outcome. A reply resembling a description
+      # is insufficient to establish whether the forecast was accurate.
+      def resolve(identity:, prediction_id:, actual:, conversation_id: nil, context_key: nil, **)
+        scope = Legion::Gaia::PhaseWiring.private_runner_scope(identity: identity)
+        return unless scope
 
-        identity_str = identity.to_s
-
-        if high_entropy?(identity: identity_str)
-          log.info("[anticipation] resolve skipped identity=#{identity_str} reason=high_entropy")
+        if high_entropy?(identity: identity, conversation_id: conversation_id, context_key: context_key)
           return { resolved: false, reason: :high_entropy, prediction_id: prediction_id }
         end
 
-        runner = inference_runner(identity: identity_str)
-        return nil unless runner
+        runner = inference_runner(identity: identity)
+        return unless runner
+        unless Legion::Gaia::PhaseWiring.scoped_runner_api?(runner: runner,
+                                                            methods: %i[prediction resolve_prediction])
+          return { resolved: false, reason: :identity_scope_unsupported }
+        end
 
-        found = runner.get_prediction(prediction_id: prediction_id, identity: identity_str)
-        prediction = found[:prediction] if found[:found]
-        unless prediction && prediction_matches?(prediction: prediction, identity: identity_str,
-                                                 conversation_id: conversation_id)
+        found = runner.prediction(prediction_id: prediction_id, identity: scope[:identity], agent_id: scope[:agent_id])
+        return { resolved: false, reason: :not_found } unless found[:found]
+
+        prediction = found[:prediction]
+        unless prediction_matches?(prediction: prediction, scope: scope, conversation_id: conversation_id,
+                                   context_key: context_key) && prediction[:prediction_id] == prediction_id
           return { resolved: false, reason: :not_found }
         end
         return { resolved: false, reason: :already_resolved } unless prediction[:status].to_s == 'pending'
 
-        outcome = grade_prediction(prediction_id: prediction_id, actual: actual, identity: identity_str)
-        return { resolved: false, reason: :ungraded } unless outcome
-
-        result = runner.resolve_prediction(prediction_id: prediction_id, outcome: outcome,
-                                           actual: actual, identity: identity_str)
-
-        log.info("[anticipation] resolved identity=#{identity_str} prediction_id=#{prediction_id.to_s[0, 8]} " \
-                 "outcome=#{outcome}")
-
-        result
-      rescue StandardError => e
-        handle_exception(e, level: :warn, operation: 'gaia.anticipation.resolve',
-                            identity: identity, prediction_id: prediction_id)
+        grade_prediction(prediction: prediction, runner: runner, scope: scope, actual: actual)
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :warn, operation: 'gaia.anticipation.resolve')
         nil
       end
 
@@ -136,93 +118,58 @@ module Legion
       # @param identity [String] partner identity
       # @param anticipation [Hash] prediction entry with optional :emotional_context
       # @return [Boolean]
-      def deferred?(identity:, anticipation:)
+      def deferred?(identity:, anticipation:, **)
         return false unless anticipation.is_a?(Hash)
 
-        anticipation_valence = extract_valence(anticipation)
+        anticipation_valence = extract_valence(anticipation: anticipation)
         return false unless anticipation_valence < 0.0
 
         affect_baseline_low?(identity: identity.to_s)
-      rescue StandardError => e
-        handle_exception(e, level: :debug, operation: 'gaia.anticipation.deferred', identity: identity)
-        false
       end
 
-      def inference_available?
-        defined?(Legion::Extensions::Agentic::Inference::Prediction::Runners::Prediction) == 'constant'
-      end
-
-      def inference_runner(identity:)
+      def inference_runner(identity:, **)
         Legion::Gaia.registry&.runner_instances_for(identity: identity.to_s)&.dig(:Prediction_Prediction)
       end
 
-      def actionable_threshold
-        settings = Legion::Gaia.settings
-        settings&.dig(:anticipation, :actionable_threshold) ||
-          (defined?(Legion::Extensions::Agentic::Inference::Prediction::Helpers::Modes::PREDICTION_CONFIDENCE_MIN) &&
-           Legion::Extensions::Agentic::Inference::Prediction::Helpers::Modes::PREDICTION_CONFIDENCE_MIN) ||
-          0.65
-      end
-
-      # Builds pre-staged RAG entries capped at 25% of total context entries.
-      def build_prestaged(context:, prediction:)
+      # Limit pre-staged entries to the configured fraction of the current context.
+      def build_prestaged(context:, prediction:, **)
         return [] unless context.is_a?(Hash)
 
         rag_count = context[:rag_entry_count].to_i
         return [] if rag_count.zero?
 
-        cap = (rag_count * PRESTAGE_CAP_RATIO).floor.clamp(0, 20)
+        policy = Legion::Settings[:gaia][:anticipation]
+        cap = (rag_count * policy[:prestage_ratio]).floor.clamp(0, policy[:max_prestaged])
         prediction_context = prediction[:context]
         return [] unless prediction_context.is_a?(Hash) && prediction_context[:pre_stage_entries].is_a?(Array)
 
-        prediction_context[:pre_stage_entries].first(cap)
-      end
+        prediction_context[:pre_stage_entries].first(cap).filter_map do |entry|
+          next unless entry.is_a?(Hash)
+          next unless entry[:id].is_a?(Integer) || entry[:id].to_s.match?(/\A[a-zA-Z0-9_-]{1,64}\z/)
 
-      # Grade a prediction as :correct, :incorrect, or :partial.
-      def grade_prediction(prediction_id:, actual:, identity:)
-        return nil unless inference_available?
-
-        runner = inference_runner(identity: identity)
-        return nil unless runner
-
-        pred_result = runner.get_prediction(prediction_id: prediction_id, identity: identity)
-        return nil unless pred_result[:found]
-
-        prediction = pred_result[:prediction]
-        predicted = prediction[:description].to_s.downcase.strip
-        actual_str = actual.to_s.downcase.strip
-
-        return :incorrect if predicted.empty? || actual_str.empty?
-
-        if actual_str.include?(predicted) || predicted.include?(actual_str)
-          :correct
-        elsif partial_match?(predicted, actual_str)
-          :partial
-        else
-          :incorrect
+          entry.slice(:id)
         end
-      rescue StandardError => e
-        handle_exception(e, level: :debug, operation: 'gaia.anticipation.grade_prediction',
-                            prediction_id: prediction_id)
-        nil
       end
 
-      def partial_match?(predicted, actual)
-        pred_words = predicted.split(/\s+/).reject(&:empty?)
-        actual_words = actual.split(/\s+/).reject(&:empty?)
-        return false if pred_words.empty? || actual_words.empty?
+      def grade_prediction(prediction:, runner:, scope:, actual:, **)
+        claim = prediction.dig(:context, :prediction_claim)
+        unless claim.is_a?(Hash) && Legion::Gaia::PhaseWiring.comparable_outcome?(value: claim[:expected_outcome]) &&
+               Legion::Gaia::PhaseWiring.comparable_outcome?(value: actual)
+          return { resolved: false, reason: :ungraded }
+        end
 
-        overlap = pred_words & actual_words
-        ratio = overlap.size.to_f / [pred_words.size, actual_words.size].min
-        ratio >= 0.5
+        observed = Legion::Gaia::PhaseWiring.prediction_value(value: actual,
+                                                              exchange_id: prediction.dig(:context, :exchange_id))
+        outcome = claim[:expected_outcome] == observed ? :correct : :incorrect
+        result = runner.resolve_prediction(prediction_id: prediction[:prediction_id], outcome: outcome,
+                                           actual: observed, identity: scope[:identity], agent_id: scope[:agent_id])
+        result.slice(:resolved, :prediction_id, :outcome, :reason)
       end
 
-      # Returns true when the partner's affect baseline is below LOW_AFFECT_BASELINE.
-      def affect_baseline_low?(identity:)
+      # The live social runner holds the partner's current perspective.
+      def affect_baseline_low?(identity:, **)
         runners = Legion::Gaia.registry&.runner_instances_for(identity: identity.to_s) || {}
-        runner = runners.values.find do |candidate|
-          candidate.respond_to?(:perspective_take)
-        end
+        runner = runners[:Social_TheoryOfMind] || runners[:Empathy_Empathy]
         return false unless runner
 
         result = runner.perspective_take(agent_id: identity.to_s)
@@ -231,12 +178,12 @@ module Legion
         state = result.dig(:model, :emotional_state)
         negative_states = %w[stressed anxious frustrated overwhelmed sad]
         negative_states.include?(state.to_s)
-      rescue StandardError => e
-        handle_exception(e, level: :debug, operation: 'gaia.anticipation.affect_baseline_low', identity: identity)
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
+        handle_exception(e, level: :warn, operation: 'gaia.anticipation.affect_baseline_low')
         false
       end
 
-      def extract_valence(anticipation)
+      def extract_valence(anticipation:, **)
         ctx = anticipation[:emotional_context]
         if ctx.is_a?(Hash)
           ctx[:valence].to_f
@@ -247,29 +194,31 @@ module Legion
         end
       end
 
-      def high_entropy?(identity:)
-        runners = Legion::Gaia.registry&.runner_instances_for(identity: identity.to_s) || {}
-        runner = runners.values.find do |candidate|
-          candidate.respond_to?(:check_entropy)
-        end
-        return false unless runner
+      def high_entropy?(identity:, conversation_id: nil, context_key: nil, **)
+        tick = Legion::Gaia.tick_result_for(identity: identity, conversation_id: conversation_id,
+                                            context_key: context_key)
+        result = tick&.dig(:results, :identity_entropy_check)
+        return false unless result.is_a?(Hash)
+        return true if result[:status] == :failed
+        return false unless Legion::Gaia::PhaseWiring.meaningful_result?(result: result)
 
-        result = runner.check_entropy
-        threshold = Legion::Gaia.settings&.dig(:identity, :high_entropy_threshold) || 0.7
+        threshold = Legion::Settings[:gaia][:identity][:high_entropy_threshold]
         result[:entropy].to_f >= threshold
-      rescue StandardError => e
+      rescue *Legion::Gaia::TrackerPersistence::STORAGE_ERRORS => e
         handle_exception(e, level: :warn, operation: 'gaia.anticipation.high_entropy')
         true
       end
 
-      def prediction_matches?(prediction:, identity:, conversation_id:)
+      def prediction_matches?(prediction:, scope:, conversation_id:, context_key:, **)
         return false unless prediction.is_a?(Hash)
-        return false if prediction[:identity] && prediction[:identity].to_s != identity.to_s
+        return false unless Legion::Gaia::Mind::Store.valid_id?(value: conversation_id)
+        return false if prediction[:identity] && prediction[:identity] != scope[:identity]
+        return false if prediction[:agent_id] && prediction[:agent_id] != scope[:agent_id]
 
-        predicted_conversation = prediction.dig(:context, :conversation_id) if prediction[:context].is_a?(Hash)
-        return false if predicted_conversation.to_s != conversation_id.to_s
+        context = prediction[:context]
+        return false unless context.is_a?(Hash) && context[:conversation_id] == conversation_id
 
-        true
+        (context[:context_key] || 'global') == (context_key || 'global')
       end
     end
   end
