@@ -231,9 +231,13 @@ RSpec.describe 'Retained GAIA questions' do
       state = store.read(identity: person)
       subjects = [{ subject: source(wonder), question: wonder[:question], priority: wonder[:score] }]
       calls = 0
+      source_reader = lambda do
+        calls += 1
+        subjects
+      end
       partner = Legion::Gaia::Mind::Partnership.new(
         store: store, state: state, context: state[:contexts].first,
-        subjects: -> { calls += 1; subjects }
+        subjects: source_reader
       )
       captured = nil
       executive = Legion::Extensions::Agentic::Executive::GoalManagement::Initiative
