@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/gaia/mind/inquiry_record'
+require 'legion/gaia/mind/question_bindings'
 
 module Legion
   module Gaia
@@ -71,7 +73,7 @@ module Legion
 
           def record?(row:, store:, **)
             required = %i[source question score captured_event revision]
-            optional = %i[considered_revision last_use]
+            optional = %i[considered_revision last_use inquiry request offer composition]
             return false unless row.is_a?(Hash) && (required - row.keys).empty?
             return false unless (row.keys - required - optional).empty? && source?(source: row[:source])
             return false unless text?(text: row[:question]) && digest?(value: row[:captured_event])
@@ -81,6 +83,7 @@ module Legion
 
             return false unless score?(value: row[:score])
             return false if row.key?(:considered_revision) && !digest?(value: row[:considered_revision])
+            return false unless Legion::Gaia::Mind::QuestionBindings.valid?(row:)
 
             !row.key?(:last_use) || use?(row: row[:last_use])
           end

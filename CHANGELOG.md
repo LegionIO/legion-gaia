@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.36] - 2027-01-01
+
+### Added
+- Prepare original-owner intake for a completed native inquiry question with exact occurrence attribution, source checks and idempotent local retention.
+- Preserve exact inert request, offer, inquiry, composition and v2 release records without request lookup, producer calls, execution or competence credit.
+
 ## [0.13.35] - 2027-01-01
 
 ### Added

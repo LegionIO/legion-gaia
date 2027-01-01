@@ -5,6 +5,7 @@ require 'legion/gaia/mind/attention'
 require 'legion/gaia/mind/dream_review'
 require 'legion/gaia/mind/idle_schedule'
 require 'legion/gaia/mind/question_capture'
+require 'legion/gaia/mind/inquiry_results'
 require 'legion/gaia/settings'
 
 module Legion
@@ -13,6 +14,7 @@ module Legion
       module Observations
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::QuestionCapture
+        include Legion::Gaia::Mind::InquiryResults
         include Legion::Gaia::Mind::Attention
         include Legion::Gaia::Mind::DreamReview
         include Legion::Gaia::Mind::IdleSchedule

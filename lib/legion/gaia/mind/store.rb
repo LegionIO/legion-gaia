@@ -18,6 +18,7 @@ require 'legion/gaia/mind/release_check'
 require 'legion/gaia/mind/preparation'
 require 'legion/gaia/mind/partnership'
 require 'legion/gaia/mind/retained_question'
+require 'legion/gaia/mind/future_records'
 require 'legion/gaia/settings'
 
 module Legion
@@ -226,8 +227,15 @@ module Legion
         end
 
         def valid_preparation?(item)
+          return false unless item.is_a?(Hash) && valid_domain?(item[:task]) && valid_focus?(item[:focus])
+
+          return Legion::Gaia::Mind::FutureRecords.preparation?(row: item) if item.is_a?(Hash) && item.key?(:v)
+
+          legacy_preparation?(item)
+        end
+
+        def legacy_preparation?(item)
           return false unless item.is_a?(Hash) && item[:status] == 'prepared' && digest_key?(item[:goal_id])
-          return false unless valid_domain?(item[:task]) && valid_focus?(item[:focus])
           return false if item[:method] && !Legion::Gaia::Mind::Preparation::METHODS.key?(item[:method])
           return false if item[:method_evidence] && !digest_key?(item[:method_evidence])
           return false unless item.values_at(:question, :first_check).all?(String)

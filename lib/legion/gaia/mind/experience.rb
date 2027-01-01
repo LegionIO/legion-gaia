@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/gaia/mind/future_records'
+
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/extensions/mesh/helpers/preference_profile'
 require 'legion/extensions/coldstart/helpers/imprint'
@@ -216,6 +218,8 @@ module Legion
         def active_preparations(plan)
           active = plan[:goals].select { |goal| goal[:status] == 'active' }
           @context[:prepared].select do |item|
+            next false if Legion::Gaia::Mind::FutureRecords.version_two?(row: item)
+
             next false unless active.any? { |goal| goal[:id] == item[:goal_id] && goal[:revision] == item[:revision] }
             next true unless @context[:release_measurements] && item[:task] == 'release_review'
 

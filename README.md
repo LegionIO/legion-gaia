@@ -516,6 +516,17 @@ question keeps its original source and current support status across a restart.
 question; consequence remains unknown. Withdrawn or unavailable source material
 is withheld. Reading the report starts no work.
 
+The local completed-inquiry receiver preserves an exact participant question,
+native run/turn/request references and the admitted seed's digest and origins.
+Duplicate delivery keeps the original Curiosity source across restart. The
+receiver starts no exchange and stores no transcript. A later active caller
+must supply the actual completed result under the original owner and sources.
+
+Optional request, offer and composition references and version 2 release
+records are preserving readers only. They authorize no work or competence
+credit. Once a later writer stores them, keep a compatible preserving reader
+on reversal; ordinary reads and source-use updates retain their exact fields.
+
 `gaia.learning.pursue_goals` defaults to `true`. Explicit `false`, disabled
 learning, owner restrictions and native containment remain effective. Local
 question recall needs existing read and learn authority; creating or advancing

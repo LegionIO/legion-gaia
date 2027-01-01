@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/gaia/mind/future_records'
+
 require 'legion/extensions/agentic/executive/goal_management'
 require 'legion/extensions/agentic/learning/preference_learning/helpers/strategy_choice'
 require 'legion/extensions/agentic/language/partner_signals'
@@ -91,9 +93,7 @@ module Legion
           end
 
           result = review(signals: signals, task: event[:task])
-          @context[:prepared].reject! do |item|
-            item[:task] == event[:task] && item[:focus] == event[:focus]
-          end
+          Legion::Gaia::Mind::FutureRecords.retire_legacy!(rows: @context[:prepared], event:)
           @context[:pending] = true if result.dig(:selected, :focus) == event[:focus]
           log.debug do
             "[gaia] action=stage_outcome scope=#{@context[:key]} success=#{event[:success]} " \
@@ -259,6 +259,8 @@ module Legion
         def invalidate_preparations(goals)
           active = goals.select { |goal| goal[:status] == 'active' }
           supported = lambda do |item|
+            next true if Legion::Gaia::Mind::FutureRecords.version_two?(row: item)
+
             active.any? { |goal| goal[:id] == item[:goal_id] && goal[:revision] == item[:revision] }
           end
           @context[:prepared].select!(&supported)

@@ -8,6 +8,7 @@ require 'legion/gaia/registry_idle'
 require 'legion/gaia/registry_probe'
 require 'legion/gaia/registry_actions'
 require 'legion/gaia/registry_tick_results'
+require 'legion/gaia/registry_curiosity'
 require 'legion/gaia/runner_host'
 require 'legion/gaia/tracker_persistence'
 
@@ -187,6 +188,7 @@ module Legion
       include Legion::Gaia::RegistryIdle
       include Legion::Gaia::RegistryProbe
       include Legion::Gaia::RegistryTickResults
+      include Legion::Gaia::RegistryCuriosity
 
       attr_reader :runner_instances, :phase_handlers, :discovery
 

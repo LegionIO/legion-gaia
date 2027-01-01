@@ -43,6 +43,30 @@ module Legion
           withheld_question(reason: :source_unavailable)
         end
 
+        def current_question_support(source_trace_ids:, **)
+          codec = Legion::Gaia::Mind::RetainedQuestion
+          return withheld_question(reason: :invalid_source) unless codec.ids?(ids: source_trace_ids)
+
+          identity = question_identity
+          return withheld_question(reason: :scope_mismatch) unless identity
+          return withheld_question(reason: :source_unavailable) unless @store.current?
+
+          source = { source_trace_ids: source_trace_ids }
+          traces, reason = question_traces(source: source, identity: identity)
+          return withheld_question(reason: reason) if reason
+          return withheld_question(reason: :source_withdrawn) if question_withdrawn?(source: source, traces: traces)
+
+          current = @store.read(identity: identity)
+          unless current && current.values_at(:owner, :generation) == @state.values_at(:owner, :generation) &&
+                 current[:contexts].any? { |row| row[:key] == @context[:key] }
+            return withheld_question(reason: :scope_mismatch)
+          end
+
+          yield rows: traces if block_given?
+          revision = @store.digest(parts: traces.map { |row| row.values_at(:trace_id, :content_payload) })
+          { status: :current, revision: revision, trace_ids: source_trace_ids.dup }
+        end
+
         def question_report(**)
           entries = Legion::Gaia::Mind::RetainedQuestion.rows(context: @context)
           entries.map do |row|

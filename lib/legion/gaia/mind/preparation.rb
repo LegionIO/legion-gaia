@@ -5,6 +5,7 @@ require 'legion/json'
 require 'legion/extensions/agentic/executive/goal_management/work_cycle'
 require 'legion/extensions/agentic/language/partner_signals'
 require 'legion/logging/helper'
+require 'legion/gaia/mind/future_records'
 
 module Legion
   module Gaia
@@ -99,6 +100,9 @@ module Legion
           def verified_item(context:, decision:, **)
             goal = decision[:goal]
             return unless goal && decision[:reason] != :current_request
+            return if context[:prepared].any? do |row|
+              row[:goal_id] == goal[:id] && Legion::Gaia::Mind::FutureRecords.version_two?(row:)
+            end
 
             item = context[:prepared].find { |entry| entry[:goal_id] == goal[:id] }
             return unless item

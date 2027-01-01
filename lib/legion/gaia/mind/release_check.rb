@@ -5,6 +5,8 @@ require 'legion/extensions/agentic/executive/goal_management/release_check'
 require 'legion/extensions/extinction/containment'
 require 'legion/extensions/knowledge/helpers/approved_sources'
 require 'legion/gaia/settings'
+require 'legion/gaia/mind/future_records'
+require 'legion/gaia/mind/preserved_measurements'
 require 'legion/json'
 require 'legion/logging/helper'
 
@@ -15,6 +17,7 @@ module Legion
       # from the live relationship, agenda and two distinct operator grants.
       module ReleaseCheck
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::PreservedMeasurements
 
         DIGEST = /\A[0-9a-f]{64}\z/
         PROPOSAL = %i[id goal_id revision focus].freeze
@@ -34,6 +37,7 @@ module Legion
           # The scoped digests are useful only while both revisions remain
           # approved. Never persist the file name, source ID or sample data.
           def eligible(records:, store:, scope:, **)
+            records = records.reject { |row| Legion::Gaia::Mind::FutureRecords.version_two?(row:) }
             return [] if records.empty?
 
             references = bindings(store: store, scope: scope, purpose: :reference).values
@@ -62,6 +66,8 @@ module Legion
           end
 
           def measurement?(row)
+            return Legion::Gaia::Mind::FutureRecords.measurement?(row:) if row.is_a?(Hash) && row.key?(:v)
+
             return false unless row.is_a?(Hash) && row.size == RECEIPT.size && (row.keys - RECEIPT).empty?
             return false unless row.values_at(:id, :reference, :approval).all? { |value| digest?(value) }
             return false unless row[:source] == 'verified' && row[:task] == 'release_review'
@@ -238,19 +244,6 @@ module Legion
 
         def measurement_id(scope:, focus:, observation:, method:, **)
           @store.digest(parts: [scope, 'release_review', focus, observation, method])
-        end
-
-        def commit_measurements(context, fresh)
-          context.delete(:pending_release_check)
-          context[:pending] = true
-          context[:goal_operation].merge!(status: fresh.empty? ? 'stale' : 'checked', at: Time.now.to_i)
-          return :duplicate if fresh.empty?
-
-          ids = fresh.map { |sample| sample[:id] }
-          rows = context.fetch(:release_measurements, []).reject { |row| ids.include?(row[:id]) } + fresh
-          context[:release_measurements] = rows.last(Legion::Gaia::Settings::MIND_RECORD_LIMIT)
-          context[:prepared].reject! { |item| item[:task] == 'release_review' && item[:focus] == fresh.first[:focus] }
-          :checked
         end
 
         def retire_release_check(claim, permitted)

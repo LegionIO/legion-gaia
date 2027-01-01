@@ -895,6 +895,16 @@ module Legion
       end
       private_class_method :phase_receiver
 
+      def curiosity_owner(runner:, identity:, context_key:, receivers:, generation: nil, **)
+        return unless runner.is_a?(Legion::Gaia::RunnerHost) && receivers.is_a?(Concurrent::Map)
+
+        context = { identity: identity, context_key: context_key, curiosity_receivers: receivers }
+        scope = curiosity_scope(context: context)
+        return unless scope && (!generation || scope[:generation] == generation)
+
+        curiosity_receiver(runner: runner, context: context)
+      end
+
       # The native wonder lifecycle stays on one receiver. Registry already
       # owns these in-process phase receivers and clears them on withdrawal.
       def curiosity_receiver(runner:, context:, **)
