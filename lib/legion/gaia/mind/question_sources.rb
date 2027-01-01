@@ -132,7 +132,7 @@ module Legion
           return false if held.empty?
 
           evidence = knowledge.values_at(:facts, :hypotheses).flatten.select { |row| held.include?(row[:id]) }
-                                                                     .flat_map { |row| row[:evidence_ids] }
+                              .flat_map { |row| row[:evidence_ids] }
           roots = source[:source_trace_ids] + traces.filter_map { |row| row.dig(:content_payload, :event_id) }
           roots.intersect?(held | evidence)
         end

@@ -37,7 +37,7 @@ RSpec.describe Legion::Gaia::DreamMemory do
       def retrieve_ranked(trace_ids:, agent_id:, identity:, **)
         @ranks << { trace_ids: trace_ids, agent_id: agent_id, identity: identity }
         { success: true, traces: @rows.select { |row| trace_ids.include?(row[:trace_id]) }
-                                 .map { |row| { trace: row, score: 0.8 } } }
+                                      .map { |row| { trace: row, score: 0.8 } } }
       end
     end.new(rows)
   end
