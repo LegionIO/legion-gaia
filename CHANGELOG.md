@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.42] - 2027-01-01
+
+### Fixed
+- Initialize the public-chat response fields before guarded response inspection. Missing or malformed chat content still returns the same strict invalid-output refusal.
+
 ## [0.13.41] - 2027-01-01
 
 ### Changed

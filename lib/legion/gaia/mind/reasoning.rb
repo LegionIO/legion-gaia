@@ -245,6 +245,8 @@ module Legion
           private :chat_system
 
           def chat_result(response:, schema:, **)
+            raw = nil
+            metadata = nil
             raw = response.message[:content] if response.respond_to?(:message) && response.message.is_a?(Hash)
             if response.respond_to?(:request_id)
               metadata = { request_id: response.request_id, conversation_id: response.conversation_id,
