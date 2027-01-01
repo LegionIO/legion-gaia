@@ -25,6 +25,8 @@ module Legion
         include Legion::Gaia::Mind::PriorContext
         include Legion::Gaia::Mind::EvidenceLearning
 
+        public :current_subjects
+
         def initialize(store:, state:, context:, references: nil, **)
           @store = store
           @state = state

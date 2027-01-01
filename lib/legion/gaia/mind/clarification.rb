@@ -98,7 +98,7 @@ module Legion
             rows.unshift(reference) if reference
           end
           history = @context.fetch(:clarifications, [])
-          subjects = current_subjects(turn: turn)
+          subjects = current_clarification_subjects(turn: turn)
           rows.select do |row|
             next false unless %w[need opportunity preference].include?(row[:kind]) && relevant?(row, turn)
             next false unless row[:supported] || subjects[row[:kind] == 'preference'] == [row[:id]]
@@ -113,7 +113,7 @@ module Legion
 
         # The offer budget can be one. Check ambiguity before that budget
         # would hide another possible subject of the same yes/no question.
-        def current_subjects(turn:)
+        def current_clarification_subjects(turn:)
           relevant = knowledge[:hypotheses].select do |item|
             %w[need opportunity preference].include?(item[:kind]) && relevant?(item, turn) && !held?(item[:id])
           end

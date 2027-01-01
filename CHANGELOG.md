@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.43] - 2027-01-01
+
+### Added
+- Prepare a bounded projection of each independently current retained question for the Executive subject contract, while holding an already adopted typed subject when its exact source reader is unavailable. The projection creates no human evidence, work, task or activation.
+
 ## [0.13.42] - 2027-01-01
 
 ### Fixed

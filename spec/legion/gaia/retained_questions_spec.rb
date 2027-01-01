@@ -205,6 +205,28 @@ RSpec.describe 'Retained GAIA questions' do
       expect(store.read(identity: person)).to eq(before)
     end
 
+    it 'projects each independently current question as a bounded Executive subject' do
+      second = wonder.merge(wonder_id: second_id, question: 'What changes the threshold?', score: 0.31,
+                            source_trace_ids: [])
+      accepted_tick(rows: [second], exchange: 'second')
+      state = store.read(identity: person)
+      partner = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: state[:contexts].first)
+
+      expect(partner.current_subjects).to eq([
+                                               { subject: source(wonder), question: wonder[:question], priority: 0.62 },
+                                               { subject: source(second), question: second[:question], priority: 0.31 }
+                                             ])
+    end
+
+    it 'holds an adopted question when its exact source reader is unavailable' do
+      state = store.read(identity: person)
+      context = state[:contexts].first.merge(pursuit: { goals: [{ subject: source(wonder) }] })
+      partner = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context)
+      allow(reader).to receive(:trace).and_return(success: false, found: false, reason: :storage_unavailable)
+
+      expect(partner.current_subjects).to be_nil
+    end
+
     it 'withholds wrong scope, removed sources and unavailable reads without exposing material' do
       trace[:content_payload][:context_key] = 'another-project'
       expect(current_question).to eq(status: :withheld, reason: :scope_mismatch)
