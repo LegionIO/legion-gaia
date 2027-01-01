@@ -7,6 +7,7 @@ require 'securerandom'
 require 'legion/apollo/helpers/gaia_state'
 require 'legion/extensions/agentic/affect/emotion/helpers/valence'
 require 'legion/extensions/agentic/defense/epistemic_vigilance'
+require 'legion/extensions/agentic/executive/volition/helpers/intention'
 require 'legion/extensions/agentic/memory/trace/storage'
 require 'legion/extensions/agentic/self/reflection/helpers/constants'
 require 'legion/extensions/agentic/self/tick_metrics'
@@ -146,11 +147,11 @@ module Legion
         },
         action_selection: lambda { |**ctx|
           { tick_results: ctx[:prior_results] || {},
-            cognitive_state: build_cognitive_state(
+            cognitive_state: executive_cognitive_state(
               prior_results: ctx[:prior_results] || {}, previous_reflection: ctx[:previous_reflection],
               signals: decision_signals(context: ctx)
             ),
-            bond_state: bond_state_from(ctx: ctx) }
+            bond_state: bond_state_from(ctx: ctx), include_sources: true }
         },
         working_memory_integration: ->(**ctx) { { prior_results: working_memory_inputs(context: ctx) } },
         memory_consolidation: ->(**) { { skip: true, status: :deferred, reason: :background_decay_actor } },
@@ -477,6 +478,7 @@ module Legion
       def apply_attended_signal!(state:, signal:, **)
         return unless signal.is_a?(Hash)
 
+        state[:curiosity].delete(:source)
         state[:curiosity].merge!(
           top_question: signal[:value] || signal[:content],
           top_domain: signal[:domain] || Array(signal[:tags]).first || :general
@@ -489,7 +491,12 @@ module Legion
         if selected_trace.is_a?(Hash)
           payload = Legion::Gaia::Correction.screened(payload: selected_trace[:content_payload], stored: true)
           content = payload.is_a?(Hash) ? payload.fetch(:corrected_constraint, payload[:content]) : payload
-          state[:curiosity][:top_question] = content if content.is_a?(String)
+          if content.is_a?(String)
+            state[:curiosity].delete(:source)
+            state[:curiosity][:top_question] = content
+            state[:curiosity][:top_domain] =
+              memory_domains(signals: [{ tags: selected_trace[:domain_tags] }]).first || :general
+          end
         end
         corrections = traces.count { |trace| Array(trace[:domain_tags]).map(&:to_s).include?('correction') }
         return unless corrections.positive?
@@ -503,12 +510,25 @@ module Legion
 
       def extract_curiosity_state(prior_results:, **)
         wmi = prior_results[:working_memory_integration] || {}
-        {
+        wonder = Array(wmi[:top_wonders]).first
+        state = {
           intensity: wmi[:curiosity_intensity] || 0.0,
           active_count: wmi[:active_count] || 0,
           top_question: wmi.dig(:top_wonders, 0, :question),
-          top_domain: :general
+          top_domain: wonder.is_a?(Hash) ? wonder.fetch(:domain, :general) : :general
         }
+        projection = Legion::Gaia::Mind::RetainedQuestion.project(wonder: wonder)
+        state[:source] = projection[:source] if projection
+        state
+      end
+
+      def executive_cognitive_state(prior_results:, **)
+        state = build_cognitive_state(prior_results: prior_results, **)
+        source = state.dig(:curiosity, :source)
+        unless Legion::Extensions::Agentic::Executive::Volition::Helpers::Intention.valid_source?(source: source)
+          state[:curiosity].delete(:source)
+        end
+        state
       end
 
       def extract_reflection_state(reflection:, **)

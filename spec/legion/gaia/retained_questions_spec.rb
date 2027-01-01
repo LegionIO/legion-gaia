@@ -1,0 +1,275 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+
+RSpec.describe 'Retained GAIA questions' do
+  include_context 'a migrated GAIA database'
+
+  let(:store) { Legion::Gaia::Mind::Store.new(database: db, agent_id: 'agent-a') }
+  let(:mind) { Legion::Gaia::Mind.new(store: store) }
+  let(:person) { 'reader-a' }
+  let(:first_id) { '6b043c86-ad2a-4124-9776-d7025537ab18' }
+  let(:second_id) { '418fc925-8637-45ce-a259-aa96557f5120' }
+  let(:wonder) do
+    { wonder_id: first_id, question: 'What makes this reset?', score: 0.62,
+      domain: :mechanisms, source_trace_ids: ['trace-17'] }
+  end
+
+  def source(row)
+    { kind: 'wonder', wonder_id: row[:wonder_id], domain: row[:domain].to_s,
+      source_trace_ids: row[:source_trace_ids] }
+  end
+
+  def accepted_tick(rows:, exchange: 'first', project: nil, runtime: mind, phase_status: :completed, **)
+    input = { identity: person, conversation_id: 'conversation', exchange_id: exchange,
+              content: 'An unrelated attended message.', project: project }
+    expect(runtime.observe(**input)).to include(recorded: true)
+    signal = input.slice(:identity, :conversation_id, :exchange_id).merge(
+      source_type: :human_direct, value: input[:content]
+    )
+    results = { working_memory_integration: { status: phase_status, meaningful: true, top_wonders: rows } }
+    runtime.complete_tick(**input.slice(:identity, :conversation_id, :exchange_id), signals: [signal], results: results)
+  end
+
+  def context(project: nil, runtime: store, **)
+    key = project ? runtime.digest(parts: ['project', project]) : 'global'
+    runtime.read(identity: person)[:contexts].find { |row| row[:key] == key }
+  end
+
+  def captured(row, event: 'first')
+    binding = source(row)
+    { source: binding, question: row[:question], score: row[:score],
+      captured_event: store.digest(parts: ['input', 'conversation', event]),
+      revision: store.digest(parts: ['retained_question', binding, row[:question]]) }
+  end
+
+  it 'captures every actual WMI row independently of attended wording and preserves it after reopening' do
+    second = wonder.merge(wonder_id: second_id, source_trace_ids: [], question: 'What changes the threshold?')
+    expect(accepted_tick(rows: [wonder, second])).to include(recorded: true)
+    expected = [captured(wonder), captured(second)]
+    expect(context[:retained_questions]).to eq(expected)
+    observations = store.read(identity: person)[:observations]
+    original = Legion::Data::Model::Local::Gaia::Observation.on(database: db).all
+
+    restarted = Legion::Gaia::Mind::Store.new(database: db, agent_id: 'agent-a')
+    expect(context(runtime: restarted)[:retained_questions]).to eq(expected)
+    expect(restarted.read(identity: person)[:observations]).to eq(observations)
+    expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).all).to eq(original)
+    expect(context).not_to have_key(:retained_question)
+  end
+
+  it 'keeps equal wording with independent origins and refuses conflicting reuse without changing the first source' do
+    second = wonder.merge(wonder_id: second_id)
+    accepted_tick(rows: [wonder, second])
+    original = context[:retained_questions]
+    changed = wonder.merge(source_trace_ids: ['another-trace'], score: 0.99)
+    accepted_tick(rows: [changed], exchange: 'second')
+    expect(context[:retained_questions]).to eq(original)
+    accepted_tick(rows: [wonder.merge(score: 0.99)], exchange: 'third')
+    expect(context[:retained_questions]).to eq(original)
+  end
+
+  it 'reports capacity per source and leaves the second question available to a later accepted opportunity' do
+    second = wonder.merge(wonder_id: second_id)
+    Legion::Settings.with_overlay(gaia: { knowledge: { memory_audit_limit: 1 } }) do
+      result = accepted_tick(rows: [wonder, second])
+      expect(result[:question_retention]).to include(retained: false, reason: :question_capacity,
+                                                     source: source(second))
+      expect(context[:retained_questions]).to eq([captured(wonder)])
+    end
+    accepted_tick(rows: [second], exchange: 'second')
+    expect(context[:retained_questions]).to eq([captured(wonder), captured(second, event: 'second')])
+  end
+
+  it 'does not capture legacy, malformed, failed, idle or unaccepted WMI observations' do
+    invalid = [wonder.except(:wonder_id), wonder.except(:domain), wonder.except(:source_trace_ids),
+               wonder.merge(question: ''), wonder.merge(score: Float::NAN),
+               wonder.merge(source_trace_ids: %w[trace-17 trace-17])]
+    accepted_tick(rows: invalid)
+    expect(context).not_to have_key(:retained_questions)
+    accepted_tick(rows: [wonder], exchange: 'failed', phase_status: :failed)
+    expect(context).not_to have_key(:retained_questions)
+    idle_results = { working_memory_integration: { top_wonders: [wonder] } }
+    expect(mind.complete_tick(identity: person, conversation_id: 'conversation', exchange_id: 'idle',
+                              signals: [], results: idle_results)).to be_nil
+    expect(context).not_to have_key(:retained_questions)
+  end
+
+  it 'reads the legacy singleton and normalizes it only inside the next accepted mutation' do
+    accepted_tick(rows: [wonder])
+    expected = captured(wonder)
+    store.update(identity: person) do |state|
+      row = state[:contexts].first
+      row[:retained_question] = row.delete(:retained_questions).first
+      { recorded: true }
+    end
+    expect(context[:retained_question]).to eq(expected)
+    expect(context).not_to have_key(:retained_questions)
+    accepted_tick(rows: [wonder], exchange: 'second')
+    expect(context[:retained_questions]).to eq([expected])
+    expect(context).not_to have_key(:retained_question)
+  end
+
+  it 'keeps rows readable under lower capacity and rejects malformed snapshots atomically' do
+    accepted_tick(rows: [wonder, wonder.merge(wonder_id: second_id)])
+    expected = context[:retained_questions]
+    Legion::Settings.with_overlay(gaia: { knowledge: { memory_audit_limit: 1 } }) do
+      expect(context[:retained_questions]).to eq(expected)
+    end
+    invalid = [expected + [expected.first], [{ **expected.first, revision: 'invalid' }]]
+    invalid.each do |rows|
+      expect do
+        store.update(identity: person, event: ['invalid', rows.to_s]) do |state|
+          state[:contexts].first[:retained_questions] = rows
+          { recorded: true }
+        end
+      end.to raise_error(Legion::Gaia::Mind::Store::InvalidUpdate)
+      expect(context[:retained_questions]).to eq(expected)
+    end
+    expect do
+      store.update(identity: person) do |state|
+        state[:contexts].first[:retained_question] = expected.first
+        { recorded: true }
+      end
+    end.to raise_error(Legion::Gaia::Mind::Store::InvalidUpdate)
+  end
+
+  describe 'current source reads' do
+    let(:registry) { double('existing scoped registry') }
+    let(:installation) { Struct.new(:firmware_loaded).new(true) }
+    let(:audit_runner) do
+      Class.new do
+        def initialize(rows)
+          @rows = rows
+        end
+
+        def retrieve_by_domain(domain_tag:, limit:, agent_id:, identity:, **)
+          rows = @rows.select do |row|
+            row[:partition_id] == agent_id && row[:domain_tags].include?(domain_tag) &&
+              row.dig(:content_payload, :identity) == identity
+          end
+          { success: true, traces: rows.first(limit) }
+        end
+
+        def retrieve_ranked(trace_ids:, agent_id:, identity:, **)
+          rows = @rows.select do |row|
+            trace_ids.include?(row[:trace_id]) && row[:partition_id] == agent_id &&
+              row.dig(:content_payload, :identity) == identity
+          end
+          { success: true, traces: rows }
+        end
+      end.new(%w[pressure temperature].map do |term|
+        { trace_id: term, partition_id: store.agent_id, domain_tags: ["owner:#{person}", 'mechanisms'],
+          content_payload: { identity: person, context_key: 'global',
+                             conversation_id: "prior-#{term}", content: term } }
+      end)
+    end
+    let(:reader) { double('scoped Memory trace reader') }
+    let(:trace) do
+      { trace_id: 'trace-17', partition_id: store.agent_id, domain_tags: ["partner:#{person}", 'mechanisms'],
+        content_payload: { identity: person, context_key: 'global', conversation_id: 'original',
+                           generation: store.partner_scope(identity: person),
+                           content: 'The latch resets on pressure.' } }
+    end
+
+    before do
+      accepted_tick(rows: [wonder])
+      allow(store).to receive(:current?).and_return(true)
+      allow(Legion::Gaia).to receive_messages(agent_id: store.agent_id, private_capability?: true)
+      allow(Legion::Gaia::BondRegistry).to receive(:all_bonds).and_return(
+        [{ identity: person, observation_generation: store.partner_scope(identity: person) }]
+      )
+      allow(Legion::Gaia::RunnerHost).to receive(:new).and_call_original
+      allow(Legion::Gaia::RunnerHost).to receive(:new).with(
+        runner_module: Legion::Extensions::Agentic::Memory::Trace::Runners::Traces, identity: person
+      ).and_return(reader)
+      allow(reader).to receive(:trace).with(trace_id: 'trace-17', agent_id: store.agent_id, identity: person)
+                                      .and_return(found: true, trace: trace)
+      allow(registry).to receive(:runner_instances_for).with(identity: person).and_return(Memory_Traces: audit_runner)
+    end
+
+    def current_question
+      state = store.read(identity: person)
+      partner = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: state[:contexts].first)
+      partner.current_question(source: source(wonder))
+    end
+
+    it 'uses the actual current source payload in one effective revision without copying it into the snapshot' do
+      before = store.read(identity: person)
+      current = current_question
+      expected = store.digest(parts: [captured(wonder)[:revision], [[trace[:trace_id], trace[:content_payload]]]])
+      expect(current).to include(status: :current, source: source(wonder), question: wonder[:question],
+                                 revision: expected, trace_ids: ['trace-17'], support: :known)
+      trace[:content_payload][:content] = 'The latch resets on temperature.'
+      expect(current_question[:revision]).not_to eq(expected)
+      expect(store.read(identity: person)).to eq(before)
+    end
+
+    it 'withholds wrong scope, removed sources and unavailable reads without exposing material' do
+      trace[:content_payload][:context_key] = 'another-project'
+      expect(current_question).to eq(status: :withheld, reason: :scope_mismatch)
+      allow(reader).to receive(:trace).and_return(found: false)
+      expect(current_question).to eq(status: :withheld, reason: :source_withdrawn)
+      allow(reader).to receive(:trace).and_return(success: false, found: false, reason: :storage_unavailable)
+      expect(current_question).to eq(status: :withheld, reason: :source_unavailable)
+    end
+
+    it 'refuses a different relationship generation without reading a trace' do
+      allow(Legion::Gaia::BondRegistry).to receive(:all_bonds).and_return(
+        [{ identity: person, observation_generation: 'f' * 64 }]
+      )
+      expect(reader).not_to receive(:trace)
+      expect(current_question).to eq(status: :withheld, reason: :scope_mismatch)
+    end
+
+    it 'reports exact current questions and unknown consequence without doing work or mutating the source' do
+      before = store.read(identity: person)
+      result = mind.report(identity: person)
+      expect(result[:questions]).to contain_exactly(
+        include(source: source(wonder), question: wonder[:question], support: :known,
+                considered: false, last_use: nil, consequence: :unknown)
+      )
+      expect(result[:question]).to eq(result[:questions].first)
+      expect(store.read(identity: person)).to eq(before)
+    end
+
+    it 'recalls with read and learn only, preserves the use on restart and reconsiders a changed source once' do
+      expect(Legion::LLM).not_to receive(:chat)
+      expect(Legion::Gaia::Settings.default_learning[:pursue_goals]).to be(true)
+      observations = store.read(identity: person)[:observations]
+      runtime = Legion::Gaia::Mind.new(store: store, registry: registry, installation: installation)
+      allow(store).to receive(:authorized?) { |capability:, **| %i[read learn].include?(capability) }
+      Legion::Settings.with_overlay(gaia: { learning: { pursue_goals: false } }) do
+        runtime.reconsider_owner(identity: person, context_key: 'global')
+        first = context[:retained_questions].first
+        expect(first.dig(:last_use, :trace_ids)).to eq(['pressure'])
+        marks = Legion::Data::Model::Local::Gaia::Observation.on(database: db).all
+        runtime.reconsider_owner(identity: person, context_key: 'global')
+        expect(Legion::Data::Model::Local::Gaia::Observation.on(database: db).all).to eq(marks)
+        expect(context).not_to have_key(:pursuit)
+
+        reopened = Legion::Gaia::Mind::Store.new(database: db, agent_id: store.agent_id)
+        allow(reopened).to receive(:current?).and_return(true)
+        expect(context(runtime: reopened)[:retained_questions].first[:last_use]).to eq(first[:last_use])
+        trace[:content_payload][:content] = 'The latch resets on temperature.'
+        restarted = Legion::Gaia::Mind.new(store: reopened, registry: registry, installation: installation)
+        restarted.reconsider_owner(identity: person, context_key: 'global')
+        expect(context(runtime: reopened)[:retained_questions].first.dig(:last_use, :trace_ids)).to eq(['temperature'])
+        expect(reopened.read(identity: person)[:observations]).to eq(observations)
+        expect(Legion::Settings[:gaia][:learning][:pursue_goals]).to be(false)
+      end
+    end
+
+    %i[read learn].each do |missing|
+      it "does not recall or persist a question use without #{missing}" do
+        before = store.read(identity: person)
+        runtime = Legion::Gaia::Mind.new(store: store, registry: registry, installation: installation)
+        allow(store).to receive(:authorized?) { |capability:, **| capability != missing }
+        expect(registry).not_to receive(:runner_instances_for)
+        runtime.reconsider_owner(identity: person, context_key: 'global')
+        reopened = Legion::Gaia::Mind::Store.new(database: db, agent_id: store.agent_id)
+        expect(reopened.read(identity: person)).to eq(before)
+      end
+    end
+  end
+end

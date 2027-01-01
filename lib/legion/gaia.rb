@@ -60,6 +60,7 @@ require 'legion/gaia/router'
 require 'legion/gaia/mind/interface'
 require 'legion/gaia/mind/dream_jobs'
 require 'legion/gaia/mind/bootstrap'
+require 'legion/gaia/lifecycle'
 
 module Legion
   module Gaia # rubocop:disable Metrics/ModuleLength
@@ -76,6 +77,7 @@ module Legion
       include Legion::Gaia::Mind::DreamJobs
       include Legion::Gaia::Mind::Bootstrap
       include Legion::Gaia::FeedbackRecovery
+      include Legion::Gaia::Lifecycle
 
       attr_reader :sensory_buffer, :registry, :channel_registry, :output_router, :session_store,
                   :router_bridge, :agent_bridge, :last_valences,
@@ -112,7 +114,7 @@ module Legion
         if router_mode?
           boot_router
         else
-          @current_source = current_source
+          @current_source = owner_source_callback(current_source: current_source)
           initialize_mind(agent_id)
           boot_agent
         end
@@ -121,7 +123,7 @@ module Legion
         @started = true
         Legion::Settings[:gaia][:connected] = true
         refresh_bootstrap unless router_mode?
-        bind_goal_operations(research: research) unless router_mode?
+        bind_owner_goal_operations(research: research) unless router_mode?
         bind_dream_operations unless router_mode?
         bind_growth_probe unless router_mode?
 
@@ -1056,7 +1058,7 @@ module Legion
         return unless idle && !identity_lifecycle_blocked?(identity: idle[:identity])
         return if dream_in_flight?(identity: idle[:identity], context_key: idle[:context_key])
 
-        mind.reconsider_owner(**idle.slice(:identity, :context_key)) if !goal_wake && goal_access?
+        mind.reconsider_owner(**idle.slice(:identity, :context_key)) if !goal_wake && question_access?
         context = idle.slice(:identity, :context_key).merge(conversation_id: nil, exchange_id: nil,
                                                             partner_observations: [])
         context[:dream] = idle_dream(**idle) if idle[:mode] == :dormant_active

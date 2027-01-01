@@ -134,7 +134,9 @@ module Legion
         selection_wait = nil
         partner = profile.partnership
         summary = profile.report(seeds: seeds)
-        summary.merge!(partner.report(check_sources: true) { |reason:, **| selection_wait = reason })
+        summary.merge!(partner.report(check_sources: true, include_questions: true) do |reason:, **|
+          selection_wait = reason
+        end)
         count = reference_count(scope: partner.reference_scope, owner: state[:owner])
         summary[:bootstrap] = { scope: :relationship, references: count, preferences: seeds.size }
         if conversation_id && @registry

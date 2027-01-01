@@ -4,6 +4,7 @@ require 'legion/logging/helper'
 require 'legion/gaia/mind/attention'
 require 'legion/gaia/mind/dream_review'
 require 'legion/gaia/mind/idle_schedule'
+require 'legion/gaia/mind/question_capture'
 require 'legion/gaia/settings'
 
 module Legion
@@ -11,6 +12,7 @@ module Legion
     class Mind
       module Observations
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::QuestionCapture
         include Legion::Gaia::Mind::Attention
         include Legion::Gaia::Mind::DreamReview
         include Legion::Gaia::Mind::IdleSchedule
@@ -102,29 +104,6 @@ module Legion
         end
 
         private
-
-        def learn_observation!(state:, turn:, human:, phases:, measurements:, idle_clock:)
-          profile = Legion::Gaia::Mind::Experience.new(store: @store, state: state, key: turn[:key])
-          # Recompute against the transaction's current baseline. Only a completed
-          # phase contributes drift history, and the event key commits it once.
-          if measurement(phases[:identity_entropy_check], :entropy)
-            profile.session.check_entropy(observations: measurements)
-          end
-          observed = profile.learn_tick(results: phases, measurements: measurements)
-          decision = profile.decide(task: turn[:domain], turn: turn)
-          # A delayed tick can still contribute measurements, but its
-          # conversation must not replace a newer contact in this project.
-          if profile.context.dig(:last_inputs, -1, :id) == turn[:input_id]
-            if idle_clock && !human[:private] && human[:context_key] == turn[:key]
-              remember_idle_clock!(state: state, context_key: turn[:key], clock: idle_clock,
-                                   conversation: turn[:conversation])
-            else
-              state.delete(:idle_schedule)
-            end
-          end
-          { recorded: true, observation_count: observed.dig(:identity, :observation_count),
-            decision: decision.slice(:focus, :method, :reason, :status, :task) }
-        end
 
         # Keep the approved agenda separate from the pursuit's criteria and
         # steps. Both preview and commit must build the same combined input.

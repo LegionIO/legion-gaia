@@ -510,6 +510,17 @@ counts of authorized references and typed preferences. `activity.dream` and
 `activity.work` show timing, status, waiting reasons and the last outcome.
 Dream status also includes the review count.
 
+The same owner report includes retained Curiosity `questions` when present. Each
+question keeps its original source and current support status across a restart.
+`considered` and `last_use` distinguish a completed local recall from an untouched
+question; consequence remains unknown. Withdrawn or unavailable source material
+is withheld. Reading the report starts no work.
+
+`gaia.learning.pursue_goals` defaults to `true`. Explicit `false`, disabled
+learning, owner restrictions and native containment remain effective. Local
+question recall needs existing read and learn authority; creating or advancing
+a goal still uses the native pursue checks.
+
 When work has no due time, the owner can distinguish two reasons for
 waiting in `activity.work`.
 

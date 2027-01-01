@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/logging/helper'
+require 'legion/gaia/mind/question_sources'
 
 module Legion
   module Gaia
@@ -9,6 +10,7 @@ module Legion
       # source bindings. Check only the requested work.
       module GoalSources
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::QuestionSources
         extend Legion::Logging::Helper
 
         # A failed citation check can explain a closed attempt without

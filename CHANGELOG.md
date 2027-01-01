@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.34] - 2026-12-31
+
+### Added
+- Retain actual Curiosity question identities, domains and support references in the accepted owner's bounded context, independently of attended wording.
+- Resolve retained sources through scoped current Memory reads and expose questions, uncertainty and actual local recall references through the existing Mind report.
+- Reconsider questions on existing eligible idle wakes with read and learn authority; preserve separate pursue checks for every goal operation and the existing true pursuit default, including explicit false.
+- Prepare dormant facade readiness, extension and checkpoint hooks with default research/source callbacks. Keep provider registration and the host lifecycle handoff unselected.
+
 ## [0.13.33] - 2026-12-31
 
 ### Changed

@@ -2,6 +2,7 @@
 
 require 'legion/logging/helper'
 require 'legion/gaia/settings'
+require 'legion/gaia/mind/question_reconsideration'
 
 module Legion
   module Gaia
@@ -10,10 +11,12 @@ module Legion
       # existing need, but cannot establish a need, consent or a human event.
       module Reconsideration
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::QuestionReconsideration
 
         def reconsider_owner(identity:, context_key:, **)
           state = @store.read(identity: identity)
           context = state&.fetch(:contexts)&.find { |row| row[:key] == context_key }
+          reconsider_questions(identity: identity, state: state, context: context) if context
           reconsider_context(identity, state, context) if context
         end
 

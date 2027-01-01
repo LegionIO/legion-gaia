@@ -127,15 +127,16 @@ module Legion
                                             reference_scope: reference_scope)
         end
 
-        def report(check_sources: false, **, &on_wait)
+        def report(check_sources: false, include_questions: false, **, &on_wait)
           evidence = knowledge
           records = @context[:pursuit] ? initiative.goals(on_wait:) : []
           records = screen_sources(records: records, requested: check_sources ? nil : [])
-          { concepts: mark_pending(evidence[:facts]), hypotheses: mark_pending(evidence[:hypotheses]),
-            pursuits: mark_pending(records), understanding: @context[:understanding],
-            selected_pursuit: records.find do |record|
-              record[:status] == 'active' && !initiative.paused?(goal: record)
-            end }
+          summary = { concepts: mark_pending(evidence[:facts]), hypotheses: mark_pending(evidence[:hypotheses]),
+                      pursuits: mark_pending(records), understanding: @context[:understanding],
+                      selected_pursuit: records.find do |record|
+                        record[:status] == 'active' && !initiative.paused?(goal: record)
+                      end }
+          include_questions ? summary.merge(question_fields) : summary
         end
 
         # Memory resolves competing values and applies its confidence and

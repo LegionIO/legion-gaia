@@ -17,6 +17,7 @@ require 'legion/gaia/mind/dream_review'
 require 'legion/gaia/mind/release_check'
 require 'legion/gaia/mind/preparation'
 require 'legion/gaia/mind/partnership'
+require 'legion/gaia/mind/retained_question'
 require 'legion/gaia/settings'
 
 module Legion
@@ -107,6 +108,7 @@ module Legion
           return false if context.key?(:agenda) && !context[:agenda].is_a?(Hash)
           return false if context.key?(:reference_epoch) && !digest_key?(context[:reference_epoch])
           return false unless valid_work_state?(context: context)
+          return false unless Legion::Gaia::Mind::RetainedQuestion.valid_context?(context: context, store: self)
 
           valid_records?(context: context)
         end
