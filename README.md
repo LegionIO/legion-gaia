@@ -540,7 +540,7 @@ and generated wording add no independent witness. The original occurrence is
 retained when the admitted metadata supplies a Time; otherwise it stays unknown.
 The ordinary JSON report exposes Memory's source references and revisions.
 
-Memory 0.2.27 or a compatible preserving reader must remain installed once this
+Memory 0.3.0 or a compatible preserving reader must remain installed once this
 writer has persisted schema2 evidence. The original receipt remains independent
 of the recent conversation window. A delayed result with a removed original
 marker or altered occurrence/speaker commits no learned state or new marker.

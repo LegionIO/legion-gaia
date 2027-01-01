@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.41] - 2027-01-01
+
+### Changed
+- Require published `lex-agentic-memory` 0.3.0 or newer, whose private-work contract preserves acknowledged callback writes instead of promising a rollback it does not own. Keep GAIA's existing SQLite binding and quarantine semantics unchanged.
+
 ## [0.13.40] - 2027-01-01
 
 ### Fixed

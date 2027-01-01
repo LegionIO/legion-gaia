@@ -253,7 +253,7 @@ RSpec.describe Legion::Gaia::Mind::Store do
     expect(mind.prepare_next).to be_nil
   end
 
-  it 'rolls back failed provider restoration before suspending that revision' do
+  it 'preserves an acknowledged provider write while suspending that revision' do
     row = record
     before = row.first
     result = store.prepare_next do |state|
@@ -262,7 +262,7 @@ RSpec.describe Legion::Gaia::Mind::Store do
       raise Legion::Gaia::Mind::Store::InvalidSnapshot, 'invalid provider state'
     end
     expect(result).to be_nil
-    expect(row.first).to eq(before.merge(pending: false))
+    expect(row.first).to eq(before.merge(pending: false, updated_at: 1))
   end
 
   it 'quarantines invalid executive snapshots and propagates unrelated argument errors' do
@@ -292,7 +292,7 @@ RSpec.describe Legion::Gaia::Mind::Store do
     expect { mind.report(identity: person) }.to raise_error(ArgumentError, 'unknown keyword')
   end
 
-  it 'preserves driver errors and rolls back application errors when finishing reserved work' do
+  it 'preserves acknowledged application writes while propagating driver errors when finishing reserved work' do
     row = record
     before = row.first
     state = store.read(identity: person)
@@ -303,13 +303,14 @@ RSpec.describe Legion::Gaia::Mind::Store do
         raise error
       end
     end.to raise_error(ArgumentError) { |raised| expect(raised).to equal(error) }
-    expect(row.first).to eq(before)
+    acknowledged = before.merge(updated_at: 1)
+    expect(row.first).to eq(acknowledged)
     expect do
       store.prepare_next do
         Legion::Data::Model::Local::Gaia::Installation.on(database: db).insert(slot: 1, agent_id: 'duplicate')
       end
     end.to raise_error(Sequel::UniqueConstraintViolation)
-    expect(row.first).to eq(before)
+    expect(row.first).to eq(acknowledged)
   end
 
   it 'keeps work pending and rolls back on transient failures' do
