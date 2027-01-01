@@ -32,6 +32,7 @@ gem 'rubocop-legion'
 group :test do
   gem 'legion-logging', '>= 1.5.19', require: false
   gem 'simplecov'
+  gem 'thor', require: false
   # Preview Ruby needs a SQLite extension compiled against its own ABI.
   gem 'sqlite3', '>= 2.0', force_ruby_platform: RUBY_VERSION.start_with?('4.1.') && RUBY_PATCHLEVEL.negative?
 end

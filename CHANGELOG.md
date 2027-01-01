@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.13.37] - 2027-01-01
+
+### Added
+- Package the existing GAIA Thor implementation at its owning library with unchanged commands, options and owner-client behavior.
+- Keep grouped and interactive command descriptors separate and dormant for the later Host handoff; refuse loading over its existing command owner.
+
 ## [0.13.36] - 2027-01-01
 
 ### Added

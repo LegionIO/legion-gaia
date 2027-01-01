@@ -2156,6 +2156,14 @@ between Apollo and supervision. It registers its routes with `Legion::API` and p
 bond state through [`legion-apollo`](https://github.com/LegionIO/legion-apollo) (the knowledge/memory
 store) when Apollo Local is available.
 
+The owning Thor implementation is packaged at `legion/gaia/cli`, with separate
+grouped and interactive descriptors. This entry stays unrequired and unmounted
+while the host owns the current commands. Host03 must retire its old autoload
+and both mounts, switch the chat dream client's explicit require, and provide
+native Interactive-root registration before selecting these descriptors.
+Loading over the original command owner refuses. Ordinary GAIA require starts
+no CLI, and the library has no `legionio` gem dependency.
+
 Sibling gems referenced above:
 
 - [`legion-apollo`](https://github.com/LegionIO/legion-apollo) — knowledge and memory store; GAIA hydrates trackers and the bond registry from it.
@@ -2166,6 +2174,9 @@ Sibling gems referenced above:
 
 The test bundle requires `legion-logging >= 1.5.19` so the privacy checks
 can inspect the arguments queued for asynchronous exception logging.
+CLI regressions use the immutable Host 1.9.93 source at `5f165b75` in
+`.ci-dependencies/legionio-cli`, supplied by the paired CI fixture maps.
+It supplies native shared CLI utilities only and is never a Bundler application dependency.
 
 ```bash
 bundle install
