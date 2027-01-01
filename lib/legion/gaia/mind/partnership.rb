@@ -27,11 +27,12 @@ module Legion
 
         public :current_subjects
 
-        def initialize(store:, state:, context:, references: nil, **)
+        def initialize(store:, state:, context:, references: nil, subjects: nil, **)
           @store = store
           @state = state
           @context = context
           @references = references
+          @subjects = subjects
           @scope = store.digest(parts: ['partnership', state[:generation], state[:owner], context[:key]])
         end
 
@@ -116,7 +117,7 @@ module Legion
         end
 
         def refresh(imprint:, **)
-          return unless @context[:knowledge]
+          return unless @context[:knowledge] || subject_projection&.any?
 
           selected = initiative.select_work(imprint: imprint)
           revision = eligibility_revision
@@ -200,6 +201,10 @@ module Legion
         end
 
         private
+
+        def subject_projection
+          @subject_projection ||= @subjects&.call
+        end
 
         def apply_feedback(goals, delivered, minimum, token)
           goals.each_with_index do |goal, index|

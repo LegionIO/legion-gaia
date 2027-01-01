@@ -102,12 +102,13 @@ module Legion
           end
         end
 
-        def initialize(store:, owner:, scope:, support:, knowledge:, **)
+        def initialize(store:, owner:, scope:, support:, knowledge:, subjects: nil, **)
           @store = store
           @owner = owner
           @scope = scope
           @support = support
           @knowledge = knowledge
+          @subjects = subjects
         end
 
         def choose(agent_id:, identity:, generation:, needs:, history:, imprint:, **)

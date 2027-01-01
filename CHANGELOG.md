@@ -4,6 +4,7 @@
 
 ### Added
 - Prepare a bounded projection of each independently current retained question for the Executive subject contract, while holding an already adopted typed subject when its exact source reader is unavailable. The projection creates no human evidence, work, task or activation.
+- Carry a supplied process-local projection through the existing Partnership, GoalContext and Executive Initiative constructors without performing source I/O in the owner transaction.
 
 ## [0.13.42] - 2027-01-01
 

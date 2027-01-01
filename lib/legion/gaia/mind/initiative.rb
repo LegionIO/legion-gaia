@@ -193,7 +193,7 @@ module Legion
         def goal_context
           @goal_context ||= Legion::Gaia::Mind::GoalContext.new(
             store: @store, owner: @state.fetch(:owner), scope: @scope,
-            support: method(:bootstrap_support), knowledge: method(:knowledge)
+            support: method(:bootstrap_support), knowledge: method(:knowledge), subjects: method(:subject_projection)
           )
         end
 
@@ -233,7 +233,8 @@ module Legion
             context: @context, scope: @scope, knowledge: method(:executive_knowledge),
             selector: method(:choose_supported_work),
             budget: Legion::Extensions::Agentic::Homeostasis::Metabolism::Helpers::IdleBudget.method(:idle_budget),
-            imprint: -> { Legion::Gaia::Mind::Experience.imprint_for(state: @state) }
+            imprint: -> { Legion::Gaia::Mind::Experience.imprint_for(state: @state) },
+            subjects: method(:subject_projection)
           )
         end
       end

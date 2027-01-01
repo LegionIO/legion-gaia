@@ -227,6 +227,28 @@ RSpec.describe 'Retained GAIA questions' do
       expect(partner.current_subjects).to be_nil
     end
 
+    it 'supplies one cached current-subject projection to Executive' do
+      state = store.read(identity: person)
+      subjects = [{ subject: source(wonder), question: wonder[:question], priority: wonder[:score] }]
+      calls = 0
+      partner = Legion::Gaia::Mind::Partnership.new(
+        store: store, state: state, context: state[:contexts].first,
+        subjects: -> { calls += 1; subjects }
+      )
+      captured = nil
+      executive = Legion::Extensions::Agentic::Executive::GoalManagement::Initiative
+      allow(executive).to receive(:new) do |**options|
+        captured = options.fetch(:subjects)
+        double('Executive initiative')
+      end
+
+      partner.send(:initiative)
+
+      expect(captured.call).to eq(subjects)
+      expect(captured.call).to eq(subjects)
+      expect(calls).to eq(1)
+    end
+
     it 'withholds wrong scope, removed sources and unavailable reads without exposing material' do
       trace[:content_payload][:context_key] = 'another-project'
       expect(current_question).to eq(status: :withheld, reason: :scope_mismatch)
