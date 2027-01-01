@@ -48,6 +48,7 @@ RSpec.describe Legion::Gaia, 'existing public callers' do
   end
 
   it 'retains named audit fields without confusing a separate event with request metadata' do
+    ledger = nil
     ledger = Legion::Gaia::AuditObserver.instance
     ledger.reset!
     ledger.process_event(event: { tools_used: [{ name: 'list' }], timestamp: Time.now.utc })
@@ -59,7 +60,7 @@ RSpec.describe Legion::Gaia, 'existing public callers' do
       .to include(observed: false, reason: :unattributed_identity)
     expect(ledger.tool_patterns.keys).to contain_exactly('list', 'compare', 'explain')
   ensure
-    ledger.reset!
+    ledger&.reset!
   end
 
   it 'preserves the original channel factories, frame translation, rendering and output buffer' do

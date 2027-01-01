@@ -165,6 +165,7 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
   end
 
   it 'keeps a newer exposure queued while one worker acknowledges a copied receipt' do
+    release = worker = nil
     entered = Queue.new
     release = Queue.new
     deliver_prompt(id: 'first')
@@ -186,7 +187,7 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     expect(seen).to eq(['next'])
     expect(described_class.exposure_pending?(identity: 'alice')).to be(false)
   ensure
-    release << true
+    release << true if release
     worker&.join(2)
   end
 
@@ -265,6 +266,7 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
   end
 
   it 'keeps erasure retryable while an older feedback write is still in flight' do
+    release = worker = nil
     entered = Queue.new
     release = Queue.new
     propose
@@ -293,7 +295,7 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
     expect(propose).to include(registered: false, reason: :identity_blocked)
     expect(described_class.status_for(identity: 'alice')).to include(erased: true, pending: 0, uncertain: 0)
   ensure
-    release << true
+    release << true if release
     worker&.join(2)
   end
 

@@ -9,6 +9,9 @@
 ### Changed
 - Let canonical LLM requests use eligible registered tools for GAIA interpretation and proactive replies.
 
+### Fixed
+- Guard interrupted spec cleanup and initialize conditional fixture values without changing runtime behavior.
+
 ## [0.13.38] - 2027-01-01
 
 ### Fixed

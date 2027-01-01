@@ -108,6 +108,7 @@ RSpec.describe Legion::Gaia, 'delivery links after a reviewed amendment' do
   end
 
   def during_rating
+    release = pending = nil
     entered = Queue.new
     release = Queue.new
     review[:pause] = lambda do |text|
@@ -123,7 +124,7 @@ RSpec.describe Legion::Gaia, 'delivery links after a reviewed amendment' do
     expect(pending.join(5)).to equal(pending)
     pending.value
   ensure
-    release << true
+    release << true if release
     pending&.join(5)
   end
 

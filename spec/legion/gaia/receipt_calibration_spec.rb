@@ -12,6 +12,7 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
   before { Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9) }
 
   def deliver(habit: false, host: false, &)
+    rule = nil
     if habit
       rule = Legion::Gaia::BehavioralSynapse.crystallize(identity: person, domain: 'tone',
                                                          directive: 'Be direct', origin: 'explicit')

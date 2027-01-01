@@ -83,6 +83,7 @@ RSpec.describe Legion::Gaia, '.shutdown' do
   end
 
   it 'leaves a failed deferred finalization retryable after the last heartbeat exits' do
+    release = worker = nil
     entered = Queue.new
     release = Queue.new
     described_class.boot(agent_id: 'agent-one')
@@ -107,7 +108,7 @@ RSpec.describe Legion::Gaia, '.shutdown' do
     expect(described_class.shutdown).to include(stopped: true)
     expect(persistence).to have_received(:flush_all).twice
   ensure
-    release << true
+    release << true if release
     worker&.join(2)
   end
 

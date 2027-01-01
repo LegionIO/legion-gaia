@@ -223,6 +223,7 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
   end
 
   it 'rechecks a writer admitted during the presence queries before acknowledging erasure' do
+    release = writer = nil
     entered = Queue.new
     release = Queue.new
     bonds.register(identity: 'shared', bond: :partner)
@@ -232,7 +233,6 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
 
       method.call(**args)
     end
-    writer = nil
     after_legacy_probe do
       writer = Thread.new { described_class.flush_tracker(tracker: Legion::Gaia::BondTracker, store: store) }
       expect(entered.pop(timeout: 3)).to be(true)
@@ -243,7 +243,7 @@ RSpec.describe Legion::Gaia::TrackerPersistence do
     release << true
     expect(writer.join(3)&.value).to be(true)
   ensure
-    release << true
+    release << true if release
     writer&.join(3)
   end
 

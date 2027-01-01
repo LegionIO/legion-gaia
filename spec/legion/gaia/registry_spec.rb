@@ -137,6 +137,7 @@ RSpec.describe Legion::Gaia::Registry do
   end
 
   it 'reads a published exchange while the scheduler is still checking the idle clock' do
+    resume = scheduler = nil
     entered = Queue.new
     resume = Queue.new
     host = double('tick host')
@@ -154,7 +155,7 @@ RSpec.describe Legion::Gaia::Registry do
     expect(registry.tick_result_for(**scope, exchange_id: 'one')).to eq(result)
     expect(scheduler).to be_alive
   ensure
-    resume << true
+    resume << true if resume
     scheduler&.value
   end
 
