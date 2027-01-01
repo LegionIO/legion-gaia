@@ -134,7 +134,8 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
         marker = message
         expect(fields).to include(conv_id: 'room', exchange_id: 'turn-1', channel: :teams, reason: :insight)
       end
-      expect(Legion::LLM).to receive(:chat).once.ordered do |message:, **|
+      expect(Legion::LLM).to receive(:chat).once.ordered do |messages:, **|
+        message = messages.last.fetch(:content)
         expect(message.bytesize).to be > message.length
         expect(marker).to start_with('action=gaia_llm_call source=legion-gaia operation=proactive_reply ' \
                                      "api=chat input_bytes=#{message.bytesize} ")
@@ -183,7 +184,7 @@ RSpec.describe Legion::Gaia::ProactiveDispatcher do
         rendered_content: 'Hello!', conversation_id: 'room', tenant_id: 'tenant'
       )
       expect(Legion::LLM).to have_received(:chat).once.with(
-        hash_including(debate: false, message: include('sample'))
+        hash_including(debate: false, messages: [include(content: include('sample'))])
       )
       expect(dispatcher.dispatches_today).to eq(1)
     end

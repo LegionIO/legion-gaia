@@ -111,8 +111,8 @@ RSpec.describe 'Prepared work and explicitly requested replies' do
     it 'composes only inside the operator call and uses normal priority for an ordinary reply' do
       contact(id: 'compose')
       gate.update_presence(identity: person, availability: 'Busy')
-      expect(dispatcher).to receive(:llm_connected?).once.and_return(true)
-      allow(dispatcher).to receive(:llm_chat) do
+      expect(Legion::LLM).to receive(:started?).once.and_return(true)
+      allow(Legion::LLM).to receive(:chat) do
         # Run the real heartbeat while composition is still in progress.
         # Neither this call nor later blocked ticks may compose again.
         expect(dispatcher.pending_buffer).to be_empty
@@ -122,19 +122,19 @@ RSpec.describe 'Prepared work and explicitly requested replies' do
       end
       request = directed(id: 'compose').except(:content).merge(trigger: { reason: :insight, content: 'summary' })
       expect(dispatcher.queue_intent(intent: request)).to include(queued: true)
-      expect(dispatcher).to have_received(:llm_chat).once
+      expect(Legion::LLM).to have_received(:chat).once
       3.times { Legion::Gaia.heartbeat }
       expect(dispatcher.pending_buffer.size).to eq(1)
       expect(gate.pending_count).to eq(0)
       gate.update_presence(identity: person, availability: 'Available')
       Legion::Gaia.heartbeat
       expect(adapter.deliveries).to eq([['workspace', 'original', 'completed reply']])
-      expect(dispatcher).to have_received(:llm_chat).once
+      expect(Legion::LLM).to have_received(:chat).once
       expect(dispatcher.dispatches_today).to eq(1)
     end
 
     it 'retains unbound manual proposals without generating or dispatching them on heartbeat' do
-      expect(dispatcher).not_to receive(:llm_chat)
+      expect(Legion::LLM).not_to receive(:chat)
       intent = { type: :proactive_outreach, trigger: { reason: :insight, content: 'sample' } }
       dispatcher.queue_intent(intent: intent)
       Legion::Gaia.heartbeat
