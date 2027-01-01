@@ -23,6 +23,11 @@ RSpec.describe Legion::Gaia, 'delivery links after a reviewed amendment' do
       input = Legion::JSON.load(messages.last.fetch(:content))
       { valid: true, data: reply(input: input) }
     end
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
+      expect(db.in_transaction?).to be(false)
+      input = Legion::JSON.load(messages.last.fetch(:content))
+      narration(text: Legion::JSON.dump(reply(input: input)))
+    end
   end
 
   def reply(input:, **)
@@ -49,18 +54,24 @@ RSpec.describe Legion::Gaia, 'delivery links after a reviewed amendment' do
     text = input.fetch(:human)
     return mixed_amendment(input:) if text == mixed
 
-    turn = { domain: 'general', topic: 'ceramic samples', cues: [], relevant_ids: [],
-             preferences: [], signals: [], concepts: [] }
+    turn = { domain: 'general', topic: 'ceramic samples', cues: [], relevant_ids: [], preferences: [], signals: [],
+             concepts: [], direction: { check: '', countercheck: '', evidence: '', ref: '' } }
     kind = [show, helpful, unhelpful].include?(text) ? 'goal' : 'need'
     ref = input[:prior].find { |row| row[:kind] == kind }&.fetch(:ref)
     return turn unless ref || text == need
 
-    return turn.merge(relevant_ids: [ref], work_request: { ref: ref, evidence: text }) if text == show
+    if text == show
+      return turn.except(:direction).merge(relevant_ids: [ref],
+                                           work_request: { ref: ref,
+                                                           evidence: text })
+    end
 
     action = { need => 'assert', repeat => 'correct', changed => 'correct', helpful => 'helpful',
                unhelpful => 'unhelpful', withdrawal => 'forget' }.fetch(text)
     claim = { kind: kind, scope: input[:project_context] ? 'project' : 'standing', action: action, ref: ref || '',
-              value: '', topic: '', cues: [], source: 'explicit', confidence: 0.97, evidence: text }
+              value: '', topic: '', cues: [], source: 'explicit', confidence: 0.97, evidence: text,
+              evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+              review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     claim.merge!(topic: turn[:topic], value: 'Worksheet for inspecting ceramic samples') if text == need
     if [need, repeat, changed].include?(text)
       criteria = text == changed ? ['Include kiln temperature'] : []

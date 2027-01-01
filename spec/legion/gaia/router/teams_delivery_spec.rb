@@ -37,6 +37,10 @@ RSpec.describe Legion::Gaia::Router::TeamsDelivery do
       input = Legion::JSON.load(messages.last.fetch(:content))
       { valid: true, data: interpretation(input) }
     end
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
+      input = Legion::JSON.load(messages.last.fetch(:content))
+      narration(text: Legion::JSON.dump(interpretation(input)))
+    end
     adapter.start
     registry.register(adapter: adapter)
     router.start
@@ -146,10 +150,12 @@ RSpec.describe Legion::Gaia::Router::TeamsDelivery do
   def send_feedback
     text = 'La lista de cañas del oboe no me ayudó.'
     goal = { kind: 'goal', scope: 'standing', topic: '', value: '', action: 'unhelpful', ref: 'p2',
-             source: 'explicit', confidence: 0.99, cues: [], evidence: text }
+             source: 'explicit', confidence: 0.99, cues: [], evidence: text,
+             evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+             review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     turns[:feedback] = { human: text, interpretation: {
       domain: 'general', topic: 'cañas del oboe', cues: ['oboe'], relevant_ids: ['p2'],
-      signals: [], preferences: [], concepts: [goal]
+      signals: [], preferences: [], concepts: [goal], direction: { check: '', countercheck: '', evidence: '', ref: '' }
     } }
     inbound(text: text, id: 'feedback', reply_to: 'teams-activity')
   end

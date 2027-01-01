@@ -23,7 +23,12 @@ RSpec.describe Legion::Gaia, 'learning from closed initiatives' do
       input = Legion::JSON.load(messages.last.fetch(:content))
       { valid: true, data: response(input: input) }
     end
-    allow(Legion::LLM).to receive(:chat) do |message:, **|
+    human_reply = lambda do |messages:, **|
+      expect(db.in_transaction?).to be(false)
+      input = Legion::JSON.load(messages.first.fetch(:content))
+      narration(text: Legion::JSON.dump(response(input: input)))
+    end
+    stub_gaia_chat(human_reply: human_reply) do |message:, **|
       expect(db.in_transaction?).to be(false)
       prompts << Legion::JSON.load(message)
       narration(text: "Antes del ensayo compararé el formato con la necesidad actual. Revisión #{prompts.size}.")
@@ -38,9 +43,11 @@ RSpec.describe Legion::Gaia, 'learning from closed initiatives' do
     title = topics.find { |name| human.include?("de #{name}.") }
     item = { kind: 'need', scope: 'standing', action: 'assert', topic: "#{title} ensayo",
              value: "Preparar las cañas del oboe para la orquesta de #{title}.", ref: '',
-             cues: ['oboe', 'orquesta', title], source: 'explicit', confidence: 0.98, evidence: human }
+             cues: ['oboe', 'orquesta', title], source: 'explicit', confidence: 0.98, evidence: human,
+             evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+             review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     { domain: 'general', topic: 'orquesta', cues: ['ensayo'], preferences: [], signals: [],
-      concepts: [item], relevant_ids: [] }
+      concepts: [item], relevant_ids: [], direction: { check: '', countercheck: '', evidence: '', ref: '' } }
   end
 
   def introduce(number, project: nil, **)

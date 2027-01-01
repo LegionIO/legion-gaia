@@ -24,10 +24,10 @@ RSpec.describe Legion::Gaia, 'reviewed human prose' do
       { success: true, status: :queued }
     end
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       input = Legion::JSON.load(messages.last.fetch(:content))
       calls << input
-      { valid: true, data: interpretation(input: input) }
+      narration(text: Legion::JSON.dump(interpretation(input: input)))
     end
   end
 
@@ -38,13 +38,16 @@ RSpec.describe Legion::Gaia, 'reviewed human prose' do
     end
 
     turn = { domain: task, topic: topic, cues: %w[release migration], relevant_ids: [],
-             preferences: [], signals: [], concepts: [] }
+             preferences: [], signals: [], concepts: [],
+             direction: { check: '', countercheck: '', evidence: '', ref: '' } }
     if human == question
       turn[:signals] << { kind: 'question', focus: 'rollback', domain: task, alternative: '',
                           scope: 'turn', evidence: human }
     elsif claim
       turn[:concepts] << { kind: 'need', topic: topic, value: claim, action: 'assert', scope: 'standing',
-                           ref: '', cues: turn[:cues], source: 'explicit', confidence: 0.93, evidence: human }
+                           ref: '', cues: turn[:cues], source: 'explicit', confidence: 0.93, evidence: human,
+                           evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                           review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     end
     turn
   end

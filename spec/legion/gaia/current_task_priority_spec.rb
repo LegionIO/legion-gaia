@@ -25,17 +25,19 @@ RSpec.describe Legion::Gaia, 'current task priorities' do
 
   def provide_review(quote: question, approved: true, domain: 'code_review', **)
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       input = Legion::JSON.load(messages.last.fetch(:content))
-      if input[:candidates]
-        votes = input[:candidates].map { |item| { ref: item.fetch(:ref), supported: approved } }
-        { valid: true, data: { checks: votes } }
-      else
-        signal = { kind: 'question', domain: domain, scope: 'turn', focus: 'tests', alternative: '', evidence: quote }
-        data = { domain: 'code_review', topic: '', cues: [], relevant_ids: [],
-                 preferences: [], signals: quote ? [signal] : [], concepts: [] }
-        { valid: true, data: data }
-      end
+      data = if input[:candidates]
+               votes = input[:candidates].map { |item| { ref: item.fetch(:ref), supported: approved } }
+               { checks: votes }
+             else
+               signal = { kind: 'question', domain: domain, scope: 'turn', focus: 'tests', alternative: '',
+                          evidence: quote }
+               { domain: 'code_review', topic: '', cues: [], relevant_ids: [], preferences: [],
+                 signals: quote ? [signal] : [], concepts: [],
+                 direction: { check: '', countercheck: '', evidence: '', ref: '' } }
+             end
+      narration(text: Legion::JSON.dump(data))
     end
   end
 

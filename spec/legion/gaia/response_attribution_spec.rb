@@ -90,17 +90,20 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
         { success: true, status: :queued }
       end
       allow(Legion::LLM).to receive(:started?).and_return(true)
-      allow(Legion::LLM).to receive(:structured) do |messages:, **|
+      allow(Legion::LLM).to receive(:chat) do |messages:, **|
         candidates = Legion::JSON.load(messages.first.fetch(:content))[:candidates]
-        next { valid: true, data: example.fetch(:interpretation) } unless candidates
+        unless candidates
+          turn = example.fetch(:interpretation).merge(direction: { check: '', countercheck: '', evidence: '', ref: '' })
+          next narration(text: Legion::JSON.dump(turn))
+        end
 
         checks = candidates.map do |item|
           evidence = example[:checks].find do |check|
             check.values_at(:group, :proposal) == item.values_at(:group, :proposal)
           end
-          { ref: item[:ref], supported: evidence && evidence[:supported] }
+          { ref: item[:ref], supported: evidence&.fetch(:supported, false) == true }
         end
-        { valid: true, data: { checks: checks } }
+        narration(text: Legion::JSON.dump(checks: checks))
       end
     end
 

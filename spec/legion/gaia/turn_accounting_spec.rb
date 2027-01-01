@@ -8,7 +8,8 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
   let(:events) { [] }
   let(:content) { 'What day is tomorrow?' }
   let(:empty) do
-    { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [] }
+    { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [],
+      direction: { check: '', countercheck: '', evidence: '', ref: '' } }
   end
   let(:metadata) do
     { stop: { reason: :end_turn }, output_limit: { requested_max_tokens: 32_768, effective_max_tokens: 4096 },
@@ -33,10 +34,18 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
     Legion::Gaia::Routes.ingest_data(receipt:, local_result: result)
   end
 
+  def chat_reply(data: nil, content: nil, stop: :end_turn, tokens: {}, routing: {})
+    Legion::LLM::Inference::Response.build(
+      request_id: 'service-request', conversation_id: 'service-conversation',
+      message: { role: :assistant, content: content || Legion::JSON.dump(data) },
+      stop: { reason: stop }, tokens:, routing:
+    )
+  end
+
   it 'does not enable thinking just because a budget is configured' do
-    expect(Legion::LLM).to receive(:structured).once do |thinking:, **|
+    expect(Legion::LLM).to receive(:chat).once do |thinking:, **|
       expect(thinking).to eq(enabled: false)
-      { valid: true, data: empty }
+      chat_reply(data: empty)
     end
     expect(observe(conversation_thinking_budget: 1024)).to include(interpreted: true)
     expect(events.first).to include('thinking=false', 'requested_thinking_budget=unset')
@@ -44,9 +53,9 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
 
   it 'leaves the provider budget unset unless the operator supplies one' do
     expect(Legion::Settings[:gaia][:learning][:conversation_thinking_budget]).to be_nil
-    expect(Legion::LLM).to receive(:structured).once do |thinking:, **|
+    expect(Legion::LLM).to receive(:chat).once do |thinking:, **|
       expect(thinking).to eq(enabled: true)
-      { valid: true, data: empty }
+      chat_reply(data: empty)
     end
     expect(observe(conversation_thinking: true)).to include(interpreted: true)
     expect(events.first).to include('thinking=true', 'requested_thinking_budget=unset')
@@ -54,13 +63,14 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
 
   it 'separates the host setting, the last submission, its returned bytes and its measured cache counters' do
     raw = Legion::JSON.dump(empty)
-    expect(Legion::LLM).to receive(:structured).once.and_return(valid: true, data: empty, raw:, metadata:)
+    expect(Legion::LLM).to receive(:chat).once.and_return(chat_reply(data: empty, tokens: metadata[:tokens]))
     result = observe
     expect(result).to include(observed: true, learned: false, interpreted: true, interpretation_status: :interpreted)
     expect(owner_receipt(result:)).to include(interpretation_status: :interpreted)
     expect(events.size).to eq(2)
     expect(events.first).to include("configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]}")
-    expect(events.last).to include('requested_max_tokens=32768', 'effective_max_tokens=4096', 'cache_read_tokens=120',
+    expect(events.last).to include('requested_max_tokens=unreported', 'effective_max_tokens=unreported',
+                                   'cache_read_tokens=120',
                                    'cache_write_tokens=0', "output_bytes=#{raw.bytesize}", 'thinking_tokens=8',
                                    'output_tokens=52', 'stop_reason=end_turn')
     expect(events.join).not_to include(content)
@@ -68,14 +78,13 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
   end
 
   it 'keeps absent limits and counters distinct from a reported zero on a truncated interpretation' do
-    reply = { valid: false, metadata: { stop: { reason: :max_tokens } } }
-    expect(Legion::LLM).to receive(:structured).once.and_return(reply)
+    expect(Legion::LLM).to receive(:chat).once.and_return(chat_reply(content: '{', stop: :max_tokens))
     result = observe
     expect(result).to include(observed: true, interpreted: false, interpretation_status: :offline)
     expect(owner_receipt(result:)).to include(interpretation_status: :offline)
     expect(events.last).to include('stop_reason=max_tokens', 'requested_max_tokens=unreported',
                                    'effective_max_tokens=unreported', 'cache_read_tokens=unreported',
-                                   'cache_write_tokens=unreported', 'output_bytes=unreported')
+                                   'cache_write_tokens=unreported', 'output_bytes=1')
   end
 
   context 'when the independent review fails' do
@@ -84,8 +93,9 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
     it 'distinguishes partial interpretation from a completed review' do
       preference = { domain: 'verbosity', value: 'concise', task: '', operation: 'set', scope: 'standing',
                      evidence: content }
-      expect(Legion::LLM).to receive(:structured).twice.and_return(
-        { valid: true, data: empty.merge(preferences: [preference]) }, { valid: false }
+      reading = empty.merge(preferences: [preference])
+      expect(Legion::LLM).to receive(:chat).twice.and_return(
+        chat_reply(data: reading), chat_reply(content: '{')
       )
       result = observe
       expect(result).to include(observed: true, interpreted: false, interpretation_status: :partial)
@@ -101,13 +111,14 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
         preferences = [{ domain: 'verbosity', value: 'concise', task: '', operation: 'set',
                          scope: 'standing', evidence: content }]
         expected_calls = stage == :review ? 2 : 1
-        expect(Legion::LLM).to receive(:structured).exactly(expected_calls).times do |messages:, thinking:, **options|
+        expect(Legion::LLM).to receive(:chat).exactly(expected_calls).times do |messages:, thinking:, **options|
           expect(thinking).to eq(enabled: true, budget: 1024)
           expect(options).not_to have_key(:max_tokens)
-          if stage == :review && !Legion::JSON.load(messages.last[:content])[:candidates]
-            { valid: true, data: empty.merge(preferences:) }
+          input = Legion::JSON.load(messages.last[:content])
+          if stage == :review && !input[:candidates]
+            chat_reply(data: empty.merge(preferences:))
           else
-            { valid: false, metadata: { stop: { reason: :max_tokens }, tokens: { thinking: 1000 } } }
+            chat_reply(content: '{', stop: :max_tokens, tokens: { thinking: 1000 })
           end
         end
         result = observe(conversation_thinking: true, conversation_thinking_budget: 1024)
@@ -123,7 +134,7 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
   end
 
   it 'reports disabled interpretation without claiming an attempted model call' do
-    expect(Legion::LLM).not_to receive(:structured)
+    expect(Legion::LLM).not_to receive(:chat)
     result = observe(understand: false)
     expect(result).to include(interpreted: false, interpretation_status: :disabled)
     expect(owner_receipt(result:)).to include(interpretation_status: :disabled)

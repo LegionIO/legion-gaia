@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.40] - 2027-01-01
+
+### Fixed
+- Route GAIA's human interpretation and independent review through public Legion LLM chat without requiring provider-native structured output. Require a compact Legion JSON response that matches the existing PartnerInsights or PartnerReview contract before any reader can learn from it; malformed, incomplete or extra output remains an honest invalid refusal.
+
 ## [0.13.39] - 2027-01-01
 
 ### Added

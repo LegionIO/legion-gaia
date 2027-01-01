@@ -166,11 +166,11 @@ RSpec.describe Legion::Gaia, 'owner onboarding and delivered questions' do
   context 'with ordinary interpretation and independent review' do
     before do
       allow(Legion::LLM).to receive(:started?).and_return(true)
-      allow(Legion::LLM).to receive(:structured) do |messages:, **|
+      allow(Legion::LLM).to receive(:chat) do |messages:, **|
         expect(db.in_transaction?).to be(false)
         input = Legion::JSON.load(messages.first.fetch(:content))
         requests << input
-        { valid: true, data: model_result(request: input) }
+        narration(text: Legion::JSON.dump(model_result(request: input)))
       end
     end
 
@@ -182,22 +182,30 @@ RSpec.describe Legion::Gaia, 'owner onboarding and delivered questions' do
       end
 
       text = request[:human]
-      return rehearsal.fetch(:interpretation) if text == rehearsal[:human]
+      if text == rehearsal[:human]
+        return rehearsal.fetch(:interpretation).merge(direction: { check: '', countercheck: '', evidence: '', ref: '' })
+      end
 
       base = { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [] }
       if text == need
         concept = { kind: 'need', scope: 'standing', action: 'assert', topic: 'irrigation calendar',
                     value: 'Seasonal orchard irrigation calendar', ref: '', cues: ['irrigation calendar'],
-                    source: 'explicit', confidence: 0.99, evidence: text }
-        return base.merge(topic: 'orchard', cues: ['orchard'], concepts: [concept])
+                    source: 'explicit', confidence: 0.99, evidence: text,
+                    evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                    review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
+        return base.merge(topic: 'orchard', cues: ['orchard'], concepts: [concept],
+                          direction: { check: '', countercheck: '', evidence: '', ref: '' })
       end
       if text == inventory
         concept = { kind: 'need', scope: 'standing', action: 'assert', topic: 'harvest inventory',
                     value: 'Seasonal orchard harvest inventory', ref: '', cues: ['harvest inventory'],
-                    source: 'explicit', confidence: 0.99, evidence: text }
+                    source: 'explicit', confidence: 0.99, evidence: text,
+                    evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                    review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
         refs = request.fetch(:prior).select { |row| row[:kind] == 'need' && row[:topic] == concept[:topic] }
         return base.merge(topic: 'orchard', cues: ['orchard'], concepts: [concept],
-                          relevant_ids: refs.map { |row| row[:ref] })
+                          relevant_ids: refs.map { |row| row[:ref] },
+                          direction: { check: '', countercheck: '', evidence: '', ref: '' })
       end
       return base unless answers.key?(text)
 

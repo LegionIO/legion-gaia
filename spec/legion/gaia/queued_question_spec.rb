@@ -40,12 +40,19 @@ RSpec.describe Legion::Gaia, 'a previously interpreted question during queued le
       calls << input
       { valid: true, data: input[:candidates] ? vote(input) : extract(input) }
     end
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
+      input = Legion::JSON.load(messages.last.fetch(:content))
+      calls << input
+      data = input[:candidates] ? vote(input) : extract(input)
+      narration(text: Legion::JSON.dump(data))
+    end
   end
 
   def extract(input)
     text = input[:human]
     prior = input[:prior].find { |row| row[:kind] == 'need' && row[:topic] == topic }
-    result = { domain: 'general', topic: topic, cues: [], preferences: [], signals: [], concepts: [], relevant_ids: [] }
+    result = { domain: 'general', topic: topic, cues: [], preferences: [], signals: [], concepts: [], relevant_ids: [],
+               direction: { check: '', countercheck: '', evidence: '', ref: '' } }
     if text == question && prior && nominate
       result[:relevant_ids] << prior[:ref]
     elsif text == source || ([change, withdrawal].include?(text) && prior)
@@ -53,7 +60,11 @@ RSpec.describe Legion::Gaia, 'a previously interpreted question during queued le
       value = { source => rule, change => replacement, withdrawal => '' }.fetch(text)
       result[:concepts] << { kind: 'need', action: action, topic: prior ? '' : topic, scope: 'standing', value: value,
                              source: 'explicit', ref: prior ? prior[:ref] : '', evidence: text,
-                             confidence: 0.96, cues: [] }
+                             confidence: 0.96, cues: [],
+                             evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '',
+                                                     references: [] },
+                             review_requirement: { kind: 'none', claim: '', evidence: '' },
+                             deliverable_requirement: [] }
     end
     result
   end
@@ -249,7 +260,9 @@ RSpec.describe Legion::Gaia, 'a previously interpreted question during queued le
         return result unless old && value
 
         claim = { kind: 'need', action: 'correct', scope: 'standing', topic: '', ref: old[:ref], source: 'explicit',
-                  confidence: 0.96, cues: [], evidence: input[:human], value: value }
+                  confidence: 0.96, cues: [], evidence: input[:human], value: value,
+                  evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                  review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
         result.merge(concepts: [claim])
       end
 

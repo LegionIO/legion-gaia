@@ -2,6 +2,8 @@
 
 require 'spec_helper'
 require 'tempfile'
+require 'legion/extensions/agentic/language/narrator'
+require 'legion/extensions/agentic/language/runners/dream'
 require 'legion/extensions/agentic/learning/outcome_listener/client'
 
 RSpec.describe Legion::Gaia::Mind::Conversation do
@@ -18,6 +20,57 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
   before do
     allow(Legion::LLM).to receive(:started?).and_return(true)
+    allow(Legion::LLM).to receive(:chat) do |messages:, system:, caller:, debate:, thinking: nil,
+                                           conversation_id: nil, **options|
+      expect(db.in_transaction?).to be(false)
+      client = "legion-gaia/#{Legion::Gaia::VERSION}"
+      expect(caller).to include(class: Legion::Gaia::Mind::Reasoning.name, client: client, user_agent: client)
+      expect(caller[:requested_by]).to include(type: :service, identity: 'gaia:mind', credential: :internal)
+      expect(debate).to be(false)
+      expect(options).not_to have_key(:tools)
+      expect(options).not_to have_key(:tool_choice)
+      expect(options).not_to have_key(:schema)
+      expect(options).not_to have_key(:response_format)
+      expect(options).not_to have_key(:max_tokens)
+      expect(system).to include('Return only one JSON object')
+      expect(messages).to contain_exactly(hash_including(role: :user))
+      input = Legion::JSON.load(messages.first.fetch(:content))
+      expect(conversation_id).to be_a(String)
+      expect(thinking).to eq(enabled: Legion::Settings[:gaia][:learning][:conversation_thinking])
+      requests << input
+      stage = input[:candidates] ? :review : :interpret
+      callbacks.delete(stage)&.call
+      result = model_result(input:, stage:)
+      schema = Legion::JSON.load(system.split("It must satisfy this schema:\n", 2).last)
+      # This fixture's ordinary model reply explicitly abstains from proposing
+      # a direction whenever the existing PartnerInsights contract offers it.
+      if schema[:required].include?('direction') && !result.key?(:direction)
+        result = result.merge(direction: { check: '', countercheck: '', evidence: '', ref: '' })
+      end
+      schema.fetch(:properties).each do |field, nested|
+        next unless schema[:required].include?(field.to_s) || result.key?(field.to_sym)
+
+        value = result[field.to_sym]
+        if field == :concepts && !Legion::Gaia::Mind::Reasoning.send(:partner_schema_valid?, schema: nested,
+                                                                                             value: value)
+          missing = nested.fetch(:items).fetch(:required).reject do |concept_field|
+            value.first.key?(concept_field.to_sym)
+          end
+          raise "invalid chat fixture concept_missing=#{missing.join(',')}" unless missing.empty?
+
+          nested.fetch(:items).fetch(:properties).each do |concept_field, concept_schema|
+            next unless value.first.key?(concept_field)
+            next if Legion::Gaia::Mind::Reasoning.send(:partner_schema_valid?, schema: concept_schema,
+                                                                               value: value.first[concept_field])
+
+            raise "invalid chat fixture concept_field=#{concept_field}"
+          end
+        end
+        valid = Legion::Gaia::Mind::Reasoning.send(:partner_schema_valid?, schema: nested, value: value)
+        raise "invalid chat fixture field=#{field}" unless valid
+      end
+      narration(text: Legion::JSON.dump(result))
+    end
     allow(Legion::LLM).to receive(:structured) do |messages:, system:, schema:, caller:, debate:,
                                                    include_metadata:, thinking: nil, conversation_id: nil, **options|
       expect(db.in_transaction?).to be(false)
@@ -60,7 +113,7 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expected = row.fetch(:checks, []).find do |check|
         check[:group] == candidate[:group] && check[:proposal] == candidate[:proposal]
       end
-      { ref: candidate[:ref], supported: expected && expected[:supported] }
+      { ref: candidate[:ref], supported: expected&.fetch(:supported, false) == true }
     end }
   end
 
@@ -85,7 +138,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       text = "I need an orchard calendar for #{subject} before the new season."
       need = { kind: 'need', action: 'assert', scope: 'standing', topic: 'orchard calendar',
                value: "Seasonal orchard calendar for #{subject}", ref: '', cues: ['orchard'],
-               source: 'explicit', confidence: 0.99, evidence: text }
+               source: 'explicit', confidence: 0.99, evidence: text,
+               evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+               review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
       reading = { domain: 'general', topic: 'orchard', cues: ['orchard'], relevant_ids: [],
                   preferences: [], signals: [], concepts: [need] }
       turns[name] = { human: text, interpretation: reading }
@@ -239,7 +294,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
 
   def add_reference_turn(key:, text:, action:, kind: 'goal', ref: 'p2', **)
     concept = { kind: kind, scope: 'standing', topic: '', value: '', action: action, ref: ref,
-                source: 'explicit', confidence: 0.99, cues: [], evidence: text }
+                source: 'explicit', confidence: 0.99, cues: [], evidence: text,
+                evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     turns[key] = { human: text, interpretation: {
       domain: 'general', topic: 'cañas del oboe', cues: ['oboe'], relevant_ids: [ref], signals: [],
       preferences: [], concepts: [concept]
@@ -1102,9 +1159,15 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(decision[:research]).to contain_exactly(include(tool: tool, sources: [include(id: 91)]))
       expect(Legion::JSON.dump(decision)).not_to include(notes)
       prompts = []
-      allow(Legion::LLM).to receive(:chat) do |message:, **|
-        prompts << Legion::JSON.load(message)
-        narration(text: '¿Sigue al día esa lista para el ensayo?')
+      allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, **|
+        if message
+          prompts << Legion::JSON.load(message)
+          next narration(text: '¿Sigue al día esa lista para el ensayo?')
+        end
+
+        input = Legion::JSON.load(messages.first.fetch(:content))
+        result = model_result(input:, stage: input[:candidates] ? :review : :interpret)
+        narration(text: Legion::JSON.dump(result))
       end
       Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
       expect(Legion::Gaia.heartbeat.dig(:results, :dream_narration)).to include(success: true)
@@ -1167,10 +1230,16 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
   it 'follows corroborated conversation evidence through planning, review and withdrawal' do
     teach
     prompts = []
-    allow(Legion::LLM).to receive(:chat) do |message:, caller:, **|
-      expect(caller[:mode]).to eq(:narrator)
-      prompts << Legion::JSON.load(message)
-      narration(text: "Anotación del ensayo número #{prompts.size}.")
+    allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, caller: nil, **|
+      if message
+        expect(caller[:mode]).to eq(:narrator)
+        prompts << Legion::JSON.load(message)
+        next narration(text: "Anotación del ensayo número #{prompts.size}.")
+      end
+
+      input = Legion::JSON.load(messages.first.fetch(:content))
+      result = model_result(input:, stage: input[:candidates] ? :review : :interpret)
+      narration(text: Legion::JSON.dump(result))
     end
     dream = lambda do
       Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
@@ -1336,11 +1405,11 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(events.map(&:first)).to eq(%i[debug unknown info unknown debug unknown info unknown])
       expect(events.map(&:last)).to all(include(conv_id: 'live-thread', exchange_id: 'live-turn'))
       expect(events[0][1]).to include('stage=interpretation', 'thinking=true', 'input_bytes=', http_turn[:content])
-      expect(events[1][1]).to include('action=gaia_llm_call source=legion-gaia operation=interpretation api=structured',
+      expect(events[1][1]).to include('action=gaia_llm_call source=legion-gaia operation=interpretation api=chat',
                                       "input_bytes=#{Legion::JSON.dump(requests.first).bytesize}", 'thinking=true')
       expect(events[3][1]).to include('action=gaia_llm_result', 'operation=interpretation', 'success=true')
       expect(events[4][1]).to include('stage=review', 'schema_bytes=')
-      expect(events[5][1]).to include('action=gaia_llm_call source=legion-gaia operation=review api=structured',
+      expect(events[5][1]).to include('action=gaia_llm_call source=legion-gaia operation=review api=chat',
                                       "configured_max_output_tokens=#{Legion::Settings[:llm][:max_output_tokens]}")
       expect(events[6][1]).to include('status=ok', 'duration_ms=')
       expect(events[7][1]).to include('action=gaia_llm_result', 'operation=review', 'success=true')
@@ -1950,15 +2019,17 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     allow(Legion::Settings).to receive(:[]).and_call_original
     allow(Legion::Settings).to receive(:[]).with(:llm).and_return(disabled)
     expect(Legion::LLM).not_to receive(:structured)
+    expect(Legion::LLM).not_to receive(:chat)
 
     submit(text: 'I prefer short answers.')
     expect(report[:preferences]).to include('verbosity' => 'concise')
     expect(report[:understanding]).to include(status: 'offline', fallback: 1)
   end
 
-  it 'rejects failed or malformed structured results before they become evidence' do
-    allow(Legion::LLM).to receive(:structured).and_return(
-      { valid: false, data: turns[:pattern][:interpretation] }, { valid: true, data: [] }, nil
+  it 'rejects failed or malformed chat text before it becomes evidence' do
+    allow(Legion::LLM).to receive(:chat).and_return(
+      narration(text: Legion::JSON.dump({ valid: false, data: turns[:pattern][:interpretation] })),
+      narration(text: Legion::JSON.dump([])), narration(text: nil)
     )
     3.times do |index|
       say(name: :pattern, id: "invalid-#{index}")
@@ -2080,7 +2151,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(memory.bind_maintenance!(boot: Legion::Gaia.memory_snapshot_scope)).to be(true)
       claim = { kind: 'need', topic: topic, value: 'Microsoft Teams readiness checklist for recurring meetings',
                 action: 'assert', scope: 'standing', ref: '', cues: %w[microsoft teams checklist], source: 'explicit',
-                confidence: 0.95, evidence: 'For each meeting, I need a short checklist to get Microsoft Teams ready.' }
+                confidence: 0.95, evidence: 'For each meeting, I need a short checklist to get Microsoft Teams ready.',
+                evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
       turns[:meeting] = { human: claim[:evidence], interpretation: {
         domain: 'general', topic: topic, cues: claim[:cues], relevant_ids: [],
         preferences: [], signals: [], concepts: [claim]
@@ -2163,7 +2236,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       needs = ['irrigation calendar', 'harvest inventory'].map do |topic|
         { kind: 'need', action: 'assert', scope: 'standing', topic: topic, value: "Seasonal orchard #{topic}",
           ref: '', cues: [topic], source: 'explicit', confidence: 0.99,
-          evidence: "I need a reliable #{topic} for the orchard every season." }
+          evidence: "I need a reliable #{topic} for the orchard every season.",
+          evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+          review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
       end
       turns[:orchard] = {
         human: needs.map { |need| need[:evidence] }.join(' '),

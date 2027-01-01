@@ -33,7 +33,13 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
       requests << input
       { valid: true, data: interpret(input: input) }
     end
-    allow(Legion::LLM).to receive(:chat) do |message:, **options|
+    human_reply = lambda do |messages:, **|
+      expect(db.in_transaction?).to be(false)
+      input = Legion::JSON.load(messages.first.fetch(:content))
+      requests << input
+      narration(text: Legion::JSON.dump(interpret(input: input)))
+    end
+    stub_gaia_chat(human_reply: human_reply) do |message:, **options|
       expect(db.in_transaction?).to be(false)
       dreams << [Legion::JSON.load(message), options]
       during_review.shift&.call
@@ -51,7 +57,8 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
     base = { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [] }
     if text == related
       refs = input.fetch(:prior).select { |row| row[:topic] == 'cañas del oboe' }.map { |row| row.fetch(:ref) }
-      return base.merge(topic: 'cañas del oboe', cues: ['orquesta', 'cañas del oboe'], relevant_ids: refs)
+      return base.merge(topic: 'cañas del oboe', cues: ['orquesta', 'cañas del oboe'], relevant_ids: refs,
+                        direction: { check: '', countercheck: '', evidence: '', ref: '' })
     end
     return base unless input[:clarification]
 
@@ -105,9 +112,11 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
     topic = 'partituras'
     item = { kind: 'opportunity', action: 'assert', source: 'inferred', scope: 'standing',
              ref: '', topic: topic, value: 'Revisar las partituras del ensayo.', confidence: confidence,
-             evidence: text, cues: [topic] }
+             evidence: text, cues: [topic],
+             evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+             review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     input = { domain: 'general', cues: [topic], topic: topic, signals: [], preferences: [], relevant_ids: [],
-              concepts: [item] }
+              concepts: [item], direction: { check: '', countercheck: '', evidence: '', ref: '' } }
     turns[:another] = { human: text, interpretation: input }
     submit(text: text, thread: 'scores', id: 'scores')
   end
@@ -119,9 +128,11 @@ RSpec.describe Legion::Gaia, 'learning from an unresolved observation' do
     before do
       item = { kind: 'preference', action: 'assert', source: 'explicit', scope: 'standing', ref: '',
                topic: 'cañas del oboe', value: 'Una lista para preparar las cañas del oboe.',
-               cues: ['orquesta', 'cañas del oboe'], confidence: confidence, evidence: statement }
+               cues: ['orquesta', 'cañas del oboe'], confidence: confidence, evidence: statement,
+               evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+               review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
       input = { domain: 'general', cues: item[:cues], topic: item[:topic], signals: [], preferences: [],
-                relevant_ids: [], concepts: [item] }
+                relevant_ids: [], concepts: [item], direction: { check: '', countercheck: '', evidence: '', ref: '' } }
       turns[:pattern] = { human: statement, interpretation: input }
     end
 

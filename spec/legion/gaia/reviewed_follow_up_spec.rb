@@ -29,9 +29,9 @@ RSpec.describe Legion::Gaia, 'reviewed follow-up questions' do
       { success: true, status: :queued }
     end
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       input = Legion::JSON.load(messages.first.fetch(:content))
-      { valid: true, data: interpretation(input: input) }
+      narration(text: Legion::JSON.dump(interpretation(input: input)))
     end
   end
 
@@ -46,7 +46,8 @@ RSpec.describe Legion::Gaia, 'reviewed follow-up questions' do
     domain = [question, rejected, temporary, neutral].include?(text) ? 'general' : task
     signal = { kind: 'question', domain: domain, focus: 'sources', alternative: '', scope: 'turn', evidence: text }
     signals = [question, literal, rejected, release_question, temporary].include?(text) ? [signal] : []
-    { domain: domain, topic: '', cues: [], relevant_ids: [], preferences: [], signals: signals, concepts: [] }
+    { domain: domain, topic: '', cues: [], relevant_ids: [], preferences: [], signals: signals, concepts: [],
+      direction: { check: '', countercheck: '', evidence: '', ref: '' } }
   end
 
   def observe(thread:, text:, id:, **metadata, &)

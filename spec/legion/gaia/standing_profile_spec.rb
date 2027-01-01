@@ -37,7 +37,7 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
     turns = Legion::JSON.load(File.read(File.expand_path('../../../examples/conversations/rehearsal.json',
                                                          __dir__))).fetch(:turns)
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       input = Legion::JSON.load(messages.first.fetch(:content))
       row = turns.values.find { |entry| entry[:human] == input[:human] }
       answer = if input[:candidates]
@@ -51,7 +51,7 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
                else
                  row.fetch(:interpretation)
                end
-      { valid: true, data: answer }
+      narration(text: Legion::JSON.dump(answer))
     end
     turns
   end
@@ -83,20 +83,20 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
       human = 'How can I verify a child task completed independently after a parent handoff?'
       calls = []
       allow(Legion::LLM).to receive(:started?).and_return(true)
-      allow(Legion::LLM).to receive(:structured) do |messages:, **|
+      allow(Legion::LLM).to receive(:chat) do |messages:, **|
         input = Legion::JSON.load(messages.last[:content])
         calls << input
         if input[:candidates]
           expect(input[:candidates]).to include(include(group: 'direction', proposal: include(check:)))
           votes = input[:candidates].map { |row| { ref: row[:ref], supported: true } }
-          next { valid: true, data: { checks: votes } }
+          next narration(text: Legion::JSON.dump(checks: votes))
         end
 
         question = { kind: 'question', domain: 'general', focus: 'verification', scope: 'turn', alternative: '',
                      evidence: human }
         proposal = { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], concepts: [],
                      signals: [question], direction: { check:, countercheck: '', ref: '', evidence: human } }
-        { valid: true, data: proposal }
+        narration(text: Legion::JSON.dump(proposal))
       end
       submit(text: human, id: 'parent')
       offer = advice(id: 'parent')
@@ -167,18 +167,21 @@ RSpec.describe Legion::Gaia::Mind::StandingProfile do
     value = 'Grabados con motivos botánicos'
     query = '¿Cuál es una buena muestra de grabados?'
     item = { kind: 'interest', topic: 'grabados', value: value, action: 'assert', scope: 'standing',
-             ref: '', cues: ['grabados'], source: 'explicit', confidence: 0.95, evidence: statement }
+             ref: '', cues: ['grabados'], source: 'explicit', confidence: 0.95, evidence: statement,
+             evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+             review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       input = Legion::JSON.load(messages.last.fetch(:content))
       data = if input[:candidates]
                { checks: input[:candidates].map { |row| { ref: row[:ref], supported: row[:evidence] == statement } } }
              else
                { domain: 'general', topic: 'grabados', cues: ['grabados'], preferences: [], signals: [],
                  relevant_ids: input[:human] == query ? input[:prior].map { |row| row[:ref] } : [],
-                 concepts: input[:human] == statement ? [item] : [] }
+                 concepts: input[:human] == statement ? [item] : [],
+                 direction: { check: '', countercheck: '', evidence: '', ref: '' } }
              end
-      { valid: true, data: data }
+      narration(text: Legion::JSON.dump(data))
     end
     submit(text: statement, id: 'opening')
     concept = report[:concepts].fetch(0)

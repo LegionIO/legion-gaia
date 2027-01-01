@@ -215,9 +215,11 @@ on a delivered work product can affect what belongs in this answer. GAIA
 checks those before replying. A reply link without matching dialogue or an
 available earlier answer also keeps the synchronous path.
 Standalone clients and direct ingestion keep their synchronous contract.
-GAIA uses the ordinary `Legion::LLM.structured` service path with tools and
-debate disabled. The provider handles the current answer using its own
-request settings. `gaia.learning.conversation_thinking` controls optional
+GAIA uses public `Legion::LLM.chat` for human interpretation and independent
+review, with normal eligible tools and debate disabled. GAIA locally parses and
+validates the compact JSON reply against the existing typed contract before it can
+be learned. The provider handles the current answer using its own request settings.
+`gaia.learning.conversation_thinking` controls optional
 thinking for interpretation and review only and defaults to `false`.
 
 With thinking enabled, `gaia.learning.conversation_thinking_budget` can
@@ -491,8 +493,8 @@ zeros. Missing counts show as `unreported`.
 `action=advise` records the profile size and which kinds of guidance were
 selected. A selection alone cannot establish delivery.
 At debug level, `action=interpret_turn` reports the execution path.
-`action=structured_request` shows the stage, input and byte counts.
-`action=structured_response` includes elapsed time, model and output size.
+`action=typed_request` shows the API, stage, input and byte counts.
+`action=typed_response` includes the API, elapsed time, model and output size.
 Learning reports queue and execution time. Check `action=apply_interpretation`
 for the commit outcome and `action=observe_turn` for the original contact.
 The service calls retain their own request IDs and usage.
@@ -1121,9 +1123,11 @@ with API authentication off, LegionIO uses the named human running the process.
 On authenticated servers the host scopes the owner to the login. GAIA uses the
 same owner for conversation and personal routes. A name in the request body
 cannot select another person's history. GAIA calls
-`Legion::LLM.structured` as the `gaia:mind` service to interpret the person's words,
-review consequential changes and work on goals. A versioned client and caller class
-identify the request. The service profile skips advisory review, and `debate: false`
+public `Legion::LLM.chat` as the `gaia:mind` service to interpret the person's words
+and review consequential changes; goal work retains its existing typed path. GAIA
+requires the chat reply to parse as Legion JSON and match the existing contract before
+it can be learned. A versioned client and caller class identify the request. The service
+profile skips advisory review, and `debate: false`
 prevents nested debate. The deterministic Gut check can still run on draft statistics.
 Standard LLM routing, auditing and metering apply. The selected provider and configured audit destinations may receive
 the turn and relevant context. When Legion LLM is stopped or disabled, the offline

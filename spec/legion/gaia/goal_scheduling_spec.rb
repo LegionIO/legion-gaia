@@ -22,11 +22,14 @@ RSpec.describe Legion::Gaia, 'idle goal scheduling' do
     text = 'I need a weekly checklist for comparing the quality of pottery samples.'
     claim = { kind: 'need', action: 'assert', scope: 'standing', topic: 'pottery samples',
               value: 'Check the quality of pottery samples each week.', source: 'explicit', confidence: 1.0,
-              cues: ['pottery samples'], ref: '', evidence: text }
+              cues: ['pottery samples'], ref: '', evidence: text,
+              evidence_requirement: { source_phrase: '', coverage: 'none', references: [], evidence: '' },
+              review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     data = { domain: 'general', topic: 'pottery samples', cues: ['pottery samples'], relevant_ids: [],
-             signals: [], preferences: [], concepts: [claim] }
+             signals: [], preferences: [], concepts: [claim],
+             direction: { check: '', countercheck: '', evidence: '', ref: '' } }
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    expect(Legion::LLM).to receive(:structured).once.and_return(valid: true, data: data)
+    expect(Legion::LLM).to receive(:chat).once.and_return(narration(text: Legion::JSON.dump(data)))
     submit(text: text)
     expect(report[:selected_pursuit]).to include(stage: 'plan', attempts: 0)
   end

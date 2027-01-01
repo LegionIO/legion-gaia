@@ -178,8 +178,8 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
       it "rechecks an old delivery after restart with #{kind}" do
         allow(Legion::LLM).to receive(:started?).and_return(true)
         neutral = { domain: 'general', topic: '', cues: [], preferences: [], signals: [], concepts: [],
-                    relevant_ids: [] }
-        allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: neutral)
+                    relevant_ids: [], direction: { check: '', countercheck: '', evidence: '', ref: '' } }
+        allow(Legion::LLM).to receive(:chat).and_return(narration(text: Legion::JSON.dump(neutral)))
         deliver(habit: true, host: true)
         restart
         question = kind == :changed_prompt ? 'Which shop?' : opening
@@ -204,8 +204,8 @@ RSpec.describe Legion::Gaia, 'calibration from a confirmed reply' do
       it "does not grade a verified assistant sentence repeated as #{comment.inspect}" do
         allow(Legion::LLM).to receive(:started?).and_return(true)
         neutral = { domain: 'general', topic: '', cues: [], preferences: [], signals: [], concepts: [],
-                    relevant_ids: [] }
-        allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: neutral)
+                    relevant_ids: [], direction: { check: '', countercheck: '', evidence: '', ref: '' } }
+        allow(Legion::LLM).to receive(:chat).and_return(narration(text: Legion::JSON.dump(neutral)))
         deliver(habit: true)
         requested = false
         result = react(text: comment, event_key: 'b' * 64) do |**|

@@ -48,6 +48,12 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
       stages << (input[:stage] || 'human')
       { valid: true, data: answer(input:) }
     end
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
+      expect(db.in_transaction?).to be(false)
+      input = Legion::JSON.load(messages.last.fetch(:content))
+      stages << 'human'
+      narration(text: Legion::JSON.dump(answer(input:)))
+    end
   end
 
   def bind_host(reader: method(:current), **)
@@ -134,24 +140,39 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
     requests << input
     turn = { domain: 'general', topic:, cues: %w[rehearsal audience], relevant_ids: [],
              preferences: [], signals: [], concepts: [] }
-    if [human, updated].include?(input[:human])
-      source = input[:human] == updated ? requirement.merge(references: ['revised.md']) : requirement
-      turn[:concepts] << {
-        kind: 'need', topic:, value: 'Audience arrival checklist for each rehearsal',
-        action: 'assert', scope: 'standing', ref: '', cues: turn[:cues], source: 'explicit', confidence: 0.95,
-        evidence: need, evidence_requirement: source.merge(evidence: question)
-      }
-    elsif input[:human] == withdrawal
-      turn[:relevant_ids] = ['p1']
-      turn[:concepts] << { kind: 'need', topic: '', value: '', action: 'forget', ref: 'p1', scope: 'standing',
-                           cues: [], source: 'explicit', confidence: 0.99, evidence: withdrawal }
-    elsif input[:human] == rating
+    case input[:human]
+    when human, updated then source_turn(input:, turn:)
+    when withdrawal then withdrawal_turn(turn:)
+    when rating
       link_rating(input:, turn:)
-    elsif input[:human] == request
+      turn[:direction] = { check: '', countercheck: '', evidence: '', ref: '' }
+    when request
       turn[:relevant_ids] = %w[p1 p2]
       turn[:work_request] = { ref: work_ref, evidence: request }
     end
     turn
+  end
+
+  def source_turn(input:, turn:)
+    source = input[:human] == updated ? requirement.merge(references: ['revised.md']) : requirement
+    coverage = { 'item' => 'each_item', 'work' => 'whole_work', 'none' => 'none' }.fetch(source.fetch(:scope))
+    turn[:concepts] << {
+      kind: 'need', topic:, value: 'Audience arrival checklist for each rehearsal',
+      action: 'assert', scope: 'standing', ref: '', cues: turn[:cues], source: 'explicit', confidence: 0.95,
+      evidence: need, evidence_requirement: { source_phrase: source.fetch(:source), coverage: coverage,
+                                              references: source.fetch(:references), evidence: question },
+      review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: []
+    }
+    turn[:direction] = { check: '', countercheck: '', evidence: '', ref: '' }
+  end
+
+  def withdrawal_turn(turn:)
+    turn[:relevant_ids] = ['p1']
+    turn[:concepts] << { kind: 'need', topic: '', value: '', action: 'forget', ref: 'p1', scope: 'standing',
+                         cues: [], source: 'explicit', confidence: 0.99, evidence: withdrawal,
+                         evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                         review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
+    turn[:direction] = { check: '', countercheck: '', evidence: '', ref: '' }
   end
 
   def candidate_checks(input:)
@@ -165,7 +186,9 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
     ref = input[:prior].find { |row| row[:kind] == 'goal' }.fetch(:ref)
     turn[:relevant_ids] = [ref]
     turn[:concepts] << { kind: 'goal', topic: '', value: '', action: 'helpful', ref:, scope: 'standing',
-                         cues: [], source: 'explicit', confidence: 0.99, evidence: rating }
+                         cues: [], source: 'explicit', confidence: 0.99, evidence: rating,
+                         evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                         review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
   end
 
   def goal
@@ -641,7 +664,9 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
         end
 
         pending = { kind: 'need', topic: '', value: '', action: 'correct', scope: 'standing', ref: 'p1',
-                    cues: [], source: 'explicit', confidence: 0.95 }
+                    cues: [], source: 'explicit', confidence: 0.95, evidence: '',
+                    evidence_requirement: { source_phrase: '', coverage: 'none', references: [], evidence: '' },
+                    review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
         rows = if [need, other_need].include?(text)
                  subject = text == need ? topic : 'concert'
                  [pending.merge(topic: subject, value: "Audience arrival checklist for each #{subject}",
@@ -650,16 +675,19 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
                  corrections(input:, pending:)
                end
         refs = rows.filter_map { |row| row[:ref] unless row[:ref].empty? }
-        { domain: 'general', topic: '', cues: [], preferences: [], signals: [], relevant_ids: refs, concepts: rows }
+        { domain: 'general', topic: '', cues: [], preferences: [], signals: [], relevant_ids: refs, concepts: rows,
+          direction: { check: '', countercheck: '', evidence: '', ref: '' } }
       end
 
       def corrections(input:, pending:)
         text = input[:human]
         needs = input[:prior].select { |row| row[:kind] == 'need' }.to_h { |row| [row[:topic], row[:ref]] }
         rows = []
+        source_requirement = { source_phrase: requirement.fetch(:source), coverage: 'each_item',
+                               references: requirement.fetch(:references), evidence: source_question }
         if text.include?(sources)
           rows << pending.merge(ref: needs.fetch(topic), evidence: source_question,
-                                evidence_requirement: requirement.merge(evidence: source_question))
+                                evidence_requirement: source_requirement)
         end
         return rows if text == sources
 
@@ -667,7 +695,7 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
         check = challenge.sub(topic, name)
         rows << pending.merge(ref: needs.fetch(name), evidence: check,
                               review_requirement: constraint.merge(claim: claim.sub(topic, name), evidence: check),
-                              deliverable_requirement: product.merge(evidence: format_request.sub(topic, name)))
+                              deliverable_requirement: [product.merge(evidence: format_request.sub(topic, name))])
       end
 
       def answer(input:, **)
@@ -940,8 +968,10 @@ RSpec.describe Legion::Gaia, 'source requirements for an owner’s goal' do
               preferences: [], signals: [], concepts: [
                 { kind: 'need', action: 'assert', scope: 'standing', topic: 'orchard calendar',
                   value: 'Seasonal orchard calendar for spring irrigation', ref: '', cues: ['orchard'],
-                  source: 'explicit', confidence: 0.99, evidence: text }
-              ] }
+                  source: 'explicit', confidence: 0.99, evidence: text,
+                  evidence_requirement: { source_phrase: '', coverage: 'none', references: [], evidence: '' },
+                  review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
+              ], direction: { check: '', countercheck: '', evidence: '', ref: '' } }
           end
           checks.clear
           submit(text: text, thread: 'orchard', id: 'orchard-need')

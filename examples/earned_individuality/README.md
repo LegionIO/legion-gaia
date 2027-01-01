@@ -68,9 +68,11 @@ gaia:
     ask_for_confirmation: false
 ```
 
-GAIA calls `Legion::LLM.structured` as the `gaia:mind` service. Enable and start
-Legion LLM and configure a chat offering that supports structured output. The normal
-router selects the provider. Its routing, retry, audit and metering policies apply.
+GAIA calls public `Legion::LLM.chat` as the `gaia:mind` service for human
+interpretation and independent review. Enable and start Legion LLM with an ordinary
+eligible chat offering. GAIA asks for compact JSON in its system prompt and validates
+the existing typed contract locally; malformed or out-of-contract text is refused.
+The normal router selects the provider. Its routing, retry, audit and metering policies apply.
 The selected provider can receive the person's words, relevant prior observations
 and draft work. Audit records can include that content under the configured capture
 policy. Set `gaia.learning.understand_conversations` to `false` to keep conversation
@@ -80,7 +82,7 @@ In this standalone example an eligible turn can make one interpretation call
 and a second review call before answering. A running host with Learning
 registered hands ordinary unlinked API turns to the local Learning runner.
 See [conversation learning](../../README.md#conversation-learning-and-latency).
-GAIA requests `tool_choice: none`. If Legion LLM is stopped or disabled, GAIA
+GAIA leaves normal eligible tools available. If Legion LLM is stopped or disabled, GAIA
 uses the offline parser and leaves model work pending. A missing review cannot
 approve a typed edit or a withdrawal.
 The owner report distinguishes `interpreted`, `partial`, `offline` and `ineligible`.

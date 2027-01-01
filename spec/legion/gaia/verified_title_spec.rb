@@ -18,6 +18,12 @@ RSpec.describe Legion::Gaia, 'retrieval by prepared title' do
       inputs << input
       { valid: true, data: answer(input:) }
     end
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
+      expect(db.in_transaction?).to be(false)
+      input = Legion::JSON.load(messages.last[:content])
+      inputs << input
+      narration(text: Legion::JSON.dump(answer(input:)))
+    end
   end
 
   def need(topic)
@@ -49,7 +55,10 @@ RSpec.describe Legion::Gaia, 'retrieval by prepared title' do
     if topic
       turn[:concepts] << { kind: 'need', topic:, value: "Audience arrival checklist for each #{topic}",
                            action: 'assert', scope: 'standing', ref: '', cues: [topic, 'audience'],
-                           source: 'explicit', confidence: 0.95, evidence: text }
+                           source: 'explicit', confidence: 0.95, evidence: text,
+                           evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                           review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
+      turn[:direction] = { check: '', countercheck: '', evidence: '', ref: '' }
     else
       match = Array(prior).find { |row| row[:kind] == 'goal' }
       ref = match ? match[:ref] : 'p2'

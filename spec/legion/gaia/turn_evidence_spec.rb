@@ -14,7 +14,8 @@ RSpec.describe Legion::Gaia, 'evidence shared by literal and reviewed readings' 
   let(:approved) { true }
   let(:proposal) do
     signal = { kind: 'friction', domain: task, focus: 'rollback', alternative: '', scope: 'standing', evidence: human }
-    { domain: task, topic: '', cues: [], relevant_ids: [], preferences: [], signals: [signal], concepts: [] }
+    { domain: task, topic: '', cues: [], relevant_ids: [], preferences: [], signals: [signal], concepts: [],
+      direction: { check: '', countercheck: '', evidence: '', ref: '' } }
   end
 
   before do
@@ -25,15 +26,15 @@ RSpec.describe Legion::Gaia, 'evidence shared by literal and reviewed readings' 
       { success: true, status: :queued }
     end
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       input = Legion::JSON.load(messages.first.fetch(:content))
-      next { valid: true, data: proposal } unless input.key?(:candidates)
+      next narration(text: Legion::JSON.dump(proposal)) unless input.key?(:candidates)
 
       checks = input.fetch(:candidates).map do |candidate|
         reviews << candidate.fetch(:proposal)
         { ref: candidate.fetch(:ref), supported: approved }
       end
-      { valid: true, data: { checks: checks } }
+      narration(text: Legion::JSON.dump(checks: checks))
     end
   end
 

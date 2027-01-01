@@ -16,12 +16,30 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
       input: { stage: 'research', observations: ['The vessel fired at 1050 °C.'] }, history: exchange, max_tokens: 384 }
   end
   let(:calls) { [] }
+  let(:chat_calls) { [] }
+
+  def chat_response(data: nil, content: nil)
+    Legion::LLM::Inference::Response.build(
+      request_id: 'chat-request', conversation_id: 'chat-conversation',
+      message: { role: :assistant, content: content || Legion::JSON.dump(data) },
+      routing: { provider: :fixture, instance: 'ordinary', model: 'chat' }, tokens: {}, stop: { reason: :end_turn }
+    )
+  end
+
+  def chat_schema
+    { type: 'object', properties: { operation: { type: 'string' } }, required: ['operation'],
+      additionalProperties: false }
+  end
 
   before do
     allow(Legion::LLM).to receive(:started?).and_return(true)
     allow(Legion::LLM).to receive(:structured) do |**args|
       calls << args
       { valid: true, data: { operation: 'finish' } }
+    end
+    allow(Legion::LLM).to receive(:chat) do |**args|
+      chat_calls << args
+      chat_response(data: { operation: 'finish' })
     end
   end
 
@@ -48,11 +66,13 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
   it 'keeps previous research out of independent verification and human interpretation' do
     reviewed = request.merge(input: { stage: 'verify' })
     described_class.ask(request: reviewed)
-    described_class.ask(request: request, stage: :interpretation, conversation_id: 'human')
-    described_class.ask(request: request, stage: :review, conversation_id: 'human')
-    expect(calls.map { |call| call[:conversation_id] }).to eq([nil, 'human', 'human'])
-    expect(calls.map { |call| call[:messages].size }).to eq([1, 1, 1])
-    calls.each do |call|
+    described_class.ask(request: request.merge(schema: chat_schema), stage: :interpretation, conversation_id: 'human')
+    described_class.ask(request: request.merge(schema: chat_schema), stage: :review, conversation_id: 'human')
+    expect(calls.map { |call| call[:conversation_id] }).to eq([nil])
+    expect(calls.map { |call| call[:messages].size }).to eq([1])
+    expect(chat_calls.map { |call| call[:conversation_id] }).to eq(%w[human human])
+    expect(chat_calls.map { |call| call[:messages].size }).to eq([1, 1])
+    (calls + chat_calls).each do |call|
       expect(call).not_to have_key(:tool_choice)
       expect(call).not_to have_key(:tools)
       expect(call).not_to have_key(:max_tokens)
@@ -63,15 +83,59 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
     policy = { learning: { conversation_thinking: true, conversation_thinking_budget: 333 } }
     Legion::Settings.with_overlay(gaia: policy) do
       %i[interpretation review].each do |stage|
-        described_class.ask(request:, stage:, conversation_id: 'human')
+        described_class.ask(request: request.merge(schema: chat_schema), stage:, conversation_id: 'human')
       end
       described_class.ask(request:)
       %w[plan work verify].each { |stage| described_class.ask(request: request.merge(input: { stage: })) }
     end
-    expect(calls.first(2)).to all(include(thinking: { enabled: true, budget: 333 }))
-    calls.first(2).each { |call| expect(call).not_to have_key(:max_tokens) }
-    expect(calls[2]).to include(thinking: { enabled: false }, max_tokens: 384)
+    expect(chat_calls).to all(include(thinking: { enabled: true, budget: 333 }))
+    chat_calls.each { |call| expect(call).not_to have_key(:max_tokens) }
+    expect(calls.first).to include(thinking: { enabled: false }, max_tokens: 384)
     calls.last(3).each { |call| expect(call).not_to have_key(:thinking) }
+  end
+
+  it 'uses ordinary chat for typed human stages and locally refuses malformed or out-of-contract text' do
+    typed = request.merge(schema: chat_schema, input: { human: 'Use concise replies.', prior: [] })
+    expect(described_class.ask(request: typed, stage: :interpretation, conversation_id: 'human'))
+      .to include(success: true, data: { operation: 'finish' })
+    call = chat_calls.last
+    expect(call).to include(debate: false,
+                            thinking: { enabled: Legion::Settings[:gaia][:learning][:conversation_thinking] })
+    expect(call).not_to have_key(:schema)
+    expect(call).not_to have_key(:response_format)
+    expect(call).not_to have_key(:tools)
+    expect(call).not_to have_key(:tool_choice)
+    expect(call).not_to have_key(:max_tokens)
+    expect(call.fetch(:system)).to include(Legion::JSON.dump(chat_schema), 'Return only one JSON object')
+
+    allow(Legion::LLM).to receive(:chat).and_return(
+      chat_response(content: 'not json'), chat_response(data: { operation: 1 }),
+      chat_response(data: { operation: 'finish', extra: true })
+    )
+    3.times do
+      expect(described_class.ask(request: typed, stage: :interpretation, conversation_id: 'human'))
+        .to eq(success: false, reason: :invalid_output)
+    end
+  end
+
+  it 'strictly validates the existing closed review ballot over ordinary chat' do
+    review_schema = {
+      type: 'object', properties: {
+        checks: { type: 'array', minItems: 1, maxItems: 1, items: {
+          type: 'object', required: %w[ref supported], properties: {
+            ref: { type: 'string', enum: ['c1'] }, supported: { type: 'boolean' }
+          }, additionalProperties: false
+        } }
+      }, required: ['checks'], additionalProperties: false
+    }
+    review = request.merge(schema: review_schema, input: { candidates: [{ ref: 'c1' }] })
+    allow(Legion::LLM).to receive(:chat).and_return(chat_response(data: { checks: [{ ref: 'c1', supported: true }] }))
+    expect(described_class.ask(request: review, stage: :review, conversation_id: 'human'))
+      .to include(success: true, data: { checks: [{ ref: 'c1', supported: true }] })
+
+    allow(Legion::LLM).to receive(:chat).and_return(chat_response(data: { checks: [{ ref: 'c1', supported: 'yes' }] }))
+    expect(described_class.ask(request: review, stage: :review, conversation_id: 'human'))
+      .to eq(success: false, reason: :invalid_output)
   end
 
   %w[plan verify].each do |phase|
@@ -147,7 +211,8 @@ RSpec.describe Legion::Gaia::Mind::Reasoning do
 
     it 'reports added dialogue without inventing missing token usage' do
       dialogue = [{ role: 'user', content: 'What is next?' }]
-      with_history = request.merge(input: { human: 'Use concise replies.', prior: [], recent_turns: dialogue })
+      with_history = request.merge(schema: chat_schema,
+                                   input: { human: 'Use concise replies.', prior: [], recent_turns: dialogue })
       described_class.ask(request: with_history, stage: :interpretation, conversation_id: 'c', exchange_id: 'e')
       expect(messages.first.first).to include('purpose=interpret_human_turn', 'added=recent_turns', 'recent_messages=1')
       expect(messages.last.first).to include('success=true', 'input_tokens=unreported', 'thinking_tokens=unreported')

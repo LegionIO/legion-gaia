@@ -52,6 +52,7 @@ RSpec.describe Legion::Gaia, 'input receipts' do
   it 'reports an ineligible contact separately from a new fact, even with a durable interaction trace' do
     allow(Legion::LLM).to receive(:started?).and_return(true)
     expect(Legion::LLM).not_to receive(:structured)
+    expect(Legion::LLM).not_to receive(:chat)
     request = turn.merge(content: "> Project meeting notes\n> Review the garden plan.")
     result = described_class.observe_turn(**request)
     expect(result).to include(status: :accepted, observed: true, learned: false, interpreted: false,
@@ -67,8 +68,9 @@ RSpec.describe Legion::Gaia, 'input receipts' do
 
   it 'distinguishes a completed neutral interpretation from committed preference evidence' do
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    empty = { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [] }
-    allow(Legion::LLM).to receive(:structured).and_return({ valid: true, data: empty })
+    empty = { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [],
+              direction: { check: '', countercheck: '', evidence: '', ref: '' } }
+    allow(Legion::LLM).to receive(:chat).and_return(narration(text: Legion::JSON.dump(empty)))
     result = described_class.observe_turn(**turn.except(:event_key))
     expect(result).to include(observed: true, interpreted: true, learned: false, evidence_changes: [])
     style = turn.except(:event_key).merge(exchange_id: 'style', content: 'For this repo, I prefer detailed answers.')
@@ -93,6 +95,7 @@ RSpec.describe Legion::Gaia, 'input receipts' do
   it 'checks the original source flags before interpretation, queuing, replay proof or learning' do
     allow(Legion::LLM).to receive(:started?).and_return(true)
     expect(Legion::LLM).not_to receive(:structured)
+    expect(Legion::LLM).not_to receive(:chat)
     flags = [{ private: true }, { gaia_private: true }, { incognito: true }, { access_scope: 'PRIVATE' },
              { access_scope: :team }, { access_scope: :local }, { generated: true }, { role: :assistant },
              { quoted: true }, { internal: true }, { sensitive: true }, { source: :service }, { replayed: true },

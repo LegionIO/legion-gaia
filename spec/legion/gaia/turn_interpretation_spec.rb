@@ -13,13 +13,16 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
   let(:claim) do
     { kind: 'need', action: 'assert', topic: 'encuadernación', value: 'Guía para encuadernación de tapas de lino',
       scope: 'standing', ref: '', cues: ['lino'], source: 'explicit', confidence: 0.96,
-      evidence: human.split('. ').first }
+      evidence: human.split('. ').first,
+      evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+      review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
   end
   let(:proposal) do
     style = { domain: 'verbosity', task: '', operation: 'set', value: 'concise', scope: 'standing',
               evidence: 'Prefiero respuestas breves.' }
     { domain: 'general', topic: claim[:topic], cues: [], relevant_ids: [],
-      preferences: [style], signals: [], concepts: [claim] }
+      preferences: [style], signals: [], concepts: [claim],
+      direction: { check: '', countercheck: '', evidence: '', ref: '' } }
   end
 
   before do
@@ -38,11 +41,11 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
   end
 
   def fail_review
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       input = Legion::JSON.load(messages.first.fetch(:content))
       raise Timeout::Error if input.key?(:candidates)
 
-      { valid: true, data: proposal }
+      narration(text: Legion::JSON.dump(proposal))
     end
   end
 
@@ -50,13 +53,13 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
     it "rejects a cancelled job at #{boundary} without borrowing the replacement registration" do
       active = true
       calls = []
-      allow(Legion::LLM).to receive(:structured) do |messages:, **|
+      allow(Legion::LLM).to receive(:chat) do |messages:, **|
         prompt = Legion::JSON.load(messages.first[:content])
         current = prompt[:candidates] ? :review : :interpretation
         calls << current
         active = false if current == boundary
         checks = Array(prompt[:candidates]).map { |item| { ref: item[:ref], supported: true } }
-        { valid: true, data: current == :review ? { checks: checks } : proposal }
+        narration(text: Legion::JSON.dump(current == :review ? { checks: checks } : proposal))
       end
       expect(observe).to include(observed: true, interpretation_status: :queued)
       if boundary == :commit
@@ -97,7 +100,7 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
       suggestion = { check:, countercheck: '', evidence: question, ref: '' }
       reading = proposal.merge(preferences: [])
       reading = reading.merge(concepts: [], topic: 'OMP', direction: suggestion) if text == question
-      allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: reading)
+      allow(Legion::LLM).to receive(:chat).and_return(narration(text: Legion::JSON.dump(reading)))
       expect(observe(text:)).to include(interpretation_status: :queued)
       expect(jobs.first.call).to include(success: true) if before_dispatch
       described_class.advise(caller: caller_info, **input)
@@ -152,7 +155,7 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
                          cues: %w[release migration], evidence: text)
       reading = proposal.merge(domain: 'release_review', topic: need[:topic], cues: need[:cues], preferences: [],
                                concepts: [need])
-      allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: reading)
+      allow(Legion::LLM).to receive(:chat).and_return(narration(text: Legion::JSON.dump(reading)))
       expect(observe(text:)).to include(interpretation_status: :queued, task: 'general')
       offer = described_class.advise(caller: caller_info, **input)
       expect(jobs.first.call).to include(success: true, status: :learned)
@@ -180,7 +183,7 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
   end
 
   it 'records a terminal provider miss once and retains the literal instruction after reboot' do
-    allow(Legion::LLM).to receive(:structured).and_raise(Legion::LLM::Errors::NoLaneAvailable)
+    allow(Legion::LLM).to receive(:chat).and_raise(Legion::LLM::Errors::NoLaneAvailable)
     text = 'I prefer short answers.'
     expect(observe(text: text)).to include(observed: true, interpretation_status: :queued)
     expect(jobs.first.call).to include(success: false, status: :failed)
@@ -190,11 +193,11 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
     expect(report).to include(observations: 1, preferences: { 'verbosity' => 'concise' }, concepts: [])
     expect(report[:understanding]).to include(status: 'offline', reason: 'provider_error', fallback: 1, interpreted: 0)
     expect(jobs.size).to eq(1)
-    expect(Legion::LLM).to have_received(:structured).once
+    expect(Legion::LLM).to have_received(:chat).once
   end
 
   it 'distinguishes an unusable first answer from a provider timeout' do
-    allow(Legion::LLM).to receive(:structured).and_return(valid: false, data: proposal)
+    allow(Legion::LLM).to receive(:chat).and_return(narration(text: Legion::JSON.dump(valid: false, data: proposal)))
     observe
     expect(jobs.first.call).to include(success: false, status: :failed)
     expect(report[:understanding]).to include(status: 'offline', reason: 'invalid_output')
@@ -205,7 +208,7 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
   it 'uses the original contact time when deferred learning confirms the first evidence before Tick' do
     now = Time.now.utc
     allow(Time).to receive(:now) { now }
-    allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: proposal.merge(preferences: []))
+    allow(Legion::LLM).to receive(:chat).and_return(narration(text: Legion::JSON.dump(proposal.merge(preferences: []))))
     expect(observe).to include(observed: true, learned: false, interpretation_status: :queued)
     expect(report.dig(:activity, :dream, :reason)).to eq(:no_signal)
     due = (now + Legion::Settings[:extensions][:tick][:sentinel_to_dream_threshold]).iso8601(6)
@@ -234,7 +237,7 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
       expect(summary[:concepts]).to contain_exactly(include(kind: 'need', topic: claim[:topic], scope: 'project'))
       expect(summary[:concepts].first[:evidence_ids].size).to eq(1)
       expect(report[:concepts]).to be_empty
-      expect(Legion::LLM).to have_received(:structured).twice
+      expect(Legion::LLM).to have_received(:chat).twice
     end
   end
 
@@ -242,9 +245,9 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
     observe(id: 'first')
     observe(id: 'second')
     empty = proposal.merge(preferences: [], concepts: [])
-    allow(Legion::LLM).to receive(:structured).and_return(valid: true, data: empty)
+    allow(Legion::LLM).to receive(:chat).and_return(narration(text: Legion::JSON.dump(empty)))
     expect(jobs.last.call).to include(success: true)
-    allow(Legion::LLM).to receive(:structured).and_raise(Timeout::Error)
+    allow(Legion::LLM).to receive(:chat).and_raise(Timeout::Error)
     expect(jobs.first.call).to include(success: false, status: :failed)
     expect(report[:observations]).to eq(2)
     expect(report[:understanding]).to include(status: 'interpreted', reason: nil, fallback: 1, interpreted: 1)
@@ -270,7 +273,7 @@ RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
 
   it 'does not restore an erased owner from a late provider failure' do
     observe
-    allow(Legion::LLM).to receive(:structured) do
+    allow(Legion::LLM).to receive(:chat) do
       expect(described_class.erase_private_mind!(identity: person)).to include(erased: true)
       raise Timeout::Error
     end

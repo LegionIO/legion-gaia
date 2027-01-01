@@ -22,10 +22,10 @@ RSpec.describe Legion::Gaia, 'concurrent references to existing facts' do
       { success: true, status: :queued }
     end
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       input = Legion::JSON.load(messages.last.fetch(:content))
       during.shift&.call if input[:human] == current
-      { valid: true, data: proposal(input:) }
+      narration(text: Legion::JSON.dump(proposal(input:)))
     end
     Legion::Gaia::BondRegistry.register(identity: person, bond: :partner, strength: 0.9)
     expect(observe(text: seed, id: 'first')).to include(observed: true, learned: true)
@@ -42,11 +42,14 @@ RSpec.describe Legion::Gaia, 'concurrent references to existing facts' do
     return { checks: input[:candidates].map { |item| { ref: item[:ref], supported: true } } } if input[:candidates]
 
     turn = { domain: 'general', topic: 'rehearsal', cues: %w[rehearsal], relevant_ids: [],
-             preferences: [], signals: [], concepts: [] }
+             preferences: [], signals: [], concepts: [],
+             direction: { check: '', countercheck: '', evidence: '', ref: '' } }
     if input[:human] == seed
       turn[:concepts] << { kind: 'need', topic: 'rehearsal', value: 'Audience arrival checklist for each rehearsal',
                            action: 'assert', scope: 'standing', ref: '', cues: %w[rehearsal audience],
-                           source: 'explicit', confidence: 0.95, evidence: seed }
+                           source: 'explicit', confidence: 0.95, evidence: seed,
+                           evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+                           review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     elsif input[:human] == mention
       prior = input.fetch(:prior).find { |candidate| candidate[:kind] == 'need' }
       turn[:relevant_ids] << prior.fetch(:ref)

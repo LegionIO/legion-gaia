@@ -57,7 +57,10 @@
           ],
           "source": "explicit",
           "confidence": 0.99,
-          "evidence": "木版画の工房で毎週、和紙の試し刷りを比べています。紙の名前と湿り具合を記録し忘れるので、次の作業でも同じ条件を再現できるようにしたいです。"
+          "evidence": "木版画の工房で毎週、和紙の試し刷りを比べています。紙の名前と湿り具合を記録し忘れるので、次の作業でも同じ条件を再現できるようにしたいです。",
+          "evidence_requirement": { "source_phrase": "", "coverage": "none", "evidence": "", "references": [] },
+          "review_requirement": { "kind": "none", "claim": "", "evidence": "" },
+          "deliverable_requirement": []
         },
         {
           "kind": "preference",
@@ -72,7 +75,10 @@
           "source": "explicit",
           "confidence": 0.99,
           "evidence": "普段は短い比較表の方が読みやすいです。",
-          "approach": "comparison"
+          "approach": "comparison",
+          "evidence_requirement": { "source_phrase": "", "coverage": "none", "evidence": "", "references": [] },
+          "review_requirement": { "kind": "none", "claim": "", "evidence": "" },
+          "deliverable_requirement": []
         }
       ]
     },
@@ -218,7 +224,10 @@
           "source": "explicit",
           "confidence": 1,
           "evidence": "試し刷りの記録は続けますが、手袋をしたまま使うので、今後は比較表よりも、短い番号付きの手順リストを使いたいです。",
-          "approach": "checklist"
+          "approach": "checklist",
+          "evidence_requirement": { "source_phrase": "", "coverage": "none", "evidence": "", "references": [] },
+          "review_requirement": { "kind": "none", "claim": "", "evidence": "" },
+          "deliverable_requirement": []
         }
       ]
     },

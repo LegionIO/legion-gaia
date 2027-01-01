@@ -22,13 +22,13 @@ RSpec.describe Legion::Gaia, 'dialogue context for a scoped correction' do
 
   before do
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       expect(db.in_transaction?).to be(false)
       input = Legion::JSON.load(messages.first.fetch(:content))
       calls << input
       data = input.key?(:candidates) ? votes(input: input) : proposal(input: input)
       callbacks.delete(input.key?(:candidates) ? :reviewed : :extracted)&.call
-      { valid: true, data: data }
+      narration(text: Legion::JSON.dump(data))
     end
   end
 
@@ -46,7 +46,8 @@ RSpec.describe Legion::Gaia, 'dialogue context for a scoped correction' do
   end
 
   def proposal(input:, **)
-    turn = { domain: task, topic: '', cues: [], preferences: [], signals: [], concepts: [], relevant_ids: [] }
+    turn = { domain: task, topic: '', cues: [], preferences: [], signals: [], concepts: [], relevant_ids: [],
+             direction: { check: '', countercheck: '', evidence: '', ref: '' } }
     focus = other_option(input: input)
     return turn unless focus
 

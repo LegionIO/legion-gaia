@@ -160,14 +160,14 @@ RSpec.describe Legion::Gaia, 'evidence for active decisions' do
     path = File.expand_path('../../../examples/conversations/rehearsal.json', __dir__)
     turn = Legion::JSON.load(File.read(path)).fetch(:turns).fetch(:pattern)
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       input = Legion::JSON.load(messages.first.fetch(:content))
       value = if input[:candidates]
                 { checks: input[:candidates].map { |item| { ref: item[:ref], supported: true } } }
               else
-                turn.fetch(:interpretation)
+                turn.fetch(:interpretation).merge(direction: { check: '', countercheck: '', evidence: '', ref: '' })
               end
-      { valid: true, data: value }
+      narration(text: Legion::JSON.dump(value))
     end
     contact = described_class.observe_turn(identity: person, project: 'red', content: turn.fetch(:human),
                                            conversation_id: 'thread', exchange_id: 'one')

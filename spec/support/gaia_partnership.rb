@@ -90,6 +90,23 @@ RSpec.shared_context 'a verified GAIA partnership' do
     )
   end
 
+  # Human interpretation/review uses public chat with messages:, while the
+  # existing Dream Narrator identifies itself with caller[:mode] = :narrator.
+  # Each spec supplies both replies explicitly; this helper invents neither.
+  def stub_gaia_chat(human_reply:, &narrator_reply)
+    allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, caller: nil, **options|
+      if caller&.dig(:mode) == :narrator
+        raise ArgumentError, 'missing narrator fixture' unless narrator_reply && message
+
+        narrator_reply.call(message:, caller:, **options)
+      else
+        raise ArgumentError, 'missing GAIA chat fixture' unless human_reply && messages
+
+        human_reply.call(messages:, caller:, **options)
+      end
+    end
+  end
+
   def submit(text:, user: person, id: SecureRandom.uuid, thread: 'c', **context)
     result = Legion::Gaia.observe_turn(
       identity: user, conversation_id: thread, exchange_id: id, content: text, **context

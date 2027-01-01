@@ -23,9 +23,9 @@ RSpec.describe Legion::Gaia::Mind::IdleSchedule, 'the first deferred observation
       { success: true, status: :queued }
     end
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       human = Legion::JSON.load(messages.last.fetch(:content)).fetch(:human)
-      { valid: true, data: reading(human:) }
+      narration(text: Legion::JSON.dump(reading(human:)))
     end
   end
 
@@ -33,9 +33,11 @@ RSpec.describe Legion::Gaia::Mind::IdleSchedule, 'the first deferred observation
     topic = human == later ? 'concert' : 'rehearsal'
     claim = { kind: 'need', action: 'assert', topic: topic, scope: 'standing', ref: '', cues: [topic],
               value: human == later ? 'Seating plan for each concert' : 'Audience arrival checklist for each rehearsal',
-              source: 'explicit', confidence: 0.95, evidence: human }
+              source: 'explicit', confidence: 0.95, evidence: human,
+              evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+              review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     { domain: 'general', topic: topic, cues: [], relevant_ids: [], preferences: [], signals: [],
-      concepts: human == neutral ? [] : [claim] }
+      concepts: human == neutral ? [] : [claim], direction: { check: '', countercheck: '', evidence: '', ref: '' } }
   end
 
   def queue_contact(id:, text:, **)

@@ -11,14 +11,14 @@ RSpec.describe Legion::Gaia::Mind::Withdrawal do
 
   before do
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       request = Legion::JSON.load(messages.first.fetch(:content))
       data = if request[:candidates]
                { checks: request[:candidates].map { |row| { ref: row[:ref], supported: true } } }
              else
                interpret(request)
              end
-      { valid: true, data: data }
+      narration(text: Legion::JSON.dump(data))
     end
   end
 
@@ -34,11 +34,14 @@ RSpec.describe Legion::Gaia::Mind::Withdrawal do
 
   def interpret(request)
     text = request.fetch(:human)
-    base = { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [] }
+    base = { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [],
+             direction: { check: '', countercheck: '', evidence: '', ref: '' } }
     return base unless [short, format].include?(text) || text.start_with?('Please forget')
 
     domain, value = text.include?('verbosity') ? %w[verbosity concise] : %w[format structured]
-    fact = { kind: 'preference', source: 'explicit', scope: 'standing', evidence: text, confidence: 1.0 }
+    fact = { kind: 'preference', source: 'explicit', scope: 'standing', evidence: text, confidence: 1.0,
+             evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+             review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
     if text.start_with?('Please forget')
       ref = request[:prior].find { |item| item[:topic] == domain }
       fact.merge!(action: 'forget', topic: '', value: '', cues: [], ref: ref.fetch(:ref))

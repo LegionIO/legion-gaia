@@ -20,12 +20,14 @@ RSpec.describe Legion::Gaia, 'a need confirmed after newer contacts' do
   let(:interruption) { 'When is the next train?' }
   let(:correction) { 'Correction, I now prefer short answers.' }
   let(:reading) do
-    { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [] }
+    { domain: 'general', topic: '', cues: [], relevant_ids: [], preferences: [], signals: [], concepts: [],
+      direction: { check: '', countercheck: '', evidence: '', ref: '' } }
   end
   let(:claim) do
     { kind: 'need', action: 'assert', scope: 'standing', ref: '', cues: [], source: 'explicit', confidence: 0.99,
       topic: 'provider request', value: 'Comparison of previous and outgoing requests for every release',
-      evidence: original }
+      evidence: original, evidence_requirement: { source_phrase: '', coverage: 'none', evidence: '', references: [] },
+      review_requirement: { kind: 'none', claim: '', evidence: '' }, deliverable_requirement: [] }
   end
 
   before do
@@ -36,13 +38,13 @@ RSpec.describe Legion::Gaia, 'a need confirmed after newer contacts' do
       { success: true, status: :queued }
     end
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:structured) do |messages:, **|
+    allow(Legion::LLM).to receive(:chat) do |messages:, **|
       input = Legion::JSON.load(messages.last.fetch(:content))
       calls << input[:human]
       during.shift&.call if input[:human] == original
       raise Timeout::Error if input[:human] == interruption
 
-      { valid: true, data: proposal(input:) }
+      narration(text: Legion::JSON.dump(proposal(input:)))
     end
   end
 
