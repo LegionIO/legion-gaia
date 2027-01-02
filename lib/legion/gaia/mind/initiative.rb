@@ -63,8 +63,10 @@ module Legion
         # or correction cannot transfer these matches to a different subject.
         def reference_matches(**)
           current = report
-          need = current.dig(:selected_pursuit, :need_id)
+          pursuit = current[:selected_pursuit]
+          need = pursuit&.dig(:need_id)
           fact = current[:concepts].find { |row| row[:id] == need }
+          fact ||= goal_context.reference_fact(goal: pursuit) if pursuit
           return unless fact
 
           query = @store.digest(parts: [@state[:owner], reference_scope, reference_cues(fact:)])

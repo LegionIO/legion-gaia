@@ -376,6 +376,32 @@ RSpec.describe 'Retained GAIA questions' do
       expect(updated_context.plan(goal: active)[:revision]).not_to eq(plan[:revision])
     end
 
+    it 'rejects a typed lease when its current retained source changes before use' do
+      runtime = Legion::Gaia::Mind.new(store: store, registry: registry, installation: installation)
+      allow(store).to receive(:authorized?) { |capability:, **| %i[read learn pursue].include?(capability) }
+      runtime.reconsider_owner(identity: person, context_key: 'global')
+
+      now = Time.now.to_i
+      operation_id = 'a' * 64
+      store.update(identity: person) do |state|
+        row = state[:contexts].first
+        row[:work_due] = now
+        row[:goal_operation] = { id: operation_id, kind: 'initiative', status: 'running', at: now, sequence: 1 }
+        { recorded: true }
+      end
+      state = store.read(identity: person)
+      operation = {
+        owner: state[:owner], generation: state[:generation], key: 'global', id: operation_id,
+        eligible: ->(**) { true }
+      }
+      claim = runtime.reserve_work(operation: operation, now: now) { true }
+      expect(claim.dig(:step, :subject)).to eq(source(wonder))
+      expect(runtime.current_work?(claim: claim, now: now)).to be(true)
+
+      trace[:content_payload][:content] = 'The latch resets on temperature.'
+      expect(runtime.current_work?(claim: claim, now: now)).to be(false)
+    end
+
     %i[read learn].each do |missing|
       it "does not recall or persist a question use without #{missing}" do
         before = store.read(identity: person)

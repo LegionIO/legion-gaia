@@ -8,6 +8,7 @@ require 'legion/extensions/agentic/executive/settings'
 require 'legion/extensions/agentic/homeostasis/core/helpers/regulator'
 require 'legion/extensions/tick/helpers/heartbeat'
 require 'legion/gaia/mind/partnership'
+require 'legion/gaia/mind/goal_job_revision'
 require 'legion/logging/helper'
 
 module Legion
@@ -18,23 +19,7 @@ module Legion
       module GoalJobs
         include Legion::Logging::Helper
         extend Legion::Logging::Helper
-
-        def self.revision(store:, state:, context:, **)
-          evidence = context.slice(:pending, :pending_release_check, :agenda, :pursuit, :work_due, :work_epoch,
-                                   :knowledge, :preferences, :pending_removals, :suspended_removals, :reference_epoch)
-          store.digest(parts: [state[:history_epoch], evidence])
-        end
-
-        def self.retry_at(store:, state:, context:, now:, **)
-          rejected = context[:goal_retry_revision]
-          return unless rejected && context.dig(:goal_operation, :status) == 'rejected'
-          return unless rejected == revision(store: store, state: state, context: context)
-
-          policy = Legion::Settings[:extensions][:agentic][:executive][:goal_management]
-          Legion::Extensions::Agentic::Executive::GoalManagement::Helpers::GoalValidation.validate!(values: policy)
-          due = context[:goal_operation][:at] + policy[:retry_seconds]
-          due if due > now
-        end
+        extend Legion::Gaia::Mind::GoalJobRevision
 
         private
 

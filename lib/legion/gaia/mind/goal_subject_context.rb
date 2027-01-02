@@ -29,6 +29,13 @@ module Legion
                                 Legion::Settings[:gaia][:learning][:ask_for_confirmation]])
         end
 
+        def reference_fact(goal:, **)
+          detail = subject_detail(goal: goal)
+          return unless detail
+
+          { id: goal[:need_id], topic: goal[:subject][:domain], value: detail[:question], cues: [detail[:question]] }
+        end
+
         private
 
         def choose_questions(agent_id:, identity:, generation:, needs:, history:, window:, imprint:)
@@ -60,11 +67,10 @@ module Legion
         end
 
         def subject_plan(goal:)
-          detail = subject_detail(goal: goal)
-          return unless detail
+          fact = reference_fact(goal: goal)
+          return unless fact
 
-          fact = { id: goal[:need_id], topic: goal[:subject][:domain], value: detail[:question],
-                   cues: [detail[:question]] }
+          detail = subject_detail(goal: goal)
           revisions = matching_revisions(fact: fact)
           action = if revisions.any?
                      :review_reference
