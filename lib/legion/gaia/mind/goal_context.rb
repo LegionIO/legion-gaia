@@ -13,6 +13,7 @@ require 'legion/extensions/mind_growth/runners/analyzer'
 require 'legion/extensions/mind_growth/runners/dream_ideation'
 require 'legion/gaia/settings'
 require 'legion/gaia/mind/departure_check'
+require 'legion/gaia/mind/goal_subject_context'
 require 'legion/logging/helper'
 
 module Legion
@@ -22,6 +23,7 @@ module Legion
       # outcome and veto checks. Local context breaks otherwise equal choices.
       class GoalContext
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::GoalSubjectContext
 
         class << self
           include Legion::Logging::Helper
@@ -118,6 +120,12 @@ module Legion
 
           window = selection_history(history: history)
           return { status: :abstained, reason: :history_limit } if history.any? && window.empty?
+          if needs.any? do |need|
+            system_question?(need: need)
+          end
+            return choose_questions(agent_id:, identity:, generation:, needs:, history:, window:,
+                                    imprint:)
+          end
 
           stage = Legion::Extensions::Coldstart::Helpers::Imprint.initiative_context(imprint: imprint)
           ranked = rank_needs(needs: needs)
@@ -148,6 +156,7 @@ module Legion
         # the in-process lease, outside the model request and durable state.
         def plan(goal:, **)
           return unless goal
+          return subject_plan(goal: goal) if typed_goal?(goal: goal)
 
           fact = @knowledge.call[:facts].find { |row| row[:id] == goal[:need_id] }
           return unless fact

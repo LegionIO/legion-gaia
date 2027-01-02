@@ -345,6 +345,37 @@ RSpec.describe 'Retained GAIA questions' do
       end
     end
 
+    it 'adopts one current retained question and binds its plan to the source revision' do
+      runtime = Legion::Gaia::Mind.new(store: store, registry: registry, installation: installation)
+      observations = store.read(identity: person)[:observations]
+      allow(store).to receive(:authorized?) { |capability:, **| %i[read learn pursue].include?(capability) }
+
+      runtime.reconsider_owner(identity: person, context_key: 'global')
+
+      state = store.read(identity: person)
+      active = context[:pursuit][:goals].first
+      expect(active).to include(subject: source(wonder), evidence_ids: [], status: 'active')
+      expect(state[:observations]).to eq(observations)
+
+      reader = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context).current_subject_reader
+      partner = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context, subjects: reader)
+      goal_context = partner.send(:goal_context)
+      allow(goal_context).to receive(:available?).and_return(false)
+      allow(goal_context).to receive(:installation_check).and_return(nil)
+      plan = goal_context.plan(goal: active)
+      expect(plan).to include(next_action: :prepare_locally, revision: be_a(String))
+
+      trace[:content_payload][:content] = 'The latch resets on temperature.'
+      updated_reader = Legion::Gaia::Mind::Partnership.new(store: store, state: state,
+                                                           context: context).current_subject_reader
+      updated = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context,
+                                                    subjects: updated_reader)
+      updated_context = updated.send(:goal_context)
+      allow(updated_context).to receive(:available?).and_return(false)
+      allow(updated_context).to receive(:installation_check).and_return(nil)
+      expect(updated_context.plan(goal: active)[:revision]).not_to eq(plan[:revision])
+    end
+
     %i[read learn].each do |missing|
       it "does not recall or persist a question use without #{missing}" do
         before = store.read(identity: person)

@@ -13,24 +13,49 @@ module Legion
       module GoalSubjects
         include Legion::Logging::Helper
 
+        # Executive receives only its established three-field projection. This
+        # process-local reader keeps the corresponding current-source revision
+        # for GAIA plan checks without reading a source inside a writer.
+        class SubjectReader
+          def initialize(subjects:, details:)
+            @subjects = subjects.freeze
+            @details = details.freeze
+          end
+
+          def call(**) = @subjects
+
+          def detail(source:, **) = @details[source]
+        end
+
         def current_subjects(**)
+          current_subject_reader&.call
+        end
+        public :current_subjects
+
+        def current_subject_reader(**)
           rows = Legion::Gaia::Mind::RetainedQuestion.rows(context: @context)
           subjects = []
+          details = {}
           unavailable = false
           rows.each do |row|
             current = current_question(source: row[:source])
             if current[:status] == :current
               subject = question_subject(row: row, current: current)
-              subjects << subject if subject
+              next unless subject
+
+              subjects << subject.slice(:subject, :question, :priority).freeze
+              details[subject[:subject]] = subject
             elsif current[:reason] == :source_unavailable && adopted_subject?(source: row[:source])
               unavailable = true
             end
           end
           return nil if unavailable
 
-          subjects.first(32)
+          subjects = subjects.first(32).freeze
+          details.select! { |source, _| subjects.any? { |subject| subject[:subject] == source } }
+          SubjectReader.new(subjects: subjects, details: details)
         end
-        public :current_subjects
+        public :current_subject_reader
 
         private
 
@@ -45,7 +70,8 @@ module Legion
           )
           return unless priority.is_a?(Numeric) && priority.finite? && priority.between?(0, 1)
 
-          { subject: source, question: question.dup.freeze, priority: priority }
+          { subject: source, question: question.dup.freeze, priority: priority,
+            revision: current[:revision].dup.freeze }.freeze
         end
 
         def adopted_subject?(source:, **)

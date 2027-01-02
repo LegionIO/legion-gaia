@@ -127,11 +127,18 @@ module Legion
         end
 
         def eligibility_revision(**)
-          return unless @context[:knowledge] && !withdrawal_pending? && !@context[:work_due]
-          return if @context[:pending_release_check]
+          unless @subjects.respond_to?(:detail)
+            return unless @context[:knowledge] && !withdrawal_pending? && !@context[:work_due]
+            return if @context[:pending_release_check]
 
-          goal_context.eligibility_revision(goals: Array(@context.dig(:pursuit, :goals)),
-                                            reference_scope: reference_scope)
+            return goal_context.eligibility_revision(goals: Array(@context.dig(:pursuit, :goals)),
+                                                     reference_scope: reference_scope)
+          end
+          return if withdrawal_pending? || @context[:work_due] || @context[:pending_release_check]
+          return unless @subjects.respond_to?(:detail) && subject_projection&.any?
+
+          goal_context.subject_eligibility_revision(goals: Array(@context.dig(:pursuit, :goals)),
+                                                    reference_scope: reference_scope)
         end
 
         def report(check_sources: false, include_questions: false, **, &on_wait)
