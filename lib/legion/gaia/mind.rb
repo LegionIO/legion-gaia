@@ -19,6 +19,7 @@ require 'legion/gaia/mind/conversation'
 require 'legion/gaia/mind/deferred_interpretation'
 require 'legion/gaia/mind/contact'
 require 'legion/gaia/mind/references'
+require 'legion/gaia/mind/question_status'
 require 'legion/gaia/mind/attachment'
 require 'legion/gaia/mind/bond_evidence'
 require 'legion/gaia/mind/release_check'
@@ -40,6 +41,7 @@ module Legion
       include Legion::Gaia::Mind::Conversation
       include Legion::Gaia::Mind::DeferredInterpretation
       include Legion::Gaia::Mind::Contact
+      include Legion::Gaia::Mind::QuestionStatus
       include Legion::Gaia::Mind::References
       include Legion::Gaia::Mind::Attachment
       include Legion::Gaia::Mind::ReleaseCheck

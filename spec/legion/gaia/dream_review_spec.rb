@@ -169,6 +169,30 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
                            source: include(kind: 'wonder', domain: 'release_review', source_trace_ids: []))
   end
 
+  it 'accepts an opaque retained-question binding in private review history' do
+    entry = {
+      at: 1, disposition: 'reviewed', fingerprints: { questions: 'a' * 64 }, revision: 'b' * 64,
+      scope: 'c' * 64, source: 'llm',
+      retained_question: { id: '6b043c86-ad2a-4124-9776-d7025537ab18', revision: 'd' * 64 }
+    }
+
+    expect(Legion::Gaia::Mind::DreamReview.valid_history?(context: { dream_reviews: [entry] })).to be(true)
+    expect(Legion::JSON.dump(entry)).not_to include('question text', 'source_trace_ids')
+  end
+
+  it 'carries only the opaque retained-question binding into an accepted review receipt' do
+    source = { kind: 'wonder', wonder_id: '6b043c86-ad2a-4124-9776-d7025537ab18', domain: 'release_review',
+               source_trace_ids: ['trace-17'] }
+    dream = { scope: 'a' * 64, revision: 'b' * 64,
+              retained_question: { source: source, id: source[:wonder_id], revision: 'c' * 64 } }
+    entry = { fingerprints: { questions: 'd' * 64 }, source: 'llm' }
+    receipt = described_class.mind.send(:dream_receipt, dream: dream, entry: entry, proposal: nil,
+                                                        profile: double('profile'))
+
+    expect(receipt[:retained_question]).to eq(id: source[:wonder_id], revision: 'c' * 64)
+    expect(Legion::JSON.dump(receipt)).not_to include('trace-17', 'question text')
+  end
+
   it 'distinguishes a repeated narration in the tracked callback while preserving the direct receipt' do
     teach
     repeated = narration(text: 'I should compare both rollback plans.')

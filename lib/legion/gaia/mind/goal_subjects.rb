@@ -32,7 +32,7 @@ module Legion
         end
         public :current_subjects
 
-        def current_subject_reader(**)
+        def current_subject_reader(known_only: false, **)
           rows = Legion::Gaia::Mind::RetainedQuestion.rows(context: @context)
           subjects = []
           details = {}
@@ -40,6 +40,8 @@ module Legion
           rows.each do |row|
             current = current_question(source: row[:source])
             if current[:status] == :current
+              next if known_only && current[:support] != :known
+
               subject = question_subject(row: row, current: current)
               next unless subject
 

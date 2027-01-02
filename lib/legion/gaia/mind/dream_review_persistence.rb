@@ -16,7 +16,9 @@ module Legion
           row[:clock] = clock
           row.delete(:settled)
           row[:settled] = receipt[:settled] if receipt[:settled]
-          entry = receipt.slice(*Legion::Gaia::Mind::DreamReview::REVIEW_FIELDS)
+          fields = Legion::Gaia::Mind::DreamReview::REVIEW_FIELDS +
+                   Legion::Gaia::Mind::DreamReview::OPTIONAL_REVIEW_FIELDS
+          entry = receipt.slice(*fields)
           entry[:at] = clock[:last_dream_completed_at]
           reviews = append_review!(state: state, context: context, entry: entry, narrative: receipt[:narrative],
                                    inquiry: receipt[:inquiry])

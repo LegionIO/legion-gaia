@@ -5,6 +5,7 @@ require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/gaia/mind/dream_question_capture'
 require 'legion/gaia/mind/dream_history'
 require 'legion/gaia/mind/dream_review_persistence'
+require 'legion/gaia/mind/dream_retained_question'
 require 'legion/gaia/settings'
 
 module Legion
@@ -19,6 +20,7 @@ module Legion
         include Legion::Gaia::Mind::DreamReviewPersistence
 
         REVIEW_FIELDS = %i[at disposition fingerprints revision scope source].freeze
+        OPTIONAL_REVIEW_FIELDS = %i[retained_question].freeze
 
         class << self
           include Legion::Logging::Helper
@@ -32,12 +34,19 @@ module Legion
           private
 
           def valid_review?(entry:)
-            return false unless entry.is_a?(Hash) && entry.size == REVIEW_FIELDS.size
-            return false unless (entry.keys - REVIEW_FIELDS).empty?
+            review_shape?(entry: entry) && review_fingerprints?(entry: entry) && review_binding?(entry: entry)
+          end
+
+          def review_shape?(entry:)
+            return false unless entry.is_a?(Hash) && (entry.keys - REVIEW_FIELDS - OPTIONAL_REVIEW_FIELDS).empty?
+            return false unless (REVIEW_FIELDS - entry.keys).empty?
             return false unless entry[:at].is_a?(Integer) && entry[:at].positive?
             return false unless %w[mechanical llm].include?(entry[:source])
-            return false unless %w[reviewed proposed].include?(entry[:disposition])
 
+            %w[reviewed proposed].include?(entry[:disposition])
+          end
+
+          def review_fingerprints?(entry:)
             fields = entry[:fingerprints]
             return false unless fields.is_a?(Hash) && fields.any?
             return false unless (fields.keys - Legion::Extensions::Agentic::Language::Helpers::Dream::FIELDS).empty?
@@ -45,6 +54,11 @@ module Legion
             (entry.values_at(:scope, :revision) + fields.values).all? do |digest|
               digest.is_a?(String) && digest.ascii_only? && digest.match?(/\A[0-9a-f]{64}\z/)
             end
+          end
+
+          def review_binding?(entry:)
+            binding = entry[:retained_question]
+            binding.nil? || Legion::Gaia::Mind::DreamRetainedQuestion.receipt?(value: binding)
           end
         end
 
@@ -196,6 +210,8 @@ module Legion
           receipt = dream.slice(:scope, :revision).merge(fingerprints: entry[:fingerprints],
                                                          source: entry[:source].to_s,
                                                          disposition: proposal ? 'proposed' : 'reviewed')
+          binding = Legion::Gaia::Mind::DreamRetainedQuestion.receipt(binding: dream[:retained_question])
+          receipt[:retained_question] = binding if binding
           receipt[:narrative] = entry[:narrative] if eligible_narration?(text: entry[:narrative])
           if dream[:inquiry] && receipt[:narrative] && entry[:inquiry]
             receipt[:inquiry] = profile.partnership.reviewed_inquiry(

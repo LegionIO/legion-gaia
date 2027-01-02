@@ -71,7 +71,8 @@ module Legion
         end
 
         def subject_context_input(identity:, state:, context:)
-          return if context[:eligibility_revision] || context[:knowledge]
+          return if context[:eligibility_revision]
+          return if ordinary_pursuit?(context: context)
           return unless state[:observations].positive? && eligible_context?(context, identity)
           return if Legion::Gaia::Mind::RetainedQuestion.rows(context: context).empty?
 
@@ -79,7 +80,9 @@ module Legion
           references = turn_references(identity: identity, key: key)
           source = Legion::Gaia::Mind::Partnership.new(store: @store, state: state, context: context,
                                                        references: references)
-          subjects = source.current_subject_reader
+          return if source.eligibility_revision
+
+          subjects = source.current_subject_reader(known_only: true)
           return unless subjects&.call&.any?
 
           { key: key, references: references, subjects: subjects }
@@ -104,7 +107,13 @@ module Legion
           return false unless current[:generation] == state[:generation]
 
           row = current[:contexts].find { |item| item[:key] == key }
-          row && row[:eligibility_revision].nil? && !row[:knowledge]
+          row && row[:eligibility_revision].nil? && !ordinary_pursuit?(context: row)
+        end
+
+        def ordinary_pursuit?(context:)
+          Array(context.dig(:pursuit, :goals)).any? do |goal|
+            goal.is_a?(Hash) && !goal.key?(:subject)
+          end
         end
 
         def current_subject_selection?(partner:, original:, revision:, identity:)

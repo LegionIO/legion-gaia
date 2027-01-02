@@ -30,6 +30,11 @@ module Legion
             ids?(ids: source[:source_trace_ids])
           end
 
+          def question_id?(value:, **)
+            value.is_a?(String) && value.ascii_only? &&
+              value.match?(/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/)
+          end
+
           def ids?(ids:, **)
             ids.is_a?(Array) && ids.size <= 100 && ids.uniq == ids &&
               ids.all? { |id| Legion::Gaia::Mind::Store.valid_id?(value: id) }

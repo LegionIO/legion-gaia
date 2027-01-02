@@ -224,6 +224,11 @@ RSpec.describe 'Retained GAIA questions' do
                                                { subject: source(wonder), question: wonder[:question], priority: 0.62 },
                                                { subject: source(second), question: second[:question], priority: 0.31 }
                                              ])
+      expect(partner.current_subject_reader(known_only: true).call).to eq([
+                                                                            { subject: source(wonder),
+                                                                              question: wonder[:question],
+                                                                              priority: 0.62 }
+                                                                          ])
     end
 
     it 'holds an adopted question when its exact source reader is unavailable' do
@@ -289,11 +294,38 @@ RSpec.describe 'Retained GAIA questions' do
       expect(store.read(identity: person)).to eq(before)
     end
 
-    it 'offers a current wonder to an off-tick conversation only when native participants are configured' do
-      expect(mind.dream_context(identity: person, context_key: 'global')).to be_nil
-      expect(Legion::LLM).not_to receive(:chat)
+    it 'returns a content-free current or withheld source status after reopening' do
+      initial = mind.retained_question_status(identity: person, question_id: first_id)
+      expect(initial).to include(available: true, question_id: first_id, retained_revision: captured(wonder)[:revision],
+                                 status: :current, source_revision: current_question[:revision], support: :known,
+                                 trace_count: 1)
+      expect(Legion::JSON.dump(initial)).not_to include(wonder[:question], trace[:trace_id])
+
+      reopened_store = Legion::Gaia::Mind::Store.new(database: db, agent_id: store.agent_id)
+      allow(reopened_store).to receive(:current?).and_return(true)
+      reopened = Legion::Gaia::Mind.new(store: reopened_store)
+      expect(reopened.retained_question_status(identity: person, question_id: first_id)).to eq(initial)
+
+      trace[:content_payload][:context_key] = 'another-project'
+      withheld = reopened.retained_question_status(identity: person, question_id: first_id)
+      expect(withheld).to include(available: true, question_id: first_id, status: :withheld,
+                                  reason: :scope_mismatch, trace_count: 1)
+      expect(withheld).not_to have_key(:source_revision)
+    end
+
+    it 'uses a current wonder as source-linked private Dream evidence without native participants' do
       before = store.read(identity: person)
       effective = current_question[:revision]
+      preview = mind.dream_context(identity: person, context_key: 'global')
+      expect(preview.dig(:evidence, :questions)).to eq([wonder[:question]])
+      expect(preview).not_to have_key(:conversation)
+      expect(preview[:retained_question]).to include(id: first_id, revision: effective, source: source(wonder))
+      expect(preview[:packed_source_occurrences]).to include(
+        field: :questions, text: wonder[:question],
+        origins: [include(kind: 'wonder', source: source(wonder), trace_ids: ['trace-17'])]
+      )
+      expect(store.read(identity: person)).to eq(before)
+
       Legion::Settings.with_overlay(gaia: { learning: { conversation: { participants: %w[first second] } } }) do
         preview = mind.dream_context(identity: person, context_key: 'global')
         expect(preview.dig(:evidence, :questions)).to eq([wonder[:question]])
@@ -304,10 +336,13 @@ RSpec.describe 'Retained GAIA questions' do
           origins: [include(kind: 'wonder', source: source(wonder), trace_ids: ['trace-17'])]
         )
         expect(store.read(identity: person)).to eq(before)
-
-        allow(reader).to receive(:trace).and_return(found: false)
-        expect(mind.dream_context(identity: person, context_key: 'global')).to be_nil
       end
+
+      allow(reader).to receive(:trace).and_return(found: false)
+      expect(mind.dream_context(identity: person, context_key: 'global')).to be_nil
+      allow(reader).to receive(:trace).and_return(found: true, trace: trace)
+      trace[:content_payload][:context_key] = 'another-project'
+      expect(mind.dream_context(identity: person, context_key: 'global')).to be_nil
     end
 
     it 'uses a current question only as a local ranking cue over existing facts' do
