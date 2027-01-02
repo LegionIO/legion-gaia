@@ -1206,8 +1206,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     say(name: :pattern)
     tentative = report[:hypotheses].fetch(0)
     prompts = []
-    allow(Legion::LLM).to receive(:chat) do |message:, **|
-      prompts << Legion::JSON.load(message)
+    allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, **|
+      prompt = narrator_prompt(message:, messages:)
+      prompts << Legion::JSON.load(prompt)
       narration(text: 'Habrá que comprobar esta idea en otro ensayo.')
     end
     Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)

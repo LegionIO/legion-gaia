@@ -18,10 +18,11 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
   before do
     submit(text: 'For releases, always check rollback first.')
     allow(Legion::LLM).to receive(:started?).and_return(true)
-    allow(Legion::LLM).to receive(:chat) do |message:, caller:, **|
+    allow(Legion::LLM).to receive(:chat) do |caller:, message: nil, messages: nil, **|
       expect(caller).to include(extension: 'lex-agentic-language')
       expect(db.in_transaction?).to be(false)
-      entered << Legion::JSON.load(message)
+      prompt = narrator_prompt(message:, messages:)
+      entered << Legion::JSON.load(prompt)
       raise 'test narration stalled' unless release.pop(timeout: 5)
 
       narration(text: 'Check a synthetic record with an older reader.')
@@ -46,8 +47,9 @@ RSpec.describe Legion::Gaia, 'private Language jobs' do
     expect(runner.review(operation_id: schedule)).to eq(success: true, status: :reviewed)
     expect(entered.pop(timeout: 1)[:previous_narrations]).to be_empty
     restart
-    allow(Legion::LLM).to receive(:chat) do |message:, **|
-      expect(Legion::JSON.load(message).fetch(:previous_narrations)).to eq([first])
+    allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, **|
+      prompt = narrator_prompt(message:, messages:)
+      expect(Legion::JSON.load(prompt).fetch(:previous_narrations)).to eq([first])
       narration(text: 'Compare the observed result with the expected result.')
     end
     result = runner.review(operation_id: schedule)

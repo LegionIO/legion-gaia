@@ -58,9 +58,16 @@ RSpec.describe Legion::Gaia, 'idle dreams after restart' do
         prompts = []
         require 'legion/llm/inference/response'
         Legion::LLM.define_singleton_method(:started?) { Legion::Settings[:llm][:enabled] == true }
-        Legion::LLM.define_singleton_method(:chat) do |message:, caller:, **|
+        Legion::LLM.define_singleton_method(:chat) do |message: nil, messages: nil, caller:, **|
           raise 'unexpected inference' unless caller[:mode] == :narrator
-          prompts << Legion::JSON.load(message)
+          prompt = message
+          if prompt.nil? && messages.is_a?(Array) && messages.one?
+            row = messages.first
+            prompt = row[:content] if row.is_a?(Hash) && row[:role] == :user && row[:content].is_a?(String)
+          end
+          raise 'missing narrator prompt' unless prompt.is_a?(String)
+
+          prompts << Legion::JSON.load(prompt)
           message = { role: :assistant, content: "Journal note from #{ARGV.first} number #{prompts.size}." }
           Legion::LLM::Inference::Response.build(request_id: 'request', conversation_id: 'dialogue',
                                                  message: message, stop: { reason: :end_turn })

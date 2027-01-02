@@ -19,10 +19,11 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
   let(:jobs) { [] }
 
   before do
-    allow(Legion::LLM).to receive(:chat) do |message:, caller:, **|
+    allow(Legion::LLM).to receive(:chat) do |caller:, message: nil, messages: nil, **|
       expect(caller).to include(extension: 'lex-agentic-language')
       expect(db.in_transaction?).to be(false)
-      prompts << Legion::JSON.load(message)
+      prompt = narrator_prompt(message:, messages:)
+      prompts << Legion::JSON.load(prompt)
       during_narration.shift&.call
       narration(text: "I wonder whether upgrade should come first on attempt #{prompts.length}.")
     end
