@@ -2,7 +2,9 @@
 
 require 'legion/logging/helper'
 require 'legion/extensions/agentic/language/helpers/dream'
+require 'legion/gaia/mind/dream_question_capture'
 require 'legion/gaia/mind/dream_history'
+require 'legion/gaia/mind/dream_review_persistence'
 require 'legion/gaia/settings'
 
 module Legion
@@ -12,7 +14,9 @@ module Legion
       # neither the evidence, the permission to run it, nor its outcome.
       module DreamReview
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::DreamQuestionCapture
         include Legion::Gaia::Mind::DreamHistory
+        include Legion::Gaia::Mind::DreamReviewPersistence
 
         REVIEW_FIELDS = %i[at disposition fingerprints revision scope source].freeze
 
@@ -70,12 +74,14 @@ module Legion
             proposal = nil
           end
           receipt = dream_receipt(dream: dream, entry: entry, proposal: proposal, profile: profile)
+          capture = dream_question_capture(identity:, state:, profile:, dream:, entry:, receipt:)
           result = @store.update(identity: identity, event: event) do |live, _|
             target = live[:contexts].find { |row| row[:key] == context_key }
             valid = current_review?(live: live, state: state, profile: profile, target: target, grants: revisions)
             next { recorded: false } unless valid
 
-            persist_review!(state: live, context: target, clock: clock, receipt: receipt, proposal: proposal)
+            persist_review!(state: live, context: target, clock: clock, receipt: receipt, proposal: proposal,
+                            capture: capture)
           end
 
           if result[:recorded]
@@ -204,27 +210,6 @@ module Legion
             receipt[:settled] = actual if actual == dream[:settled]
           end
           receipt
-        end
-
-        def persist_review!(state:, context:, clock:, receipt:, proposal:)
-          row = scheduled_projects(state: state).find { |item| item[:context_key] == context[:key] }
-          return { recorded: false } unless row && row[:clock][:last_signal_at] == clock[:last_signal_at]
-          return { recorded: false } unless clock[:last_dream_completed_at]
-
-          row[:clock] = clock
-          row.delete(:settled)
-          row[:settled] = receipt[:settled] if receipt[:settled]
-          entry = receipt.slice(*Legion::Gaia::Mind::DreamReview::REVIEW_FIELDS)
-          entry[:at] = clock[:last_dream_completed_at]
-          reviews = append_review!(state: state, context: context, entry: entry, narrative: receipt[:narrative],
-                                   inquiry: receipt[:inquiry])
-          if proposal
-            return { recorded: false } unless reviews.last == entry
-
-            context[:pending_release_check] = proposal
-            context[:pending] = true
-          end
-          { recorded: true }
         end
 
         def dream_profile(state:, context_key:, **)

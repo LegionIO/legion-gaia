@@ -45,9 +45,17 @@ RSpec.describe 'Retained GAIA questions' do
 
   it 'captures every actual WMI row independently of attended wording and preserves it after reopening' do
     second = wonder.merge(wonder_id: second_id, source_trace_ids: [], question: 'What changes the threshold?')
-    expect(accepted_tick(rows: [wonder, second])).to include(recorded: true)
+    result = accepted_tick(rows: [wonder, second])
+    expect(result).to include(recorded: true)
     expected = [captured(wonder), captured(second)]
     expect(context[:retained_questions]).to eq(expected)
+    expect(result[:question_retention_receipt]).to eq(
+      candidates: 2,
+      outcomes: [
+        { retained: true, reason: :captured, opaque_question_id: first_id, source_revision: expected.first[:revision] },
+        { retained: true, reason: :captured, opaque_question_id: second_id, source_revision: expected.last[:revision] }
+      ]
+    )
     observations = store.read(identity: person)[:observations]
     original = Legion::Data::Model::Local::Gaia::Observation.on(database: db).all
 

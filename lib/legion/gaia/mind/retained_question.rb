@@ -96,7 +96,8 @@ module Legion
 
           def capture!(store:, context:, wonder:, captured_event:, **)
             candidate = project(wonder: wonder)
-            return unless candidate && digest?(value: captured_event)
+            return { retained: false, reason: :invalid_wonder } unless candidate
+            return { retained: false, reason: :invalid_capture_event } unless digest?(value: captured_event)
 
             source = candidate[:source]
             limit = Legion::Settings[:gaia][:knowledge][:memory_audit_limit].clamp(1, 100)
@@ -112,17 +113,19 @@ module Legion
             if previous && (previous[:source] != source || previous[:question] != candidate[:question])
               return { retained: false, reason: :question_conflict, source: source }
             end
-            if !previous && entries.size >= limit.clamp(1, 32)
-              return { retained: false, reason: :question_capacity, source: source }
-            end
 
-            unless previous
-              revision = store.digest(parts: ['retained_question', source, candidate[:question]])
-              entries += [candidate.merge(captured_event: captured_event, revision: revision)]
+            if previous
+              context.delete(:retained_question)
+              context[:retained_questions] = entries
+              return { retained: true, reason: :already_retained, source: source, revision: previous[:revision] }
             end
+            return { retained: false, reason: :question_capacity, source: source } if entries.size >= limit.clamp(1, 32)
+
+            revision = store.digest(parts: ['retained_question', source, candidate[:question]])
+            entries += [candidate.merge(captured_event: captured_event, revision: revision)]
             context.delete(:retained_question)
             context[:retained_questions] = entries
-            { retained: true, source: source }
+            { retained: true, reason: :captured, source: source, revision: revision }
           end
         end
       end

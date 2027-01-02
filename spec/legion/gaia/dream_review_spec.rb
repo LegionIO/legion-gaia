@@ -120,6 +120,54 @@ RSpec.describe Legion::Gaia, 'approved local dream checks' do
     expect(clock).to include(last_dream_completed_at: nil, last_dream_deferred_at: an_instance_of(Integer))
   end
 
+  it 'retains one accepted Dream inquiry locally without manufacturing a human observation' do
+    teach
+    question = 'What evidence would confirm the rollback order?'
+    inquiry = {
+      question: question,
+      objective: 'Compare the available rollback ordering evidence.',
+      countercheck: 'Look for a contradictory sequence in the accepted review.'
+    }
+    curiosity = instance_double('Curiosity runner')
+    allow(described_class.registry).to receive(:curiosity_for).and_return(curiosity)
+    allow(curiosity).to receive(:generate_wonder)
+      .with(question: question, gap_type: :unknown, source_trace_ids: []).and_return(
+        wonder_id: '6b043c86-ad2a-4124-9776-d7025537ab18', question: question, domain: 'release_review',
+        source_trace_ids: [], salience: 0.8, information_gain: 0.9, attempts: 0, resolved: false
+      )
+    allow(described_class.mind).to receive(:commit_review).and_wrap_original do |commit, entry:, **options|
+      commit.call(entry: entry.merge(inquiry: inquiry), **options)
+    end
+
+    observations = report(project: project)[:observations]
+    expect(review.dig(:results, :dream_narration, :success)).to be(true)
+    row = context_state.fetch(:retained_questions).find { |item| item[:question] == question }
+    expect(row).to include(question: question, score: 0.84,
+                           source: include(kind: 'wonder', domain: 'release_review', source_trace_ids: []))
+    expect(report(project: project)[:observations]).to eq(observations)
+  end
+
+  it 'retains one bounded accepted narrative question when no inquiry triple is present' do
+    teach
+    question = 'What evidence would confirm the rollback order?'
+    curiosity = instance_double('Curiosity runner')
+    allow(described_class.registry).to receive(:curiosity_for).and_return(curiosity)
+    allow(curiosity).to receive(:generate_wonder)
+      .with(question: question, gap_type: :unknown, source_trace_ids: []).and_return(
+        wonder_id: '418fc925-8637-45ce-a259-aa96557f5120', question: question, domain: 'release_review',
+        source_trace_ids: [], salience: 0.7, information_gain: 0.8, attempts: 0, resolved: false
+      )
+    allow(described_class.mind).to receive(:commit_review).and_wrap_original do |commit, entry:, **options|
+      commit.call(entry: entry.except(:inquiry).merge(narrative: "#{question} The review remains tentative."),
+                  **options)
+    end
+
+    expect(review.dig(:results, :dream_narration, :success)).to be(true)
+    row = context_state.fetch(:retained_questions).find { |item| item[:question] == question }
+    expect(row).to include(question: question, score: 0.74,
+                           source: include(kind: 'wonder', domain: 'release_review', source_trace_ids: []))
+  end
+
   it 'distinguishes a repeated narration in the tracked callback while preserving the direct receipt' do
     teach
     repeated = narration(text: 'I should compare both rollback plans.')

@@ -202,6 +202,34 @@ RSpec.describe Legion::Gaia::Routes do
         expect(result.dig(:body, :summary, :counts).values.sum).to eq(200)
       end
 
+      it 'returns a structural WMI retention receipt only in the verified owner conversation' do
+        history = Legion::Gaia::TickHistory.new
+        history.record(
+          tick_result: {
+            results: { working_memory_integration: { status: :completed, meaningful: true } },
+            individuality: {
+              question_retention_receipt: {
+                candidates: 1,
+                outcomes: [{ retained: true, reason: :captured,
+                             opaque_question_id: '6b043c86-ad2a-4124-9776-d7025537ab18',
+                             source_revision: 'a' * 64, question: 'private question' }]
+              }
+            }
+          },
+          identity: 'human-a', conversation_id: 'conversation-a'
+        )
+        allow(Legion::Gaia).to receive(:tick_history).and_return(history)
+
+        ctx = build_route_context(gaia_up: true, params: { conversation_id: 'conversation-a' })
+        receipt = ctx.instance_exec(&ticks_block).dig(:body, :events).first[:question_retention]
+        expect(receipt).to include(candidates: 1, outcomes: [include(retained: true, reason: 'captured')])
+        expect(Legion::JSON.dump(receipt)).not_to include('private question')
+
+        other = build_route_context(gaia_up: true, env: owner_env(identity: 'human-b'),
+                                    params: { conversation_id: 'conversation-a' })
+        expect(other.instance_exec(&ticks_block).dig(:body, :events)).to be_empty
+      end
+
       it 'defaults to 50 events when no limit param is given' do
         ctx = build_route_context(gaia_up: true, params: {})
         result = ctx.instance_exec(&ticks_block)
