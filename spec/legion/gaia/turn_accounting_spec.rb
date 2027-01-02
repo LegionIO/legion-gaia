@@ -47,7 +47,7 @@ RSpec.describe Legion::Gaia::Mind::Reasoning, 'turn accounting' do
       expect(thinking).to eq(enabled: false)
       chat_reply(data: empty)
     end
-    expect(observe(conversation_thinking_budget: 1024)).to include(interpreted: true)
+    expect(observe(conversation_thinking: false, conversation_thinking_budget: 1024)).to include(interpreted: true)
     expect(events.first).to include('thinking=false', 'requested_thinking_budget=unset')
   end
 

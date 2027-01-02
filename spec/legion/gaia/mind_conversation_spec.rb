@@ -1348,6 +1348,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
   end
 
   describe 'hosted learning' do
+    include_context 'a deferred GAIA interpretation'
+
     let(:jobs) { [] }
     let(:turn_jobs) { Legion::Extensions::Agentic::Learning::TurnJobs }
     let(:http_turn) do
@@ -1397,8 +1399,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
           events << [level, message || block.call, fields]
         end
       end
-      expect(Legion::Settings[:gaia][:learning][:conversation_thinking]).to be(false)
-      Legion::Settings.with_overlay(gaia: { learning: { conversation_thinking: true } }) do
+      expect(Legion::Settings[:gaia][:learning][:conversation_thinking]).to be(true)
+      Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: false } }) do
         expect(Legion::Gaia.observe_turn(**http_turn)).to include(interpretation_status: :queued)
         expect(jobs.first.call).to include(status: :learned)
       end
@@ -1432,7 +1434,6 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     end
 
     it 'can wait for interpretation and review of a hosted turn without also queuing it' do
-      expect(Legion::Settings[:gaia][:learning][:wait_for_interpretation]).to be(false)
       Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: true,
                                                         conversation_thinking: true } }) do
         expect(Legion::Gaia.observe_turn(**http_turn)).to include(observed: true, interpreted: true,

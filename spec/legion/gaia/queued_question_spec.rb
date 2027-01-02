@@ -5,6 +5,7 @@ require 'digest/sha2'
 
 RSpec.describe Legion::Gaia, 'a previously interpreted question during queued learning' do
   include_context 'a verified GAIA partnership'
+  include_context 'a deferred GAIA interpretation'
 
   let(:worker) { Legion::Extensions::Agentic::Learning::TurnJobs }
   let(:store) { Legion::Gaia::Mind::Store.new(database: db, agent_id: agent) }

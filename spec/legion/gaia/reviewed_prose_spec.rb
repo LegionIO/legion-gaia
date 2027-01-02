@@ -5,6 +5,7 @@ require 'digest/sha2'
 
 RSpec.describe Legion::Gaia, 'reviewed human prose' do
   include_context 'a verified GAIA partnership'
+  include_context 'a deferred GAIA interpretation'
 
   let(:store) { Legion::Gaia::Mind::Store.new(database: db, agent_id: agent) }
   let(:claim) { 'A migration checklist before the release' }

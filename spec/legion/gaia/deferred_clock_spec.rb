@@ -5,6 +5,7 @@ require 'digest/sha2'
 
 RSpec.describe Legion::Gaia::Mind::IdleSchedule, 'the first deferred observation' do
   include_context 'a verified GAIA partnership'
+  include_context 'a deferred GAIA interpretation'
 
   let(:jobs) { [] }
   let(:admitted) { Time.now.utc }

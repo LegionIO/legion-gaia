@@ -6,6 +6,9 @@
 - Prepare a bounded projection of each independently current retained question for the Executive subject contract, while holding an already adopted typed subject when its exact source reader is unavailable. The projection creates no human evidence, work, task or activation.
 - Carry a supplied process-local projection through the existing Partnership, GoalContext and Executive Initiative constructors without performing source I/O in the owner transaction.
 
+### Changed
+- Enable GAIA's existing absence observation, inline interpretation wait, and human-stage conversation thinking by default. Explicit operator `false` overrides remain authoritative; quiet-hours suppression and auth-bound external channels remain opt-in.
+
 ## [0.13.42] - 2027-01-01
 
 ### Fixed

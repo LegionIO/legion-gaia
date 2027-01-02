@@ -129,3 +129,12 @@ RSpec.shared_context 'a verified GAIA partnership' do
     Array(advice(id: id, **context)[:partner_directives]).map { |item| item.fetch(:text) }
   end
 end
+
+# Deferred-turn examples exercise the explicit asynchronous policy. Keeping
+# that override in the fixture makes the production default-on path visible
+# elsewhere while preserving coverage of the supported false override.
+RSpec.shared_context 'a deferred GAIA interpretation' do
+  around do |example|
+    Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: false } }) { example.run }
+  end
+end

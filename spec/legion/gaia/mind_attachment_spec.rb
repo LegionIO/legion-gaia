@@ -109,7 +109,9 @@ RSpec.describe Legion::Gaia::Mind::Attachment do
     before = report[:observations]
     expect(Legion::Gaia.sensory_buffer).not_to receive(:push)
     expect(Legion::Gaia.proactive_dispatcher).not_to receive(:queue_intent)
-    expect(candidate_count(now: start + 600)).to be_nil
+    Legion::Settings.with_overlay(gaia: { absence: { enabled: false } }) do
+      expect(candidate_count(now: start + 600)).to be_nil
+    end
 
     Legion::Settings.with_overlay(gaia: { absence: { enabled: true, pattern_cache_ttl: 10 } }) do
       expect(candidate_count(now: start + 280)).to eq(0)

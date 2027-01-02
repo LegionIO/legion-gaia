@@ -141,15 +141,22 @@ RSpec.describe Legion::Gaia::Settings do
       expect(settings[:channels][:cli]).to include(enabled: true, review_wait_timeout: 300.0, review_poll_interval: 1.0)
     end
 
-    it 'enables useful in-band prompts while keeping external outreach and elapsed decay opt-in' do
-      expect(settings[:learning]).to include(ask_for_confirmation: true, show_milestones: true)
-      expect(settings[:absence]).to include(enabled: false, min_intervals: 3)
+    it 'enables functional learning defaults while preserving explicit opt-outs and suppressed quiet hours' do
+      expect(settings[:learning]).to include(ask_for_confirmation: true, show_milestones: true,
+                                             wait_for_interpretation: true, conversation_thinking: true)
+      expect(settings[:absence]).to include(enabled: true, min_intervals: 3)
+      expect(settings.dig(:notifications, :quiet_hours, :enabled)).to be(false)
       expect(settings[:partner]).to include(identity_decay_interval_seconds: nil, min_observations: 2)
-      policy = { learning: { ask_for_confirmation: false, show_milestones: false } }
+      policy = {
+        absence: { enabled: false },
+        learning: { ask_for_confirmation: false, show_milestones: false,
+                    wait_for_interpretation: false, conversation_thinking: false }
+      }
       Legion::Settings.with_overlay(gaia: policy) do
         active = Legion::Settings[:gaia]
         described_class.validate!(values: active)
         expect(active[:learning]).to include(policy[:learning])
+        expect(active[:absence]).to include(policy[:absence])
       end
     end
 

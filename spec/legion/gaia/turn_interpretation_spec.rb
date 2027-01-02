@@ -6,6 +6,7 @@ require 'timeout'
 
 RSpec.describe Legion::Gaia, 'the terminal status of a deferred turn' do
   include_context 'a verified GAIA partnership'
+  include_context 'a deferred GAIA interpretation'
 
   let(:turn_jobs) { Legion::Extensions::Agentic::Learning::TurnJobs }
   let(:jobs) { [] }

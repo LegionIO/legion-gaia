@@ -5,6 +5,11 @@ require 'legion/extensions/agentic/executive/runners/goals'
 
 RSpec.describe Legion::Gaia, 'idle goal scheduling' do
   include_context 'a verified GAIA partnership'
+  include_context 'a deferred GAIA interpretation'
+
+  around do |example|
+    Legion::Settings.with_overlay(gaia: { absence: { enabled: false } }) { example.run }
+  end
 
   let(:store) { described_class.instance_variable_get(:@mind_store) }
   let(:runner) { Legion::Extensions::Agentic::Executive::Runners::Goals }

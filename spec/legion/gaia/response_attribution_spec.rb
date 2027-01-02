@@ -71,6 +71,7 @@ RSpec.describe Legion::Gaia::ResponseAttribution do
 
   context 'when interpretation finishes after an onboarding proposal' do
     include_context 'a verified GAIA partnership'
+    include_context 'a deferred GAIA interpretation'
 
     let(:gaia) { Legion::Gaia }
     let(:jobs) { [] }
