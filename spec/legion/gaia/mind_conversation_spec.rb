@@ -1159,9 +1159,10 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(decision[:research]).to contain_exactly(include(tool: tool, sources: [include(id: 91)]))
       expect(Legion::JSON.dump(decision)).not_to include(notes)
       prompts = []
-      allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, **|
-        if message
-          prompts << Legion::JSON.load(message)
+      allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, caller: nil, **|
+        if caller&.dig(:mode) == :narrator
+          prompt = narrator_prompt(message:, messages:)
+          prompts << Legion::JSON.load(prompt)
           next narration(text: '¿Sigue al día esa lista para el ensayo?')
         end
 
@@ -1232,9 +1233,10 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     teach
     prompts = []
     allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, caller: nil, **|
-      if message
+      if caller&.dig(:mode) == :narrator
         expect(caller[:mode]).to eq(:narrator)
-        prompts << Legion::JSON.load(message)
+        prompt = narrator_prompt(message:, messages:)
+        prompts << Legion::JSON.load(prompt)
         next narration(text: "Anotación del ensayo número #{prompts.size}.")
       end
 
