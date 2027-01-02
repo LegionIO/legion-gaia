@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.13.44] - 2027-01-02
+
+### Added
+- Decode the exact version-two release-check source grammar through the existing owner-scoped source reader and expose only Executive's public prediction fields to the upcoming consumption path. Unknown or malformed versions never fall back to legacy interpretation; valid version-two sources remain explicitly held until consumption and independent assessment are implemented.
+
 ## [0.13.43] - 2027-01-01
 
 ### Added

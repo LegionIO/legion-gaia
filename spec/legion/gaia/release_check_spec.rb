@@ -175,7 +175,7 @@ RSpec.describe Legion::Gaia, 'verified private release checks' do
     queued = []
     allow(Legion::Logging).to receive(:async_producer?).and_return(true)
     allow(Legion::Logging).to receive(:defer_log_call) { |**call| queued << call }
-    expect(active.send(:checked_document, "{\"private\":#{marker}}")).to be_nil
+    expect(active.send(:checked_document, text: "{\"private\":#{marker}}", focus: 'rollback')).to be_nil
     expect(queued.size).to eq(1)
     call = queued.first
     expect(call[:method_name]).to eq(:handle_exception)
@@ -189,5 +189,22 @@ RSpec.describe Legion::Gaia, 'verified private release checks' do
     expect([error.inspect, call[:keywords].inspect, *error.backtrace].join).not_to include(marker)
     event = Legion::Logging::EventBuilder.build_exception(exception: error, level: :warn)
     expect(Legion::JSON.dump(event)).not_to include(marker)
+  end
+
+  it 'reads only the exact version-two release grammar and projects no occurrence or observation reference' do
+    path = File.expand_path('../../fixtures/release_check_v2.json', __dir__)
+    document = Legion::JSON.load(File.read(path))
+    active = described_class.mind
+    decoded = active.send(:checked_document, text: Legion::JSON.dump(document), focus: 'rollback')
+    expected = {
+      required: %w[id owner], fixture_fields: ['id'], contract_fields: %w[id region], stages: %w[fixture contract]
+    }
+    expect(decoded).to include(version: 2, document: document, prediction_inputs: [expected])
+    expect(Legion::JSON.dump(decoded.fetch(:prediction_inputs))).not_to include('occurrence-1', 'observation-1')
+
+    [document.merge(v: 1), document.merge(v: 3),
+     document.merge(trials: [document[:trials].first] * 2)].each do |invalid|
+      expect(active.send(:checked_document, text: Legion::JSON.dump(invalid), focus: 'rollback')).to be_nil
+    end
   end
 end
