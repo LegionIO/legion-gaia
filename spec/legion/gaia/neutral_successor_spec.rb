@@ -6,6 +6,7 @@ require 'timeout'
 
 RSpec.describe Legion::Gaia, 'a need confirmed after newer contacts' do
   include_context 'a verified GAIA partnership'
+  include_context 'a deferred GAIA interpretation'
 
   let(:jobs) { {} }
   let(:during) { [] }

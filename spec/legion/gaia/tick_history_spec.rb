@@ -25,6 +25,33 @@ RSpec.describe Legion::Gaia::TickHistory do
     expect(event[:handlers].map { |handler| handler[:status] }).to eq(%i[completed failed])
   end
 
+  it 'exposes only an owner-scoped structural question-retention receipt on the WMI event' do
+    revision = 'a' * 64
+    result = {
+      results: { working_memory_integration: { status: :completed, meaningful: true, top_wonders: ['private'] } },
+      individuality: {
+        question_retention_receipt: {
+          candidates: 1,
+          outcomes: [{ retained: true, reason: :captured,
+                       opaque_question_id: '6b043c86-ad2a-4124-9776-d7025537ab18', source_revision: revision,
+                       question: 'private', source_trace_ids: ['private-trace'] }]
+        }
+      }
+    }
+    history.record(tick_result: result, identity: 'alice', conversation_id: 'c1')
+
+    event = history.recent(identity: 'alice', conversation_id: 'c1').first
+    expect(event).to include(
+      question_retention: {
+        candidates: 1,
+        outcomes: [{ retained: true, reason: 'captured',
+                     opaque_question_id: '6b043c86-ad2a-4124-9776-d7025537ab18', source_revision: revision }]
+      }
+    )
+    expect(Legion::JSON.dump(event)).not_to include('private')
+    expect(history.recent(identity: 'bob')).to be_empty
+  end
+
   it 'filters interleaved human/conversation events without including another owner' do
     history.record(tick_result: { results: { sensory_processing: { filtered: [{ value: 'one' }], elapsed_ms: 1.5 } } },
                    identity: 'alice', conversation_id: 'a1')

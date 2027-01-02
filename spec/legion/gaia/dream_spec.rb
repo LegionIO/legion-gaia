@@ -14,11 +14,12 @@ RSpec.describe Legion::Gaia, 'dream continuity' do
   let(:other) { 'reader-2' }
 
   before do
-    allow(Legion::LLM).to receive(:chat) do |message:, system:, caller:, **|
+    allow(Legion::LLM).to receive(:chat) do |system:, caller:, message: nil, messages: nil, **|
       expect(system).to include('dream journal')
       expect(caller).to include(extension: 'lex-agentic-language')
       expect(db.in_transaction?).to be(false)
-      prompts << Legion::JSON.load(message)
+      prompt = narrator_prompt(message:, messages:)
+      prompts << Legion::JSON.load(prompt)
       pending.shift&.call
       narration(text: replies.shift)
     end

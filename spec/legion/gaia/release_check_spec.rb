@@ -21,10 +21,10 @@ RSpec.describe Legion::Gaia, 'verified private release checks' do
   before do
     clock
     allow(Time).to receive(:now) { clock[:now] }
-    allow(Legion::LLM).to receive(:chat) do |message:, caller:, **|
+    allow(Legion::LLM).to receive(:chat) do |caller:, message: nil, messages: nil, **|
       expect(caller[:extension]).to eq('lex-agentic-language')
       expect(db.in_transaction?).to be(false)
-      narrations << message
+      narrations << narrator_prompt(message:, messages:)
       narration(text: "Review #{narrations.size} needs a measured compatibility check.")
     end
   end

@@ -93,6 +93,22 @@ module Legion
           fields
         end
 
+        def question_status(question_id:, **)
+          codec = Legion::Gaia::Mind::RetainedQuestion
+          return { available: false, reason: :invalid_question } unless codec.question_id?(value: question_id)
+
+          retained = codec.rows(context: @context).find { |row| row.dig(:source, :wonder_id) == question_id }
+          return { available: false, reason: :not_found } unless retained
+
+          structural = { available: true, question_id: question_id.dup.freeze,
+                         retained_revision: retained[:revision].dup.freeze,
+                         trace_count: retained[:source][:source_trace_ids].size }
+          current = current_question(source: retained[:source])
+          return structural.merge(status: :withheld, reason: current[:reason]) unless current[:status] == :current
+
+          structural.merge(status: :current, source_revision: current[:revision], support: current[:support])
+        end
+
         private
 
         def withheld_question(reason:, **)

@@ -63,8 +63,10 @@ module Legion
         # or correction cannot transfer these matches to a different subject.
         def reference_matches(**)
           current = report
-          need = current.dig(:selected_pursuit, :need_id)
+          pursuit = current[:selected_pursuit]
+          need = pursuit&.dig(:need_id)
           fact = current[:concepts].find { |row| row[:id] == need }
+          fact ||= goal_context.reference_fact(goal: pursuit) if pursuit
           return unless fact
 
           query = @store.digest(parts: [@state[:owner], reference_scope, reference_cues(fact:)])
@@ -193,7 +195,7 @@ module Legion
         def goal_context
           @goal_context ||= Legion::Gaia::Mind::GoalContext.new(
             store: @store, owner: @state.fetch(:owner), scope: @scope,
-            support: method(:bootstrap_support), knowledge: method(:knowledge)
+            support: method(:bootstrap_support), knowledge: method(:knowledge), subjects: subject_reader
           )
         end
 
@@ -233,8 +235,12 @@ module Legion
             context: @context, scope: @scope, knowledge: method(:executive_knowledge),
             selector: method(:choose_supported_work),
             budget: Legion::Extensions::Agentic::Homeostasis::Metabolism::Helpers::IdleBudget.method(:idle_budget),
-            imprint: -> { Legion::Gaia::Mind::Experience.imprint_for(state: @state) }
+            imprint: -> { Legion::Gaia::Mind::Experience.imprint_for(state: @state) }, subjects: subject_reader
           )
+        end
+
+        def subject_reader
+          @subjects.respond_to?(:detail) ? @subjects : method(:subject_projection)
         end
       end
     end

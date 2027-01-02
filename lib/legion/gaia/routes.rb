@@ -316,6 +316,27 @@ module Legion
         end
       end
 
+      def register_question_route(app:, **)
+        register_owner_route(app: app, verb: :get, path: '/api/gaia/questions/:question_id') do |identity, project|
+          id = params[:question_id]
+          valid = request.env['QUERY_STRING'].to_s.empty? && request.body&.read(1).to_s.empty? &&
+                  params.keys.map(&:to_s).sort == ['question_id'] &&
+                  Legion::Gaia::Mind::RetainedQuestion.question_id?(value: id)
+          halt 400, json_error('invalid_request', 'use one retained question ID') unless valid
+
+          result = Legion::Gaia.retained_question_status(identity: identity, question_id: id, project: project)
+          status_code = if result[:reason] == :not_found
+                          404
+                        elsif result[:available]
+                          200
+                        else
+                          409
+                        end
+          fields = %i[available question_id retained_revision source_revision status reason support trace_count]
+          json_response(result.slice(*fields), status_code: status_code)
+        end
+      end
+
       def register_dream_route(app:, **)
         register_owner_route(app: app, verb: :get, path: '/api/gaia/dream') do |identity, project|
           unless params.empty? && request.body&.read(1).to_s.empty?
@@ -450,6 +471,7 @@ module Legion
 
       def register_mind_routes(app:, **)
         register_mind_route(app: app)
+        register_question_route(app: app)
         register_dream_route(app: app)
         register_concepts_route(app: app)
         register_goal_review_routes(app: app)
@@ -688,6 +710,7 @@ module Legion
       class << self
         private :register_helpers, :register_endpoints,
                 :register_owner_route, :register_mind_route, :register_dream_route,
+                :register_question_route,
                 :register_goal_feedback_route, :register_goal_review_routes, :register_mind_routes,
                 :register_concepts_route, :register_detail_route, :register_concept_feedback_route,
                 :register_status_route, :register_ticks_route, :register_channels_route,

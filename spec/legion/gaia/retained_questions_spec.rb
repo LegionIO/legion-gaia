@@ -45,9 +45,17 @@ RSpec.describe 'Retained GAIA questions' do
 
   it 'captures every actual WMI row independently of attended wording and preserves it after reopening' do
     second = wonder.merge(wonder_id: second_id, source_trace_ids: [], question: 'What changes the threshold?')
-    expect(accepted_tick(rows: [wonder, second])).to include(recorded: true)
+    result = accepted_tick(rows: [wonder, second])
+    expect(result).to include(recorded: true)
     expected = [captured(wonder), captured(second)]
     expect(context[:retained_questions]).to eq(expected)
+    expect(result[:question_retention_receipt]).to eq(
+      candidates: 2,
+      outcomes: [
+        { retained: true, reason: :captured, opaque_question_id: first_id, source_revision: expected.first[:revision] },
+        { retained: true, reason: :captured, opaque_question_id: second_id, source_revision: expected.last[:revision] }
+      ]
+    )
     observations = store.read(identity: person)[:observations]
     original = Legion::Data::Model::Local::Gaia::Observation.on(database: db).all
 
@@ -205,6 +213,59 @@ RSpec.describe 'Retained GAIA questions' do
       expect(store.read(identity: person)).to eq(before)
     end
 
+    it 'projects each independently current question as a bounded Executive subject' do
+      second = wonder.merge(wonder_id: second_id, question: 'What changes the threshold?', score: 0.31,
+                            source_trace_ids: [])
+      accepted_tick(rows: [second], exchange: 'second')
+      state = store.read(identity: person)
+      partner = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: state[:contexts].first)
+
+      expect(partner.current_subjects).to eq([
+                                               { subject: source(wonder), question: wonder[:question], priority: 0.62 },
+                                               { subject: source(second), question: second[:question], priority: 0.31 }
+                                             ])
+      expect(partner.current_subject_reader(known_only: true).call).to eq([
+                                                                            { subject: source(wonder),
+                                                                              question: wonder[:question],
+                                                                              priority: 0.62 }
+                                                                          ])
+    end
+
+    it 'holds an adopted question when its exact source reader is unavailable' do
+      state = store.read(identity: person)
+      context = state[:contexts].first.merge(pursuit: { goals: [{ subject: source(wonder) }] })
+      partner = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context)
+      allow(reader).to receive(:trace).and_return(success: false, found: false, reason: :storage_unavailable)
+
+      expect(partner.current_subjects).to be_nil
+    end
+
+    it 'supplies one cached current-subject projection to Executive' do
+      state = store.read(identity: person)
+      subjects = [{ subject: source(wonder), question: wonder[:question], priority: wonder[:score] }]
+      calls = 0
+      source_reader = lambda do
+        calls += 1
+        subjects
+      end
+      partner = Legion::Gaia::Mind::Partnership.new(
+        store: store, state: state, context: state[:contexts].first,
+        subjects: source_reader
+      )
+      captured = nil
+      executive = Legion::Extensions::Agentic::Executive::GoalManagement::Initiative
+      allow(executive).to receive(:new) do |**options|
+        captured = options.fetch(:subjects)
+        double('Executive initiative')
+      end
+
+      partner.send(:initiative)
+
+      expect(captured.call).to eq(subjects)
+      expect(captured.call).to eq(subjects)
+      expect(calls).to eq(1)
+    end
+
     it 'withholds wrong scope, removed sources and unavailable reads without exposing material' do
       trace[:content_payload][:context_key] = 'another-project'
       expect(current_question).to eq(status: :withheld, reason: :scope_mismatch)
@@ -233,11 +294,38 @@ RSpec.describe 'Retained GAIA questions' do
       expect(store.read(identity: person)).to eq(before)
     end
 
-    it 'offers a current wonder to an off-tick conversation only when native participants are configured' do
-      expect(mind.dream_context(identity: person, context_key: 'global')).to be_nil
-      expect(Legion::LLM).not_to receive(:chat)
+    it 'returns a content-free current or withheld source status after reopening' do
+      initial = mind.retained_question_status(identity: person, question_id: first_id)
+      expect(initial).to include(available: true, question_id: first_id, retained_revision: captured(wonder)[:revision],
+                                 status: :current, source_revision: current_question[:revision], support: :known,
+                                 trace_count: 1)
+      expect(Legion::JSON.dump(initial)).not_to include(wonder[:question], trace[:trace_id])
+
+      reopened_store = Legion::Gaia::Mind::Store.new(database: db, agent_id: store.agent_id)
+      allow(reopened_store).to receive(:current?).and_return(true)
+      reopened = Legion::Gaia::Mind.new(store: reopened_store)
+      expect(reopened.retained_question_status(identity: person, question_id: first_id)).to eq(initial)
+
+      trace[:content_payload][:context_key] = 'another-project'
+      withheld = reopened.retained_question_status(identity: person, question_id: first_id)
+      expect(withheld).to include(available: true, question_id: first_id, status: :withheld,
+                                  reason: :scope_mismatch, trace_count: 1)
+      expect(withheld).not_to have_key(:source_revision)
+    end
+
+    it 'uses a current wonder as source-linked private Dream evidence without native participants' do
       before = store.read(identity: person)
       effective = current_question[:revision]
+      preview = mind.dream_context(identity: person, context_key: 'global')
+      expect(preview.dig(:evidence, :questions)).to eq([wonder[:question]])
+      expect(preview).not_to have_key(:conversation)
+      expect(preview[:retained_question]).to include(id: first_id, revision: effective, source: source(wonder))
+      expect(preview[:packed_source_occurrences]).to include(
+        field: :questions, text: wonder[:question],
+        origins: [include(kind: 'wonder', source: source(wonder), trace_ids: ['trace-17'])]
+      )
+      expect(store.read(identity: person)).to eq(before)
+
       Legion::Settings.with_overlay(gaia: { learning: { conversation: { participants: %w[first second] } } }) do
         preview = mind.dream_context(identity: person, context_key: 'global')
         expect(preview.dig(:evidence, :questions)).to eq([wonder[:question]])
@@ -248,10 +336,13 @@ RSpec.describe 'Retained GAIA questions' do
           origins: [include(kind: 'wonder', source: source(wonder), trace_ids: ['trace-17'])]
         )
         expect(store.read(identity: person)).to eq(before)
-
-        allow(reader).to receive(:trace).and_return(found: false)
-        expect(mind.dream_context(identity: person, context_key: 'global')).to be_nil
       end
+
+      allow(reader).to receive(:trace).and_return(found: false)
+      expect(mind.dream_context(identity: person, context_key: 'global')).to be_nil
+      allow(reader).to receive(:trace).and_return(found: true, trace: trace)
+      trace[:content_payload][:context_key] = 'another-project'
+      expect(mind.dream_context(identity: person, context_key: 'global')).to be_nil
     end
 
     it 'uses a current question only as a local ranking cue over existing facts' do
@@ -295,6 +386,63 @@ RSpec.describe 'Retained GAIA questions' do
         expect(reopened.read(identity: person)[:observations]).to eq(observations)
         expect(Legion::Settings[:gaia][:learning][:pursue_goals]).to be(false)
       end
+    end
+
+    it 'adopts one current retained question and binds its plan to the source revision' do
+      runtime = Legion::Gaia::Mind.new(store: store, registry: registry, installation: installation)
+      observations = store.read(identity: person)[:observations]
+      allow(store).to receive(:authorized?) { |capability:, **| %i[read learn pursue].include?(capability) }
+
+      runtime.reconsider_owner(identity: person, context_key: 'global')
+
+      state = store.read(identity: person)
+      active = context[:pursuit][:goals].first
+      expect(active).to include(subject: source(wonder), evidence_ids: [], status: 'active')
+      expect(state[:observations]).to eq(observations)
+
+      reader = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context).current_subject_reader
+      partner = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context, subjects: reader)
+      goal_context = partner.send(:goal_context)
+      allow(goal_context).to receive(:available?).and_return(false)
+      allow(goal_context).to receive(:installation_check).and_return(nil)
+      plan = goal_context.plan(goal: active)
+      expect(plan).to include(next_action: :prepare_locally, revision: be_a(String))
+
+      trace[:content_payload][:content] = 'The latch resets on temperature.'
+      updated_reader = Legion::Gaia::Mind::Partnership.new(store: store, state: state,
+                                                           context: context).current_subject_reader
+      updated = Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context,
+                                                    subjects: updated_reader)
+      updated_context = updated.send(:goal_context)
+      allow(updated_context).to receive(:available?).and_return(false)
+      allow(updated_context).to receive(:installation_check).and_return(nil)
+      expect(updated_context.plan(goal: active)[:revision]).not_to eq(plan[:revision])
+    end
+
+    it 'rejects a typed lease when its current retained source changes before use' do
+      runtime = Legion::Gaia::Mind.new(store: store, registry: registry, installation: installation)
+      allow(store).to receive(:authorized?) { |capability:, **| %i[read learn pursue].include?(capability) }
+      runtime.reconsider_owner(identity: person, context_key: 'global')
+
+      now = Time.now.to_i
+      operation_id = 'a' * 64
+      store.update(identity: person) do |state|
+        row = state[:contexts].first
+        row[:work_due] = now
+        row[:goal_operation] = { id: operation_id, kind: 'initiative', status: 'running', at: now, sequence: 1 }
+        { recorded: true }
+      end
+      state = store.read(identity: person)
+      operation = {
+        owner: state[:owner], generation: state[:generation], key: 'global', id: operation_id,
+        eligible: ->(**) { true }
+      }
+      claim = runtime.reserve_work(operation: operation, now: now) { true }
+      expect(claim.dig(:step, :subject)).to eq(source(wonder))
+      expect(runtime.current_work?(claim: claim, now: now)).to be(true)
+
+      trace[:content_payload][:content] = 'The latch resets on temperature.'
+      expect(runtime.current_work?(claim: claim, now: now)).to be(false)
     end
 
     %i[read learn].each do |missing|

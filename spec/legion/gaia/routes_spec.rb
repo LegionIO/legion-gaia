@@ -202,6 +202,34 @@ RSpec.describe Legion::Gaia::Routes do
         expect(result.dig(:body, :summary, :counts).values.sum).to eq(200)
       end
 
+      it 'returns a structural WMI retention receipt only in the verified owner conversation' do
+        history = Legion::Gaia::TickHistory.new
+        history.record(
+          tick_result: {
+            results: { working_memory_integration: { status: :completed, meaningful: true } },
+            individuality: {
+              question_retention_receipt: {
+                candidates: 1,
+                outcomes: [{ retained: true, reason: :captured,
+                             opaque_question_id: '6b043c86-ad2a-4124-9776-d7025537ab18',
+                             source_revision: 'a' * 64, question: 'private question' }]
+              }
+            }
+          },
+          identity: 'human-a', conversation_id: 'conversation-a'
+        )
+        allow(Legion::Gaia).to receive(:tick_history).and_return(history)
+
+        ctx = build_route_context(gaia_up: true, params: { conversation_id: 'conversation-a' })
+        receipt = ctx.instance_exec(&ticks_block).dig(:body, :events).first[:question_retention]
+        expect(receipt).to include(candidates: 1, outcomes: [include(retained: true, reason: 'captured')])
+        expect(Legion::JSON.dump(receipt)).not_to include('private question')
+
+        other = build_route_context(gaia_up: true, env: owner_env(identity: 'human-b'),
+                                    params: { conversation_id: 'conversation-a' })
+        expect(other.instance_exec(&ticks_block).dig(:body, :events)).to be_empty
+      end
+
       it 'defaults to 50 events when no limit param is given' do
         ctx = build_route_context(gaia_up: true, params: {})
         result = ctx.instance_exec(&ticks_block)
@@ -718,6 +746,45 @@ RSpec.describe Legion::Gaia::Routes do
       expect(ctx.instance_exec(&mind_route)[:status]).to eq(409)
       ctx = build_route_context(gaia_up: false)
       expect(catch(:halt) { ctx.instance_exec(&mind_route) }.first).to eq(503)
+    end
+  end
+
+  describe 'GET /api/gaia/questions/:question_id' do
+    let(:question_id) { '6b043c86-ad2a-4124-9776-d7025537ab18' }
+    let(:question_route) do
+      capture_route(registration: :register_question_route, verb: :get,
+                    path: '/api/gaia/questions/:question_id')
+    end
+
+    before { allow(Legion::Gaia).to receive(:private_capability?).with(capability: :read).and_return(true) }
+
+    it 'returns only an owner-scoped structural source projection' do
+      result = { available: true, question_id: question_id, retained_revision: 'a' * 64,
+                 source_revision: 'b' * 64, status: :current, support: :known, trace_count: 1,
+                 question: 'private text', source: { trace_ids: ['private-trace'] } }
+      expect(Legion::Gaia).to receive(:retained_question_status)
+        .with(identity: 'human-a', question_id: question_id, project: nil).and_return(result)
+      ctx = build_route_context(gaia_up: true, params: { question_id: question_id })
+      view = { available: true, question_id: question_id, retained_revision: 'a' * 64,
+               source_revision: 'b' * 64, status: :current, support: :known, trace_count: 1 }
+      expect(ctx.instance_exec(&question_route)).to eq(status: 200, body: view)
+      expect(Legion::JSON.dump(view)).not_to include('private text', 'private-trace')
+    end
+
+    it 'reports a withheld source or absence without accepting a caller scope' do
+      withheld = { available: true, question_id: question_id, retained_revision: 'a' * 64,
+                   status: :withheld, reason: :source_withdrawn, trace_count: 1 }
+      expect(Legion::Gaia).to receive(:retained_question_status).and_return(withheld)
+      ctx = build_route_context(gaia_up: true, params: { question_id: question_id })
+      expect(ctx.instance_exec(&question_route)).to eq(status: 200, body: withheld)
+
+      expect(Legion::Gaia).to receive(:retained_question_status).and_return(available: false, reason: :not_found)
+      ctx = build_route_context(gaia_up: true, params: { question_id: question_id })
+      expect(ctx.instance_exec(&question_route)).to eq(status: 404, body: { available: false, reason: :not_found })
+
+      expect(Legion::Gaia).not_to receive(:retained_question_status)
+      ctx = build_route_context(gaia_up: true, params: { question_id: 'not-an-id' })
+      expect(catch(:halt) { ctx.instance_exec(&question_route) }.first).to eq(400)
     end
   end
 

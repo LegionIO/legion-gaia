@@ -3,6 +3,7 @@
 require 'legion/logging/helper'
 require 'legion/gaia/settings'
 require 'legion/gaia/mind/question_reconsideration'
+require 'legion/gaia/mind/retained_question'
 
 module Legion
   module Gaia
@@ -18,6 +19,7 @@ module Legion
           context = state&.fetch(:contexts)&.find { |row| row[:key] == context_key }
           reconsider_questions(identity: identity, state: state, context: context) if context
           reconsider_context(identity, state, context) if context
+          reconsider_subject_context(identity:, state:, context:) if context
         end
 
         private
@@ -51,6 +53,72 @@ module Legion
             partner.refresh(imprint: Legion::Gaia::Mind::Experience.imprint_for(state: current))
             { recorded: reconsideration_allowed?(identity) && original.eligibility_revision == revision }
           end
+        end
+
+        # A first typed question is resolved before Store.update and enters
+        # only when this context has no ordinary human knowledge candidate.
+        def reconsider_subject_context(identity:, state:, context:)
+          input = subject_context_input(identity:, state:, context:)
+          return unless input
+
+          original = Legion::Gaia::Mind::Partnership.new(
+            store: @store, state: state, context: context, references: input[:references], subjects: input[:subjects]
+          )
+          revision = original.eligibility_revision
+          return unless revision
+
+          commit_subject_context(identity:, state:, original:, revision:, **input)
+        end
+
+        def subject_context_input(identity:, state:, context:)
+          return if context[:eligibility_revision]
+          return if ordinary_pursuit?(context: context)
+          return unless state[:observations].positive? && eligible_context?(context, identity)
+          return if Legion::Gaia::Mind::RetainedQuestion.rows(context: context).empty?
+
+          key = context.fetch(:key)
+          references = turn_references(identity: identity, key: key)
+          source = Legion::Gaia::Mind::Partnership.new(store: @store, state: state, context: context,
+                                                       references: references)
+          return if source.eligibility_revision
+
+          subjects = source.current_subject_reader(known_only: true)
+          return unless subjects&.call&.any?
+
+          { key: key, references: references, subjects: subjects }
+        end
+
+        def commit_subject_context(identity:, state:, key:, references:, subjects:, original:, revision:)
+          @store.update(identity: identity) do |current, _|
+            next { recorded: false } unless current_subject_context?(current: current, state: state, key: key)
+
+            profile = Legion::Gaia::Mind::Experience.new(store: @store, state: current, key: key,
+                                                         references: references, subjects: subjects)
+            partner = profile.partnership
+            next { recorded: false } unless current_subject_selection?(partner: partner, original: original,
+                                                                       revision: revision, identity: identity)
+
+            partner.refresh(imprint: Legion::Gaia::Mind::Experience.imprint_for(state: current))
+            { recorded: reconsideration_allowed?(identity) && original.eligibility_revision == revision }
+          end
+        end
+
+        def current_subject_context?(current:, state:, key:)
+          return false unless current[:generation] == state[:generation]
+
+          row = current[:contexts].find { |item| item[:key] == key }
+          row && row[:eligibility_revision].nil? && !ordinary_pursuit?(context: row)
+        end
+
+        def ordinary_pursuit?(context:)
+          Array(context.dig(:pursuit, :goals)).any? do |goal|
+            goal.is_a?(Hash) && !goal.key?(:subject)
+          end
+        end
+
+        def current_subject_selection?(partner:, original:, revision:, identity:)
+          partner.revision == original.revision && reconsideration_allowed?(identity) &&
+            partner.eligibility_revision == revision
         end
 
         # Only trusted restoration runs this check. Resolve current passages

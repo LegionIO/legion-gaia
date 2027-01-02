@@ -22,10 +22,11 @@ module Legion
 
         attr_reader :pending_forecast
 
-        def initialize(store:, state:, project: nil, key: nil, references: nil, **)
+        def initialize(store:, state:, project: nil, key: nil, references: nil, subjects: nil, **)
           @store = store
           @state = state
           @references = references
+          @subjects = subjects
           scope = key || (project.nil? ? GLOBAL : store.digest(parts: ['project', project]))
           @context = find_context(scope) || new_context(scope)
           @agenda = Legion::Gaia::Mind::Agenda.new(agent_id: store.agent_id, state: state, context: @context,
@@ -88,7 +89,7 @@ module Legion
 
         def partnership(**)
           @partnership ||= Legion::Gaia::Mind::Partnership.new(store: @store, state: @state, context: @context,
-                                                               references: @references)
+                                                               references: @references, subjects: @subjects)
         end
 
         def preferences(**)

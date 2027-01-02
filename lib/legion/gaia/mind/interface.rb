@@ -3,6 +3,7 @@
 require 'legion/gaia/input_frame'
 require 'legion/gaia/mind'
 require 'legion/gaia/mind/runtime'
+require 'legion/gaia/mind/question_status_interface'
 require 'legion/gaia/mind/turn_preparation'
 require 'legion/gaia/registry'
 require 'legion/gaia/settings'
@@ -17,6 +18,7 @@ module Legion
       module Interface
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::Runtime
+        include Legion::Gaia::Mind::QuestionStatusInterface
 
         EXCLUDED = %i[incognito private gaia_private sensitive internal quoted forwarded document attachment
                       attachments tool_call_id tool_result replay replayed generated system_generated

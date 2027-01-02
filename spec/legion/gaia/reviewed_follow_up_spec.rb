@@ -5,6 +5,7 @@ require 'digest/sha2'
 
 RSpec.describe Legion::Gaia, 'reviewed follow-up questions' do
   include_context 'a verified GAIA partnership'
+  include_context 'a deferred GAIA interpretation'
 
   let(:opening) { 'Are we ready to send this build out?' }
   let(:question) { 'Could I see the sources you relied on?' }

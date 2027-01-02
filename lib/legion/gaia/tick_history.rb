@@ -10,6 +10,18 @@ module Legion
       include Legion::Logging::Helper
       extend Legion::Logging::Helper
 
+      QUESTION_RETENTION_REASONS = %w[
+        captured
+        already_retained
+        invalid_wonder
+        invalid_capture_event
+        question_source_capacity
+        question_conflict
+        question_capacity
+      ].freeze
+      OPAQUE_QUESTION_ID = /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/
+      DIGEST = /\A[0-9a-f]{64}\z/
+
       def initialize
         @entries = {}
         @sequence = 0
@@ -39,8 +51,9 @@ module Legion
         scope = { identity: identity, conversation_id: conversation_id, exchange_id: exchange_id }
                 .transform_values { |value| value.nil? ? nil : value.to_s.dup.freeze }
         scope[:timestamp] = Time.now.utc.iso8601(3).freeze
+        retention = question_retention(tick_result: tick_result)
         new_events = complete_phase_results(tick_result: tick_result).filter_map do |phase, data|
-          phase_event(phase: phase, data: data, scope: scope)
+          phase_event(phase: phase, data: data, scope: scope, question_retention: retention)
         end
         @mutex.synchronize do
           project = (context_key || 'global').to_s.dup.freeze
@@ -110,11 +123,11 @@ module Legion
         results
       end
 
-      def phase_event(phase:, data:, scope:)
+      def phase_event(phase:, data:, scope:, question_retention:)
         data = Legion::Gaia::PhaseWiring.normalize_phase_result(value: data)
         return unless data.is_a?(Hash)
 
-        scope.merge(
+        event = scope.merge(
           phase: phase.to_s.freeze,
           duration_ms: data[:elapsed_ms] || data[:duration_ms] || 0.0,
           status: Legion::Gaia::PhaseWiring.phase_status(result: data),
@@ -125,7 +138,36 @@ module Legion
               status: Legion::Gaia::PhaseWiring.phase_status(result: handler),
               reason: handler[:reason] }.freeze
           end.freeze
-        ).freeze
+        )
+        if phase.to_sym == :working_memory_integration && question_retention
+          event[:question_retention] = question_retention
+        end
+        event.freeze
+      end
+
+      def question_retention(tick_result:)
+        receipt = tick_result.dig(:individuality, :question_retention_receipt)
+        return unless receipt.is_a?(Hash)
+
+        candidates = receipt[:candidates]
+        outcomes = receipt[:outcomes]
+        return unless candidates.is_a?(Integer) && candidates.between?(0, 64)
+        return unless outcomes.is_a?(Array) && outcomes.size == candidates
+
+        safe = outcomes.map { |outcome| retention_outcome(outcome: outcome) }
+        { candidates: candidates, outcomes: safe.freeze }.freeze
+      end
+
+      def retention_outcome(outcome:)
+        outcome = {} unless outcome.is_a?(Hash)
+        reason = outcome[:reason].to_s
+        reason = 'invalid_wonder' unless QUESTION_RETENTION_REASONS.include?(reason)
+        receipt = { retained: outcome[:retained] == true, reason: reason }
+        id = outcome[:opaque_question_id]
+        receipt[:opaque_question_id] = id if id.is_a?(String) && OPAQUE_QUESTION_ID.match?(id)
+        revision = outcome[:source_revision]
+        receipt[:source_revision] = revision if revision.is_a?(String) && DIGEST.match?(revision)
+        receipt.freeze
       end
     end
   end

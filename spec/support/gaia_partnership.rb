@@ -90,15 +90,26 @@ RSpec.shared_context 'a verified GAIA partnership' do
     )
   end
 
+  def narrator_prompt(message:, messages:)
+    return message if message.is_a?(String)
+    return unless messages.is_a?(Array) && messages.one?
+
+    row = messages.first
+    return unless row.is_a?(Hash) && row[:role] == :user && row[:content].is_a?(String)
+
+    row[:content]
+  end
+
   # Human interpretation/review uses public chat with messages:, while the
   # existing Dream Narrator identifies itself with caller[:mode] = :narrator.
   # Each spec supplies both replies explicitly; this helper invents neither.
   def stub_gaia_chat(human_reply:, &narrator_reply)
     allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, caller: nil, **options|
       if caller&.dig(:mode) == :narrator
-        raise ArgumentError, 'missing narrator fixture' unless narrator_reply && message
+        prompt = narrator_prompt(message:, messages:)
+        raise ArgumentError, 'missing narrator fixture' unless narrator_reply && prompt
 
-        narrator_reply.call(message:, caller:, **options)
+        narrator_reply.call(message: prompt, caller:, **options)
       else
         raise ArgumentError, 'missing GAIA chat fixture' unless human_reply && messages
 
@@ -127,5 +138,14 @@ RSpec.shared_context 'a verified GAIA partnership' do
 
   def directives(id:, **context)
     Array(advice(id: id, **context)[:partner_directives]).map { |item| item.fetch(:text) }
+  end
+end
+
+# Deferred-turn examples exercise the explicit asynchronous policy. Keeping
+# that override in the fixture makes the production default-on path visible
+# elsewhere while preserving coverage of the supported false override.
+RSpec.shared_context 'a deferred GAIA interpretation' do
+  around do |example|
+    Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: false } }) { example.run }
   end
 end

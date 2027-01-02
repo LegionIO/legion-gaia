@@ -6,8 +6,10 @@ require 'legion/extensions/agentic/executive/goal_management/initiative_claims'
 require 'legion/extensions/agentic/language/helpers/dream'
 require 'legion/extensions/knowledge/helpers/approved_sources'
 require 'legion/gaia/mind/experience'
+require 'legion/gaia/mind/goal_claim_sources'
 require 'legion/gaia/mind/goal_feedback'
 require 'legion/gaia/mind/goal_sources'
+require 'legion/gaia/mind/work_partnership'
 require 'legion/logging/helper'
 
 module Legion
@@ -17,7 +19,9 @@ module Legion
       # sees only the observations used to produce the verified work.
       module GoalReview
         include Legion::Logging::Helper
+        include Legion::Gaia::Mind::GoalClaimSources
         include Legion::Gaia::Mind::GoalFeedback
+        include Legion::Gaia::Mind::WorkPartnership
 
         TURN_FIELDS = %i[id stage action attempt round status tool question summary assessment same_model current_plan
                          current_draft duration_ms outcome provided_to].freeze
@@ -63,59 +67,6 @@ module Legion
             view[:selection] = selection if selection
           end
           view
-        end
-
-        # Resolve approved passages once, after worker admission and outside
-        # SQLite. The lease carries opaque matches and the revision of the
-        # permissions, never the document, file path or original query.
-        def work_sources(operation:, authorized:, **)
-          scope = operation&.dig(:reference_scope)
-          return unless scope && authorized&.call(operation[:owner])
-
-          revision = work_source_revision(scope)
-          binding = { scope: scope, revision: revision }
-          return binding.freeze unless revision
-
-          support = @store.current_work?(**operation.slice(:owner, :generation)) do |state|
-            context = state[:contexts].find { |row| row[:key] == operation[:key] }
-            next unless context && operation[:eligible].call(state: state, context: context)
-
-            partner = work_partnership(store: @store, state: state, context: context)
-            partner.reference_matches if partner.reference_scope == scope
-          end
-          binding.merge(support || {}).freeze
-        end
-
-        def work_source_revision(scope)
-          policy = Legion::Settings[:extensions]
-          coldstart = policy[:coldstart]
-          return unless coldstart[:enabled] == true && policy[:knowledge][:enabled] == true
-
-          sources = Legion::Extensions::Knowledge::Helpers::ApprovedSources
-          files = sources.current_revisions(agent_id: @agent_id, scope: scope)
-          local = @references.get.values.filter_map { |row| row[:revision] if row[:scope] == scope }
-          return if files.empty? && local.empty?
-
-          limits = coldstart.slice(:max_references, :max_candidates)
-          bytes = Legion::Settings[:apollo]&.dig(:local, :reference_max_bytes)
-          @store.digest(parts: [files, local, limits, bytes, policy[:knowledge][:local_reference]])
-        end
-
-        def current_sources?(sources)
-          !sources || work_source_revision(sources[:scope]) == sources[:revision]
-        end
-
-        def initiative_claims(sources)
-          claims = Legion::Extensions::Agentic::Executive::GoalManagement::InitiativeClaims
-          return @initiative_claims ||= claims.new(store: @store, partnership: method(:work_partnership)) unless sources
-
-          resolver = lambda do |owner:, scope:, cues: nil|
-            next [] unless sources[:query] && current_sources?(sources)
-            next [] unless sources[:query] == @store.digest(parts: [owner, scope, cues])
-
-            sources.fetch(:matches)
-          end
-          claims.new(store: @store, partnership: ->(**entry) { work_partnership(**entry, references: resolver) })
         end
 
         def reviewed_step(goal:, stage:, stages:, **)

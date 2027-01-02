@@ -2,6 +2,7 @@
 
 require 'legion/logging/helper'
 require 'legion/gaia/mind/question_sources'
+require 'legion/gaia/mind/goal_subjects'
 
 module Legion
   module Gaia
@@ -11,6 +12,7 @@ module Legion
       module GoalSources
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::QuestionSources
+        include Legion::Gaia::Mind::GoalSubjects
         extend Legion::Logging::Helper
 
         # A failed citation check can explain a closed attempt without

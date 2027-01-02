@@ -9,6 +9,18 @@ module Legion
       module QuestionCapture
         include Legion::Logging::Helper
 
+        QUESTION_RETENTION_REASONS = %i[
+          captured
+          already_retained
+          invalid_wonder
+          invalid_capture_event
+          question_source_capacity
+          question_conflict
+          question_capacity
+        ].freeze
+        OPAQUE_QUESTION_ID = /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/
+        DIGEST = /\A[0-9a-f]{64}\z/
+
         private
 
         def learn_observation!(state:, turn:, human:, phases:, measurements:, idle_clock:)
@@ -34,16 +46,20 @@ module Legion
           end
           result = { recorded: true, observation_count: observed.dig(:identity, :observation_count),
                      decision: decision.slice(:focus, :method, :reason, :status, :task) }
-          result[:question_retention] = retained if retained&.any?
+          if retained.is_a?(Array)
+            result[:question_retention] = retained if retained.any?
+            result[:question_retention_receipt] = retention_receipt(outcomes: retained)
+          end
           result
         end
 
         def retain_tick_questions!(state:, context:, phases:, captured_event:, **)
           working = phases[:working_memory_integration]
-          return [] unless completed_phase?(working) && working[:top_wonders].is_a?(Array)
+          return unless completed_phase?(working) && working[:top_wonders].is_a?(Array)
 
-          working[:top_wonders].filter_map do |wonder|
-            retain_question!(state: state, context: context, wonder: wonder, captured_event: captured_event)
+          working[:top_wonders].map do |wonder|
+            retain_question!(state: state, context: context, wonder: wonder, captured_event: captured_event) ||
+              { retained: false, reason: :invalid_wonder, opaque_question_id: opaque_question_id(wonder: wonder) }
           end
         end
 
@@ -52,6 +68,33 @@ module Legion
 
           Legion::Gaia::Mind::RetainedQuestion.capture!(store: @store, context: context, wonder: wonder,
                                                         captured_event: captured_event)
+        end
+
+        def retention_receipt(outcomes:)
+          values = outcomes.map { |outcome| retention_outcome(outcome: outcome) }.freeze
+          { candidates: outcomes.size, outcomes: values }.freeze
+        end
+
+        def retention_outcome(outcome:)
+          outcome = {} unless outcome.is_a?(Hash)
+          retained = outcome[:retained] == true
+          reason = outcome[:reason].to_s.to_sym
+          reason = :invalid_wonder unless QUESTION_RETENTION_REASONS.include?(reason)
+          question_id = outcome[:opaque_question_id] || outcome.dig(:source, :wonder_id)
+          receipt = { retained: retained, reason: reason }
+          receipt[:opaque_question_id] = question_id if opaque_question_id?(value: question_id)
+          revision = outcome[:revision]
+          receipt[:source_revision] = revision if revision.is_a?(String) && DIGEST.match?(revision)
+          receipt.freeze
+        end
+
+        def opaque_question_id(wonder:)
+          value = wonder[:wonder_id] if wonder.is_a?(Hash)
+          value if opaque_question_id?(value: value)
+        end
+
+        def opaque_question_id?(value:)
+          value.is_a?(String) && value.ascii_only? && OPAQUE_QUESTION_ID.match?(value)
         end
       end
     end

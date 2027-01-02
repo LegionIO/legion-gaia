@@ -25,11 +25,14 @@ module Legion
         include Legion::Gaia::Mind::PriorContext
         include Legion::Gaia::Mind::EvidenceLearning
 
-        def initialize(store:, state:, context:, references: nil, **)
+        public :current_subjects
+
+        def initialize(store:, state:, context:, references: nil, subjects: nil, **)
           @store = store
           @state = state
           @context = context
           @references = references
+          @subjects = subjects
           @scope = store.digest(parts: ['partnership', state[:generation], state[:owner], context[:key]])
         end
 
@@ -114,7 +117,7 @@ module Legion
         end
 
         def refresh(imprint:, **)
-          return unless @context[:knowledge]
+          return unless @context[:knowledge] || subject_projection&.any?
 
           selected = initiative.select_work(imprint: imprint)
           revision = eligibility_revision
@@ -124,11 +127,18 @@ module Legion
         end
 
         def eligibility_revision(**)
-          return unless @context[:knowledge] && !withdrawal_pending? && !@context[:work_due]
-          return if @context[:pending_release_check]
+          unless @subjects.respond_to?(:detail)
+            return unless @context[:knowledge] && !withdrawal_pending? && !@context[:work_due]
+            return if @context[:pending_release_check]
 
-          goal_context.eligibility_revision(goals: Array(@context.dig(:pursuit, :goals)),
-                                            reference_scope: reference_scope)
+            return goal_context.eligibility_revision(goals: Array(@context.dig(:pursuit, :goals)),
+                                                     reference_scope: reference_scope)
+          end
+          return if withdrawal_pending? || @context[:work_due] || @context[:pending_release_check]
+          return unless @subjects.respond_to?(:detail) && subject_projection&.any?
+
+          goal_context.subject_eligibility_revision(goals: Array(@context.dig(:pursuit, :goals)),
+                                                    reference_scope: reference_scope)
         end
 
         def report(check_sources: false, include_questions: false, **, &on_wait)
@@ -198,6 +208,10 @@ module Legion
         end
 
         private
+
+        def subject_projection
+          @subject_projection ||= @subjects&.call
+        end
 
         def apply_feedback(goals, delivered, minimum, token)
           goals.each_with_index do |goal, index|

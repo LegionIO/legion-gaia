@@ -1159,9 +1159,10 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
       expect(decision[:research]).to contain_exactly(include(tool: tool, sources: [include(id: 91)]))
       expect(Legion::JSON.dump(decision)).not_to include(notes)
       prompts = []
-      allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, **|
-        if message
-          prompts << Legion::JSON.load(message)
+      allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, caller: nil, **|
+        if caller&.dig(:mode) == :narrator
+          prompt = narrator_prompt(message:, messages:)
+          prompts << Legion::JSON.load(prompt)
           next narration(text: '¿Sigue al día esa lista para el ensayo?')
         end
 
@@ -1206,8 +1207,9 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     say(name: :pattern)
     tentative = report[:hypotheses].fetch(0)
     prompts = []
-    allow(Legion::LLM).to receive(:chat) do |message:, **|
-      prompts << Legion::JSON.load(message)
+    allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, **|
+      prompt = narrator_prompt(message:, messages:)
+      prompts << Legion::JSON.load(prompt)
       narration(text: 'Habrá que comprobar esta idea en otro ensayo.')
     end
     Legion::Gaia.registry.tick_host_for(identity: person).set_mode(mode: :dormant_active)
@@ -1231,9 +1233,10 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     teach
     prompts = []
     allow(Legion::LLM).to receive(:chat) do |message: nil, messages: nil, caller: nil, **|
-      if message
+      if caller&.dig(:mode) == :narrator
         expect(caller[:mode]).to eq(:narrator)
-        prompts << Legion::JSON.load(message)
+        prompt = narrator_prompt(message:, messages:)
+        prompts << Legion::JSON.load(prompt)
         next narration(text: "Anotación del ensayo número #{prompts.size}.")
       end
 
@@ -1348,6 +1351,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
   end
 
   describe 'hosted learning' do
+    include_context 'a deferred GAIA interpretation'
+
     let(:jobs) { [] }
     let(:turn_jobs) { Legion::Extensions::Agentic::Learning::TurnJobs }
     let(:http_turn) do
@@ -1397,8 +1402,8 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
           events << [level, message || block.call, fields]
         end
       end
-      expect(Legion::Settings[:gaia][:learning][:conversation_thinking]).to be(false)
-      Legion::Settings.with_overlay(gaia: { learning: { conversation_thinking: true } }) do
+      expect(Legion::Settings[:gaia][:learning][:conversation_thinking]).to be(true)
+      Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: false } }) do
         expect(Legion::Gaia.observe_turn(**http_turn)).to include(interpretation_status: :queued)
         expect(jobs.first.call).to include(status: :learned)
       end
@@ -1432,7 +1437,6 @@ RSpec.describe Legion::Gaia::Mind::Conversation do
     end
 
     it 'can wait for interpretation and review of a hosted turn without also queuing it' do
-      expect(Legion::Settings[:gaia][:learning][:wait_for_interpretation]).to be(false)
       Legion::Settings.with_overlay(gaia: { learning: { wait_for_interpretation: true,
                                                         conversation_thinking: true } }) do
         expect(Legion::Gaia.observe_turn(**http_turn)).to include(observed: true, interpreted: true,

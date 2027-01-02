@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/gaia/mind/retained_question'
+require 'legion/gaia/mind/dream_retained_question'
 require 'legion/logging/helper'
 
 module Legion
@@ -79,28 +80,53 @@ module Legion
         def elect_dream_inquiry(partner:, report:, plan:, context:, evidence:, source_occurrences:, **)
           return if plan[:selected]
 
-          inquiry = partner.dream_inquiry(report: report)
-          current_wonder = nil
-          if !inquiry && Legion::Settings[:gaia][:learning][:conversation].is_a?(Hash)
-            current_wonder = current_dream_wonder(partner: partner, context: context)
-            inquiry = partner.dream_inquiry(report: report, wonder: current_wonder) if current_wonder
+          inquiry, current_wonder = dream_inquiry_with_current_wonder(partner: partner, report: report,
+                                                                      context: context)
+          candidate = dream_evidence_candidate(inquiry: inquiry, current_wonder: current_wonder)
+          if candidate
+            append_dream_evidence!(evidence: evidence, source_occurrences: source_occurrences, candidate: candidate)
+            return inquiry
           end
-          if inquiry&.dig(:source)
-            evidence[:questions] = [inquiry[:cue]]
-            source_occurrences << { field: :questions, text: inquiry[:cue], origins: [
-              { kind: 'wonder', source: inquiry[:source], revision: inquiry[:revision],
-                trace_ids: current_wonder[:trace_ids] }
-            ] }
-          elsif inquiry && evidence.key?(:hypotheses)
-            evidence[:hypotheses] = [inquiry[:cue]]
-          end
+
+          evidence[:hypotheses] = [inquiry[:cue]] if inquiry && evidence.key?(:hypotheses)
           inquiry
+        end
+
+        def dream_inquiry_with_current_wonder(partner:, report:, context:, **)
+          inquiry = partner.dream_inquiry(report: report)
+          return [inquiry, nil] if inquiry
+
+          current_wonder = current_dream_wonder(partner: partner, context: context)
+          if current_wonder && Legion::Settings[:gaia][:learning][:conversation].is_a?(Hash)
+            inquiry = partner.dream_inquiry(report: report, wonder: current_wonder)
+          end
+          [inquiry, current_wonder]
+        end
+
+        def dream_evidence_candidate(inquiry:, current_wonder:, **)
+          source = inquiry&.dig(:source) || current_wonder&.dig(:source)
+          question = inquiry&.dig(:cue) || current_wonder&.dig(:question)
+          return unless source && question
+
+          revision = inquiry&.dig(:revision) || current_wonder&.dig(:revision)
+          return unless revision
+
+          { source: source, question: question, revision: revision,
+            trace_ids: Array(current_wonder&.dig(:trace_ids)) }
+        end
+
+        def append_dream_evidence!(evidence:, source_occurrences:, candidate:, **)
+          evidence[:questions] = [candidate[:question]]
+          source_occurrences << { field: :questions, text: candidate[:question], origins: [
+            { kind: 'wonder', source: candidate[:source], revision: candidate[:revision],
+              trace_ids: candidate[:trace_ids] }
+          ] }
         end
 
         def current_dream_wonder(partner:, context:, **)
           Legion::Gaia::Mind::RetainedQuestion.rows(context: context).each do |row|
             current = partner.current_question(source: row[:source])
-            next unless current[:status] == :current
+            next unless current[:status] == :current && current[:support] == :known && current[:trace_ids].any?
 
             packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(
               tick_results: {}, evidence: { questions: [current[:question]] }
@@ -123,10 +149,11 @@ module Legion
           packed = Legion::Extensions::Agentic::Language::Helpers::Dream.project(
             tick_results: {}, evidence: evidence, source_occurrences: source_occurrences, include_sources: true
           )
+          retained_question = Legion::Gaia::Mind::DreamRetainedQuestion.binding(source_occurrences: source_occurrences)
           preview = { identity: identity, scope: scope, evidence: evidence, review: review, revision: revision,
                       inquiry: inquiry&.dig(:target), source_occurrences: source_occurrences,
                       packed_source_occurrences: packed[:source_occurrences],
-                      conversation: inquiry&.dig(:conversation) }.compact
+                      conversation: inquiry&.dig(:conversation), retained_question: retained_question }.compact
           [preview, prior]
         end
 

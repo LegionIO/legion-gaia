@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.13.43] - 2027-01-01
+
+### Added
+- Prepare a bounded projection of each independently current retained question for the Executive subject contract, while holding an already adopted typed subject when its exact source reader is unavailable. The projection creates no human evidence, work, task or activation.
+- Carry a supplied process-local projection through the existing Partnership, GoalContext and Executive Initiative constructors without performing source I/O in the owner transaction.
+- Let an eligible owner wake adopt one current retained question through Self's typed `questions:` contract only when no ordinary human knowledge candidate exists; bind its local plan revision to the exact current source revision.
+- Recheck a typed retained source before reservation, current-work validation, and completion through the existing claim factory; include a retained source/question revision in a typed operation digest while preserving legacy operation digests without retained questions.
+- Retain an accepted private Dream inquiry as a bounded local Curiosity question only inside the existing accepted-review transaction; accepted narration with no qualified question remains inert.
+- Expose a verified owner’s WMI question-capture disposition through the existing scoped tick history using only candidate counts, opaque question IDs, revisions and controlled reasons. Question text, source payloads and trace IDs remain private.
+- Include an exact current retained question as source-linked private Dream evidence without requiring optional off-tick conversation participants; preserve ordinary eligible human selection ahead of typed pursuit adoption.
+- Add an owner-scoped retained-question status lookup with opaque identifiers, revisions, support and trace counts only, so restart-safe readback can distinguish current from withheld sources without exposing question or trace content.
+
+### Changed
+- Enable GAIA's existing absence observation, inline interpretation wait, and human-stage conversation thinking by default. Explicit operator `false` overrides remain authoritative; quiet-hours suppression and auth-bound external channels remain opt-in.
+
 ## [0.13.42] - 2027-01-01
 
 ### Fixed

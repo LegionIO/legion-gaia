@@ -41,7 +41,7 @@ module Legion
           behavior: default_behavior,
           offline_threshold: 60,
           persistence: { flush_interval: 300, follow_up_threads: 32, follow_up_episodes: 96 },
-          absence: { enabled: false, min_intervals: 3, missed_checks: nil,
+          absence: { enabled: true, min_intervals: 3, missed_checks: nil,
                      cooldown: 1800, salience: 0.75, pattern_cache_ttl: 60 },
           proactive: { max_per_day: 3, min_interval: 7200, ignore_cooldown: 86_400, max_pending: 5 },
           pipeline_observation: { max_tracked: 10_000 },
@@ -79,7 +79,7 @@ module Legion
       def default_learning(**)
         {
           enabled: true, prepare_on_idle: true, understand_conversations: true,
-          wait_for_interpretation: false, conversation_thinking: false, conversation_thinking_budget: nil,
+          wait_for_interpretation: true, conversation_thinking: true, conversation_thinking_budget: nil,
           conversation: nil,
           pursue_goals: true, ask_for_confirmation: true, show_milestones: true,
           turn_salience: 0.9, route_salience: 0.8,

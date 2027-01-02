@@ -4,7 +4,9 @@ require 'legion/gaia/mind/goal_context'
 require 'legion/gaia/mind/partnership'
 require 'legion/gaia/mind/reasoning'
 require 'legion/gaia/mind/reviewed_choice'
+require 'legion/gaia/mind/typed_work_sources'
 require 'legion/gaia/mind/turn_preparation'
+require 'legion/gaia/mind/work_partnership'
 require 'legion/logging/helper'
 
 module Legion
@@ -13,12 +15,11 @@ module Legion
       module Conversation
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::TurnPreparation
+        include Legion::Gaia::Mind::TypedWorkSources
+        include Legion::Gaia::Mind::WorkPartnership
 
         CONCEPT_OUTCOMES = %w[confirmed rejected corrected forgotten kept].freeze
         INSIGHTS = %i[topic concepts cues relevant_ids clarification direction requested_goal_id work_revision].freeze
-        WORK_REQUIREMENTS = %i[research_need technical_question technical_target technical_revision
-                               verification verification_revision].freeze
-
         def record_concept_feedback(identity:, concept_id:, outcome:, evidence_id:, replacement: nil, project: nil,
                                     confirm: false, **)
           return { recorded: false, reason: :confirmation_required } if outcome.to_s == 'forgotten' && confirm != true
@@ -55,8 +56,9 @@ module Legion
         end
 
         def reserve_work(operation: nil, **, &authorized)
-          sources = work_sources(operation: operation, authorized: authorized)
-          claim = initiative_claims(sources).reserve_work(operation: operation, **, &authorized)
+          subjects = work_subjects(operation: operation)
+          sources = work_sources(operation: operation, authorized: authorized, subjects: subjects)
+          claim = initiative_claims(sources, subjects).reserve_work(operation: operation, **, &authorized)
           return claim unless claim && operation
 
           requirements = Legion::Gaia::Mind::GoalContext.work_requirements(
@@ -80,7 +82,8 @@ module Legion
 
         def current_work?(claim:, **)
           sources = claim[:file_sources] if claim.is_a?(Hash)
-          current_sources?(sources) && initiative_claims(sources).current_work?(claim: claim, **)
+          subjects = work_subjects(claim: claim)
+          current_sources?(sources) && initiative_claims(sources, subjects).current_work?(claim: claim, **)
         end
 
         def current_prompt?(identity:, item:, conversation_id:, exchange_id:, **)
@@ -150,26 +153,22 @@ module Legion
         end
 
         def finish_work(claim:, response:, now: Time.now.to_i, **, &)
+          subjects = work_subjects(claim: claim)
           if claim.is_a?(Hash)
             sources = claim[:file_sources]
             return unless current_sources?(sources)
 
             research = claim.key?(:technical_question) || claim.key?(:research_need)
             current = Legion::Gaia::Mind::GoalContext.work_requirements(store: @store, claim: claim, research: research)
-            unless current == claim.slice(*WORK_REQUIREMENTS)
+            unless current == claim.slice(*Legion::Gaia::Mind::WorkPartnership::WORK_REQUIREMENTS)
               log.debug { "[gaia] action=goal_requirements operation_id=#{claim[:operation_id]} status=stale" }
               return
             end
           end
-          initiative_claims(sources).finish_work(claim: claim, response: response, now: now, &)
+          initiative_claims(sources, subjects).finish_work(claim: claim, response: response, now: now, &)
         end
 
         private
-
-        def work_partnership(store:, state:, context:, references: method(:references_for), **)
-          Legion::Gaia::Mind::Partnership.new(store: store, state: state, context: context,
-                                              references: references)
-        end
 
         def cache_turn(identity:, key:, turn:, result:, previous:, digest: nil, **)
           scope = result.slice(:generation, :observations, :dialogue_scope, :interpretation_revision)
