@@ -1,0 +1,15 @@
+{
+  "v": 2,
+  "task": "release_review",
+  "focus": "rollback",
+  "trials": [
+    {
+      "occurrence_ref": "occurrence-1",
+      "required": ["id", "owner"],
+      "fixture_fields": ["id"],
+      "contract_fields": ["id", "region"],
+      "stages": ["fixture", "contract"],
+      "observed_ref": "observation-1"
+    }
+  ]
+}

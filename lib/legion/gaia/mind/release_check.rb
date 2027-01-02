@@ -7,7 +7,7 @@ require 'legion/extensions/knowledge/helpers/approved_sources'
 require 'legion/gaia/settings'
 require 'legion/gaia/mind/future_records'
 require 'legion/gaia/mind/preserved_measurements'
-require 'legion/json'
+require 'legion/gaia/mind/release_check_document'
 require 'legion/logging/helper'
 
 module Legion
@@ -18,6 +18,7 @@ module Legion
       module ReleaseCheck
         include Legion::Logging::Helper
         include Legion::Gaia::Mind::PreservedMeasurements
+        include Legion::Gaia::Mind::ReleaseCheckDocument
 
         DIGEST = /\A[0-9a-f]{64}\z/
         PROPOSAL = %i[id goal_id revision focus].freeze
@@ -180,6 +181,11 @@ module Legion
           source = release_source(scope, goal[:focus])
           return unless source
 
+          unless source[:version] == 1
+            log.debug { "[gaia] action=release_inputs goal_id=#{goal[:id]} reason=version_two_consumer_unavailable" }
+            return
+          end
+
           bindings = { approval: source[:approval], reference: revisions.fetch(reference.fetch(:document_id)) }
           revision = profile.partnership.revision
           id = @store.digest(parts: [owner, scope, goal[:id], goal[:revision], goal[:evidence_ids], bindings, revision])
@@ -195,12 +201,10 @@ module Legion
           candidates = grants.filter_map do |grant|
             next unless revisions.key?(grant.id)
 
-            document = checked_document(grant.read(scope: scope))
-            next unless Legion::Extensions::Agentic::Executive::GoalManagement::ReleaseCheck.valid?(
-              document: document, focus: focus
-            )
+            decoded = checked_document(text: grant.read(scope: scope), focus: focus)
+            next unless decoded
 
-            { approval: revisions[grant.id], document: document }
+            { approval: revisions[grant.id], **decoded }
           end
           return candidates.first if candidates.one?
 
@@ -208,16 +212,6 @@ module Legion
             "[gaia] action=release_source status=skipped grants=#{grants.size} matches=#{candidates.size} " \
               "reason=#{candidates.empty? ? :no_valid_source : :ambiguous_source}"
           end
-          nil
-        end
-
-        def checked_document(text)
-          Legion::JSON.load(text) if text
-        rescue Legion::JSON::ParseError => e
-          # ParseError retains the complete input and parser cause. Neither may
-          # cross the async logging boundary, even if the sink redacts messages.
-          failure = e.class.new('Invalid release check document').tap { |error| error.set_backtrace(e.backtrace) }
-          handle_exception(failure, level: :warn, operation: 'gaia.release_check.read')
           nil
         end
 
